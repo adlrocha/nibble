@@ -20,9 +20,10 @@ use ratatui::Frame;
 use super::reader::{self, Reader, ReaderAction};
 use super::search::{self, Hit, IndexEvent, Ranker, SearchDoc};
 
-const ACCENT: Color = Color::Blue;
-const HIGHLIGHT: Color = Color::Magenta;
-const MUTED: Color = Color::DarkGray;
+// The session UI's palette, shared with the transcript reader.
+pub(super) const ACCENT: Color = Color::Blue;
+pub(super) const HIGHLIGHT: Color = Color::Magenta;
+pub(super) const MUTED: Color = Color::DarkGray;
 const WARN: Color = Color::Yellow;
 /// Terminals narrower than this stack the preview under the list.
 const SIDE_BY_SIDE_MIN_WIDTH: u16 = 100;
@@ -373,7 +374,14 @@ fn event_loop(
                 let text = transcript(&app.docs[i]);
                 app.open_reader(i, text);
             }
-            Action::Read(i) => match transcript(&app.docs[i]) {
+            // From the reader, page the text it holds rather than reading
+            // the transcript again.
+            Action::Read(i) => match app
+                .reader
+                .as_ref()
+                .filter(|r| r.doc == i)
+                .map_or_else(|| transcript(&app.docs[i]), |r| Ok(r.text().to_string()))
+            {
                 Ok(text) => {
                     restore_terminal();
                     pager(&text);
@@ -401,7 +409,7 @@ fn restore_terminal() {
 
 fn render(f: &mut Frame, app: &mut App) {
     if let Some(r) = &mut app.reader {
-        reader::render(f, r, app.warning.as_deref(), f.area());
+        reader::render(f, r, f.area());
         return;
     }
     let [input, body, help] = Layout::vertical([

@@ -9,18 +9,15 @@ use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 use unicode_width::UnicodeWidthChar;
 
 use super::search;
+use super::search_tui::{ACCENT, HIGHLIGHT, MUTED};
 
-const ACCENT: Color = Color::Blue;
-const HIGHLIGHT: Color = Color::Magenta;
-const MUTED: Color = Color::DarkGray;
-const WARN: Color = Color::Yellow;
 /// Spaces a tab expands to.
 const TAB: &str = "    ";
 /// Rows kept above a match the reader jumps to, so it has some context.
@@ -53,6 +50,8 @@ pub struct Reader {
     pub doc: usize,
     /// Title shown in the frame.
     title: String,
+    /// The transcript as loaded, handed to the pager on Ctrl-O.
+    text: String,
     /// The transcript, one entry per line, tabs expanded and control
     /// characters dropped.
     lines: Vec<String>,
@@ -80,6 +79,7 @@ impl Reader {
         Self {
             doc,
             title: title.to_string(),
+            text: text.to_string(),
             lines: text.lines().map(clean).collect(),
             terms,
             rows: Vec::new(),
@@ -198,6 +198,11 @@ impl Reader {
         }
     }
 
+    /// The transcript as loaded, for the pager.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// Handle a key press (not a release: the caller filters those).
     pub fn handle_key(&mut self, key: KeyEvent) -> ReaderAction {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -243,16 +248,40 @@ impl Reader {
     }
 }
 
-/// A transcript line ready to lay out: tabs expanded, other control
-/// characters (escape sequences, carriage returns) dropped.
+/// A transcript line ready to lay out: tabs expanded, ANSI escape
+/// sequences (CSI such as colours, OSC such as titles and links) and other
+/// control characters dropped.
 fn clean(line: &str) -> String {
-    line.chars()
-        .filter_map(|c| match c {
-            '\t' => Some(TAB.to_string()),
-            c if c.is_control() => None,
-            c => Some(c.to_string()),
-        })
-        .collect()
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\t' => out.push_str(TAB),
+            '\u{1b}' => match chars.next() {
+                // CSI: parameters, then one final byte in @..~.
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: up to BEL or ST (ESC \).
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next().is_some()) {
+                            break;
+                        }
+                    }
+                }
+                // Any other escape is ESC plus one character.
+                _ => {}
+            },
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Split `line` into byte ranges of at most `width` columns, breaking
@@ -280,6 +309,13 @@ fn wrap_line(line: &str, width: usize) -> Vec<Range<usize>> {
                     rows.push(start..at);
                     start = at;
                     cols -= at_cols;
+                    // What follows the space can still be too wide with
+                    // this character (a wide one, at a narrow width).
+                    if cols + w > width && cols > 0 {
+                        rows.push(start..i);
+                        start = i;
+                        cols = 0;
+                    }
                 }
                 None => {
                     rows.push(start..i);
@@ -293,29 +329,28 @@ fn wrap_line(line: &str, width: usize) -> Vec<Range<usize>> {
             last_space = Some((i + 1, cols));
         }
     }
-    rows.push(start..line.len());
+    // A last space the wrap dropped leaves nothing more to show.
+    if rows.is_empty() || start < line.len() {
+        rows.push(start..line.len());
+    }
     rows
 }
 
 /// Draw the reader over `area`: the transcript in a frame, and a help line.
-/// `warning` (say, the pager failing) is shown in the frame's title.
-pub fn render(f: &mut Frame, reader: &mut Reader, warning: Option<&str>, area: Rect) {
+pub fn render(f: &mut Frame, reader: &mut Reader, area: Rect) {
     let [body, help] = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).areas(area);
     let inner_width = usize::from(body.width.saturating_sub(2));
     let inner_height = usize::from(body.height.saturating_sub(2));
     reader.fit(inner_width, inner_height);
 
-    let mut title = vec![Span::styled(
+    let title = Span::styled(
         format!(" {} ", reader.title),
         Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-    )];
-    if let Some(w) = warning {
-        title.push(Span::styled(format!(" {w} "), Style::default().fg(WARN)));
-    }
+    );
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(ACCENT))
-        .title(Line::from(title))
+        .title(title)
         .title_bottom(
             Line::from(Span::styled(
                 format!(" {} ", reader.status()),
@@ -426,7 +461,7 @@ mod tests {
 
     fn draw(r: &mut Reader, width: u16, height: u16) -> String {
         let mut t = Terminal::new(TestBackend::new(width, height)).unwrap();
-        t.draw(|f| render(f, r, None, f.area())).unwrap();
+        t.draw(|f| render(f, r, f.area())).unwrap();
         let buf = t.backend().buffer().clone();
         (0..buf.area.height)
             .map(|y| {
@@ -625,11 +660,25 @@ mod tests {
         assert_eq!(wrapped("日本語テキスト", 6), vec!["日本語", "テキス", "ト"]);
         // Width 1 with a wide char still makes progress.
         assert_eq!(wrapped("日a", 1), vec!["日", "a"]);
+        // A wide character just past a space break gets its own row when
+        // it does not fit after the word.
+        assert_eq!(wrapped(" abc日", 4), vec![" ", "abc", "日"]);
+        // A last space dropped by the wrap leaves no blank row.
+        assert_eq!(wrapped("abc ", 3), vec!["abc"]);
     }
 
     #[test]
     fn clean_expands_tabs_and_drops_control_characters() {
-        assert_eq!(clean("a\tb\r\u{1b}[0m"), "a    b[0m");
+        assert_eq!(clean("a\tb\r"), "a    b");
+        assert_eq!(clean("\u{1b}[1;31mred\u{1b}[0m ok"), "red ok");
+        assert_eq!(clean("\u{1b}]0;title\u{7}x"), "x", "OSC ended by BEL");
+        assert_eq!(
+            clean("\u{1b}]8;;https://x\u{1b}\\link\u{1b}]8;;\u{1b}\\"),
+            "link",
+            "OSC ended by ST"
+        );
+        assert_eq!(clean("a\u{1b}=b\u{1b}"), "ab", "other and cut-off escapes");
+        assert_eq!(clean("\u{1b}[31"), "", "unterminated CSI");
     }
 
     #[test]
@@ -663,7 +712,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_title_status_warning_and_help() {
+    fn renders_title_status_and_help() {
         let mut r = Reader::new(
             0,
             "cron runner",
@@ -682,13 +731,6 @@ mod tests {
         assert!(draw(&mut none, 120, 12).contains("line 1/1 · no matches"));
         let mut plain = Reader::new(0, "t", "abc", Vec::new());
         assert!(draw(&mut plain, 120, 12).contains(" line 1/1 ┘"));
-
-        let mut t = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        t.draw(|f| render(f, &mut plain, Some("pager failed"), f.area()))
-            .unwrap();
-        let top: String = (0..120)
-            .map(|x| t.backend().buffer()[(x, 0)].symbol().to_string())
-            .collect();
-        assert!(top.contains("pager failed"));
+        assert_eq!(plain.text(), "abc");
     }
 }
