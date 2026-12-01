@@ -1,5 +1,6 @@
-//! Interactive `nibble session search`: type to search every session, with
-//! a ranked result list and a preview of the selected one.
+//! Interactive `nibble session search` (also `nibble session ui`): type to
+//! search every session, with a ranked result list and a preview of the
+//! selected one. Enter reads the whole transcript inside the UI.
 //!
 //! Looks like vert: only the terminal's 16 ANSI colours, so it follows the
 //! terminal theme. Results update on every keystroke and again as the
@@ -16,6 +17,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
+use super::reader::{self, Reader, ReaderAction};
 use super::search::{self, Hit, IndexEvent, Ranker, SearchDoc};
 
 const ACCENT: Color = Color::Blue;
@@ -34,7 +36,7 @@ const SNIPPET_RADIUS: usize = 80;
 pub enum Outcome {
     /// Closed without choosing.
     Quit,
-    /// Chose the doc at this index.
+    /// Asked for the resume details of the doc at this index.
     Selected(usize),
 }
 
@@ -44,6 +46,8 @@ enum Action {
     None,
     Quit,
     Select(usize),
+    /// Read the transcript of the doc at this index inside the UI.
+    Open(usize),
     /// Open the transcript of the doc at this index in the pager.
     Read(usize),
 }
@@ -67,6 +71,8 @@ struct App {
     repo_filter: Option<String>,
     /// Why the last key did nothing, shown in the title until the next key.
     notice: Option<String>,
+    /// The transcript being read, shown instead of the results.
+    reader: Option<Reader>,
 }
 
 impl App {
@@ -84,6 +90,7 @@ impl App {
             scope: None,
             repo_filter: None,
             notice: None,
+            reader: None,
         };
         app.rerank();
         app
@@ -143,11 +150,25 @@ impl App {
             return Action::None;
         }
         self.notice = None;
+        if let Some(r) = &mut self.reader {
+            let doc = r.doc;
+            return match r.handle_key(key) {
+                ReaderAction::None => Action::None,
+                ReaderAction::Back => {
+                    self.reader = None;
+                    Action::None
+                }
+                ReaderAction::Resume => Action::Select(doc),
+                ReaderAction::Pager => Action::Read(doc),
+                ReaderAction::Quit => Action::Quit,
+            };
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Esc => Action::Quit,
             KeyCode::Char('c') if ctrl => Action::Quit,
-            KeyCode::Enter => self.selected_doc().map_or(Action::None, Action::Select),
+            KeyCode::Enter => self.selected_doc().map_or(Action::None, Action::Open),
+            KeyCode::Char('r') if ctrl => self.selected_doc().map_or(Action::None, Action::Select),
             KeyCode::Char('o') if ctrl => self.selected_doc().map_or(Action::None, Action::Read),
             KeyCode::Up => self.step(-1),
             KeyCode::Char('p' | 'k') if ctrl => self.step(-1),
@@ -182,8 +203,11 @@ impl App {
     }
 
     /// Pasted text joins the query on one line, so a pasted newline does not
-    /// act as Enter.
+    /// act as Enter. The reader has no query, so it ignores pastes.
     fn paste(&mut self, text: &str) -> Action {
+        if self.reader.is_some() {
+            return Action::None;
+        }
         let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
         self.edit(|q| format!("{q}{flat}"))
     }
@@ -271,28 +295,44 @@ fn short_id(id: &str) -> String {
 
 /// Run the search UI until the user quits or picks a session. `scope`
 /// names the `--repo` filter, if any, for the title. `bodies`
-/// streams transcript bodies in from the background indexer; `read` opens
-/// a transcript in the pager while the UI is suspended.
+/// streams transcript bodies in from the background indexer; `transcript`
+/// formats a session for reading, and `pager` shows text in the pager while
+/// the UI is suspended.
 pub fn run(
     docs: Vec<SearchDoc>,
     query: String,
     scope: Option<String>,
     bodies: &mpsc::Receiver<IndexEvent>,
-    read: impl Fn(&SearchDoc) -> Result<()>,
+    transcript: impl Fn(&SearchDoc) -> Result<String>,
+    pager: impl Fn(&str),
 ) -> Result<(Outcome, Vec<SearchDoc>)> {
     let mut app = App::new(docs, query);
     app.scope = scope;
     let mut terminal = init_terminal();
-    let result = event_loop(&mut terminal, &mut app, bodies, &read);
+    let result = event_loop(&mut terminal, &mut app, bodies, &transcript, &pager);
     restore_terminal();
     result.map(|outcome| (outcome, app.docs))
+}
+
+impl App {
+    /// Open the reader on the doc at `index`, or say why it can't.
+    fn open_reader(&mut self, index: usize, text: Result<String>) {
+        match text {
+            Ok(text) => {
+                let terms = search::query_terms(&self.query);
+                self.reader = Some(Reader::new(index, &self.docs[index].title, &text, terms));
+            }
+            Err(e) => self.warning = Some(format!("{e:#}")),
+        }
+    }
 }
 
 fn event_loop(
     terminal: &mut ratatui::DefaultTerminal,
     app: &mut App,
     bodies: &mpsc::Receiver<IndexEvent>,
-    read: &impl Fn(&SearchDoc) -> Result<()>,
+    transcript: &impl Fn(&SearchDoc) -> Result<String>,
+    pager: &impl Fn(&str),
 ) -> Result<Outcome> {
     loop {
         // Drain whatever the indexer produced since the last frame and
@@ -329,14 +369,18 @@ fn event_loop(
             Action::None => {}
             Action::Quit => return Ok(Outcome::Quit),
             Action::Select(i) => return Ok(Outcome::Selected(i)),
-            Action::Read(i) => {
-                restore_terminal();
-                let shown = read(&app.docs[i]);
-                *terminal = init_terminal();
-                if let Err(e) = shown {
-                    app.warning = Some(format!("{e:#}"));
-                }
+            Action::Open(i) => {
+                let text = transcript(&app.docs[i]);
+                app.open_reader(i, text);
             }
+            Action::Read(i) => match transcript(&app.docs[i]) {
+                Ok(text) => {
+                    restore_terminal();
+                    pager(&text);
+                    *terminal = init_terminal();
+                }
+                Err(e) => app.warning = Some(format!("{e:#}")),
+            },
         }
     }
 }
@@ -356,6 +400,10 @@ fn restore_terminal() {
 // ── Rendering ────────────────────────────────────────────────────────────────
 
 fn render(f: &mut Frame, app: &mut App) {
+    if let Some(r) = &mut app.reader {
+        reader::render(f, r, app.warning.as_deref(), f.area());
+        return;
+    }
     let [input, body, help] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Min(4),
@@ -376,7 +424,7 @@ fn render(f: &mut Frame, app: &mut App) {
     render_preview(f, app, preview);
     f.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            " ↑↓ move · enter details · ctrl-o transcript · ctrl-f toggle repo · pgup/pgdn scroll · ctrl-u clear · esc quit",
+            " ↑↓ move · enter read · ctrl-r resume · ctrl-o pager · ctrl-f repo · ctrl-u clear · pgup/pgdn scroll · esc quit",
             Style::default().fg(MUTED),
         ))),
         help,
@@ -717,6 +765,7 @@ mod tests {
         type_str(&mut app, "j cron");
         assert!(app.hits.is_empty());
         assert_eq!(app.handle_key(key(KeyCode::Enter)), Action::None);
+        assert_eq!(app.handle_key(ctrl('r')), Action::None);
         assert_eq!(app.handle_key(ctrl('o')), Action::None);
         app.handle_key(ctrl('w'));
         assert_eq!(app.query, "zellij ");
@@ -751,7 +800,8 @@ mod tests {
         app.handle_key(ctrl('k'));
         assert_eq!(app.list.selected(), Some(0));
         app.handle_key(key(KeyCode::Down));
-        assert_eq!(app.handle_key(key(KeyCode::Enter)), Action::Select(1));
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), Action::Open(1));
+        assert_eq!(app.handle_key(ctrl('r')), Action::Select(1));
         assert_eq!(app.handle_key(ctrl('o')), Action::Read(1));
         app.handle_key(key(KeyCode::PageDown));
         assert_eq!(app.preview_scroll, 10);
@@ -881,6 +931,44 @@ mod tests {
         type_str(&mut app, "nothing-matches-this");
         app.handle_key(ctrl('f'));
         assert!(app.repo_filter.is_none() && app.notice.is_none());
+    }
+
+    #[test]
+    fn enter_reads_the_transcript_and_esc_comes_back() {
+        let mut app = app();
+        type_str(&mut app, "zellij");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), Action::Open(1));
+        app.open_reader(1, Ok("first\nthe zellij pane\nlast".to_string()));
+        let screen = draw(&mut app, 140, 20);
+        assert!(screen.contains(" vert keybind "), "reader title");
+        assert!(screen.contains("the zellij pane"));
+        assert!(screen.contains("match 1/1"));
+        assert!(!screen.contains("search sessions"), "results are hidden");
+        // Typing goes to the reader, not the query; pastes are ignored.
+        assert_eq!(app.handle_key(key(KeyCode::Char('j'))), Action::None);
+        assert_eq!(app.paste("more"), Action::None);
+        assert_eq!(app.query, "zellij");
+        // Resume and pager act on the session being read.
+        assert_eq!(app.handle_key(ctrl('r')), Action::Select(1));
+        assert_eq!(app.handle_key(key(KeyCode::Char('r'))), Action::Select(1));
+        assert_eq!(app.handle_key(ctrl('o')), Action::Read(1));
+        // Esc leaves the reader only; the query and selection stay.
+        assert_eq!(app.handle_key(key(KeyCode::Esc)), Action::None);
+        assert!(app.reader.is_none());
+        assert_eq!(app.query, "zellij");
+        assert_eq!(app.selected_doc(), Some(1));
+        assert!(draw(&mut app, 140, 20).contains("› zellij"));
+        // Ctrl-C quits from inside the reader too.
+        app.open_reader(1, Ok(String::new()));
+        assert_eq!(app.handle_key(ctrl('c')), Action::Quit);
+    }
+
+    #[test]
+    fn a_transcript_that_cannot_be_read_is_a_warning() {
+        let mut app = app();
+        app.open_reader(0, Err(anyhow::anyhow!("gone")));
+        assert!(app.reader.is_none());
+        assert!(draw(&mut app, 140, 20).contains("gone"));
     }
 
     #[test]

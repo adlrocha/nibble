@@ -467,10 +467,14 @@ pub(crate) fn cmd_session_search(
         return print_search_results(docs, &query, &bodies, limit);
     }
     let scope = repo.map(repo_label);
-    let result = session::search_tui::run(docs, query, scope, &bodies, |doc| {
-        page(&session::format_session(&doc.session)?);
-        Ok(())
-    });
+    let result = session::search_tui::run(
+        docs,
+        query,
+        scope,
+        &bodies,
+        |doc| session::format_session(&doc.session),
+        page,
+    );
     // Quitting before indexing finished stops the indexer; wait for it to
     // save what it extracted so the next search starts warm.
     drop(bodies);
