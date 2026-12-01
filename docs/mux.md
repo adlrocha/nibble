@@ -33,6 +33,13 @@ session. The record is kept in `~/.nibble/tasks.db` (`kv_store`, key
   caught while being torn down never overwrites a good record.
 - Only agents nibble can resume are recorded: Claude Code and pi, on the host
   or in a sandbox. Hermes and omp panes are left out.
+- The record belongs to one run of the session. nibble keeps its creation
+  time (from `zellij list-sessions`), and a watcher never writes the record
+  from a session of the same name that zellij created at another time,
+  such as one started by `zellij attach -c NAME` in a shell profile after a
+  crash. That session holds none of the recorded agents, so recording it
+  would forget them. The watcher waits about a minute for `nibble mux NAME`
+  to open the agents in it, then exits and leaves the record alone.
 
 One watcher runs per session (a lock in `~/.nibble/mux/NAME.lock`). It exits
 when the session has been gone for two samples, or after 20 failed samples in
@@ -47,6 +54,7 @@ so reopening right after a crash is still recorded.
 | zellij state of NAME | nibble has agents to restore | `nibble mux NAME` does |
 |---|---|---|
 | running | — | attach (and make sure it is recorded) |
+| running, but recreated without nibble | yes | open the recorded agents in new tabs of it, then attach |
 | dead (`EXITED`) | yes | delete zellij's dead copy, rebuild the agent tabs |
 | missing | yes | rebuild the agent tabs |
 | dead (`EXITED`) | no | let zellij resurrect its saved copy |
@@ -60,6 +68,17 @@ restore instead, with nothing touched: re-run the installer (the
 one-command install, or `./install.sh` in a clone) and open again.
 The saved record keeps every recorded agent until the rebuilt session's
 watcher records what actually came back.
+
+A session that is running but was recreated without nibble (after a crash,
+a shell profile running `zellij attach -c NAME` brings it back empty) gets
+the recorded agents added as new tabs, the same way a rebuild opens them.
+Agents already reopened there by an earlier run are not opened twice. The
+record moves over to the session once its watcher sees those agents in two
+samples in a row, so if zellij drops the new tabs right away, the agents
+stay recorded and the next `nibble mux NAME` opens them again. If they
+can't be opened (say a nibble wrapper is missing), `nibble mux NAME` says
+why and attaches anyway, with the agents still recorded. `nibble rc` does
+the same before it opens a tab in such a session.
 
 Rebuilding writes a layout to `~/.nibble/mux/NAME.kdl` and starts the session
 with it. Each agent pane runs `nibble mux --resume <task-id>`, which becomes:
