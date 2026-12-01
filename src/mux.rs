@@ -797,17 +797,31 @@ fn run_watcher(db: &Database, name: &str) -> Result<()> {
     let mut errors = 0u32;
     // Consecutive samples of a recreated session the record is not about.
     let mut foreign = 0u32;
+    // The last sample could not read the session's creation time.
+    let mut unreadable = false;
     loop {
         match crate::status::list_zellij_panes(Some(name)) {
             Ok(panes) => {
                 seen = true;
                 misses = 0;
                 errors = 0;
-                // Unreadable is not fatal: the sample is still recorded, just
-                // without the incarnation check.
                 let created = zellij_session_state(name).ok().and_then(|(_, c)| c);
-                match record(db, name, &panes, created, &mut debounce) {
-                    Ok(Sample::Recorded) => foreign = 0,
+                let plan = |id: &str| resume_plan_for(db, id).map(drop);
+                match record(db, name, &panes, created, &plan, &mut debounce) {
+                    Ok(Sample::Recorded) => {
+                        foreign = 0;
+                        unreadable = false;
+                    }
+                    // Said once per streak; the watcher keeps sampling.
+                    Ok(Sample::Unreadable) => {
+                        if !std::mem::replace(&mut unreadable, true) {
+                            log_line(
+                                name,
+                                "can't read the session's creation time from `zellij \
+                                 list-sessions`; not recording until it can",
+                            );
+                        }
+                    }
                     // `nibble mux` may be opening the agents right now: give
                     // them as long as a new session gets to appear.
                     Ok(Sample::NewIncarnation { agents }) => {
@@ -859,6 +873,9 @@ enum Sample {
     /// The session is a later incarnation than the record's, which holds
     /// `agents` agents it does not have. Nothing was written.
     NewIncarnation { agents: usize },
+    /// The session's creation time could not be read, and the record
+    /// holds agents. Nothing was written.
+    Unreadable,
 }
 
 /// Task ids that live panes of the session are resuming
@@ -871,35 +888,53 @@ fn resume_targets(panes: &[ZellijPane]) -> std::collections::HashSet<String> {
         .collect()
 }
 
-/// Whether some live pane resumes an agent of `manifest`.
-fn holds_recorded_agent(manifest: &Manifest, panes: &[ZellijPane]) -> bool {
+/// Whether live panes resume every agent of `manifest` that can be resumed
+/// (per `plan`), and there is at least one.
+fn holds_restorable_agents(
+    manifest: &Manifest,
+    panes: &[ZellijPane],
+    plan: &dyn Fn(&str) -> Result<()>,
+) -> bool {
     let targets = resume_targets(panes);
-    manifest
+    let mut restorable = manifest
         .tabs
         .iter()
         .flat_map(|t| &t.panes)
-        .any(|p| targets.contains(&p.task_id))
+        .filter(|p| plan(&p.task_id).is_ok())
+        .peekable();
+    restorable.peek().is_some() && restorable.all(|p| targets.contains(&p.task_id))
 }
 
 /// Record one sample of the session's panes. `created` is when zellij says
 /// the running session was created: a record with no incarnation yet takes
-/// it, and a record of another incarnation is left alone unless it holds no
-/// agents.
+/// it. A record holding agents of another incarnation is left alone until
+/// every one of them that can be resumed (per `plan`) is resuming in the
+/// running session, in two samples in a row; then the session is the
+/// record's. A record holding agents is also left alone while the running
+/// session's creation time can't be read.
 fn record(
     db: &Database,
     name: &str,
     panes: &[ZellijPane],
     created: Option<DateTime<Utc>>,
+    plan: &dyn Fn(&str) -> Result<()>,
     debounce: &mut Debounce,
 ) -> Result<Sample> {
     let mut manifest = load_manifest(db, name)?.unwrap_or_default();
     let recorded: usize = manifest.tabs.iter().map(|t| t.panes.len()).sum();
+    // Without a creation time there is no telling whether this is the
+    // record's session: skip the sample rather than risk the agents.
+    if created.is_none() && manifest.incarnation.is_some() && recorded > 0 {
+        debounce.reset();
+        return Ok(Sample::Unreadable);
+    }
     // A later incarnation becomes the record's only once `nibble mux` has
     // opened the recorded agents in it, seen in two samples in a row:
     // zellij reporting a new tab is not enough (a tab opened in a session
-    // no client has attached to yet is dropped when the first one attaches).
+    // no client has attached to yet is dropped when the first one
+    // attaches), and agents it dropped must not be forgotten.
     if recorded > 0 && is_new_incarnation(&manifest, created) {
-        if !holds_recorded_agent(&manifest, panes) {
+        if !holds_restorable_agents(&manifest, panes, plan) {
             debounce.reset();
             return Ok(Sample::NewIncarnation { agents: recorded });
         }
@@ -1227,11 +1262,13 @@ fn adopt_new_incarnation(
 /// conversation as in a rebuilt session.
 fn open_tabs_in(name: &str, tabs: &[MuxTab]) -> Result<()> {
     let layout = write_layout(&format!("{name}-tabs.kdl"), tabs)?;
-    let out = Command::new("zellij")
-        .args(["--session", name, "action", "new-tab", "--layout"])
-        .arg(&layout)
-        .output()
-        .context("zellij is not installed or not on PATH")?;
+    let out = crate::status::output_within(
+        Command::new("zellij")
+            .args(["--session", name, "action", "new-tab", "--layout"])
+            .arg(&layout),
+        crate::status::ZELLIJ_CALL_TIMEOUT,
+    )
+    .context("zellij is not installed, not on PATH, or not answering")?;
     if !out.status.success() {
         bail!(
             "could not open the recorded agents in zellij session '{name}': {}",
@@ -1866,6 +1903,9 @@ mod tests {
         assert_eq!(ids(&out), ids(&tabs));
     }
 
+    /// Every task resumable, for `record`.
+    const NO_PLAN: fn(&str) -> Result<()> = |_| Ok(());
+
     fn temp_db() -> (Database, tempfile::TempDir) {
         let dir = tempfile::TempDir::new().unwrap();
         let db = Database::open(dir.path().join("t.db")).unwrap();
@@ -1896,21 +1936,21 @@ mod tests {
 
         let panes = vec![pane(1, 0, 0, Some("claude")), pane(2, 0, 5, Some("claude"))];
         let mut debounce = Debounce::default();
-        record(&db, "main", &panes, None, &mut debounce).unwrap();
+        record(&db, "main", &panes, None, &NO_PLAN, &mut debounce).unwrap();
         assert_eq!(
             load_manifest(&db, "main").unwrap().unwrap(),
             start,
             "one sample commits nothing"
         );
 
-        record(&db, "main", &panes, None, &mut debounce).unwrap();
+        record(&db, "main", &panes, None, &NO_PLAN, &mut debounce).unwrap();
         let saved = load_manifest(&db, "main").unwrap().unwrap();
         assert_eq!(ids(&saved.tabs), vec![vec!["fresh"]], "stale pane ignored");
         assert_eq!(saved.epoch, Some(epoch), "epoch survives a commit");
         let committed_at = saved.updated_at.expect("commit stamps updated_at");
 
         // Unchanged samples leave the record (and its timestamp) alone.
-        record(&db, "main", &panes, None, &mut debounce).unwrap();
+        record(&db, "main", &panes, None, &NO_PLAN, &mut debounce).unwrap();
         let again = load_manifest(&db, "main").unwrap().unwrap();
         assert_eq!(again.updated_at, Some(committed_at));
     }
@@ -1932,16 +1972,24 @@ mod tests {
         let mut debounce = Debounce::default();
         for _ in 0..3 {
             assert_eq!(
-                record(&db, "main", &bare, Some(ts(10_000)), &mut debounce).unwrap(),
+                record(
+                    &db,
+                    "main",
+                    &bare,
+                    Some(ts(10_000)),
+                    &NO_PLAN,
+                    &mut debounce
+                )
+                .unwrap(),
                 Sample::NewIncarnation { agents: 2 }
             );
         }
         assert_eq!(load_manifest(&db, "main").unwrap().unwrap(), old);
         // The same incarnation (within the slack) still records as before.
         let same = Some(ts(100 + INCARNATION_SLACK_SECS));
-        record(&db, "main", &bare, same, &mut debounce).unwrap();
+        record(&db, "main", &bare, same, &NO_PLAN, &mut debounce).unwrap();
         assert_eq!(
-            record(&db, "main", &bare, same, &mut debounce).unwrap(),
+            record(&db, "main", &bare, same, &NO_PLAN, &mut debounce).unwrap(),
             Sample::Recorded
         );
         let saved = load_manifest(&db, "main").unwrap().unwrap();
@@ -1957,12 +2005,12 @@ mod tests {
         let (db, _dir) = temp_db();
         let mut debounce = Debounce::default();
         save_manifest(&db, "main", &Manifest::default()).unwrap();
-        record(&db, "main", &[], Some(ts(7_000)), &mut debounce).unwrap();
+        record(&db, "main", &[], Some(ts(7_000)), &NO_PLAN, &mut debounce).unwrap();
         let saved = load_manifest(&db, "main").unwrap().unwrap();
         assert_eq!(saved.incarnation, Some(ts(7_000)));
         // A different incarnation with no agents recorded: just take it.
         assert_eq!(
-            record(&db, "main", &[], Some(ts(90_000)), &mut debounce).unwrap(),
+            record(&db, "main", &[], Some(ts(90_000)), &NO_PLAN, &mut debounce).unwrap(),
             Sample::Recorded
         );
         assert_eq!(
@@ -1970,7 +2018,7 @@ mod tests {
             Some(ts(90_000))
         );
         // An unreadable listing changes nothing.
-        record(&db, "main", &[], None, &mut debounce).unwrap();
+        record(&db, "main", &[], None, &NO_PLAN, &mut debounce).unwrap();
         assert_eq!(
             load_manifest(&db, "main").unwrap().unwrap().incarnation,
             Some(ts(90_000))
@@ -2010,7 +2058,7 @@ mod tests {
         // A resume pane of an agent the record does not hold changes nothing.
         let stranger = vec![resuming(1, "someone-else")];
         assert_eq!(
-            record(&db, "main", &stranger, live, &mut debounce).unwrap(),
+            record(&db, "main", &stranger, live, &NO_PLAN, &mut debounce).unwrap(),
             Sample::NewIncarnation { agents: 2 }
         );
         // The agents' panes seen once, then gone (zellij dropped the tabs):
@@ -2018,18 +2066,18 @@ mod tests {
         let opened = vec![resuming(1, "t1"), resuming(2, "t2")];
         for panes in [&opened, &stranger] {
             assert_eq!(
-                record(&db, "main", panes, live, &mut debounce).unwrap(),
+                record(&db, "main", panes, live, &NO_PLAN, &mut debounce).unwrap(),
                 Sample::NewIncarnation { agents: 2 }
             );
         }
         assert_eq!(load_manifest(&db, "main").unwrap().unwrap(), old);
         // Seen twice in a row: the session is the record's.
         assert_eq!(
-            record(&db, "main", &opened, live, &mut debounce).unwrap(),
+            record(&db, "main", &opened, live, &NO_PLAN, &mut debounce).unwrap(),
             Sample::NewIncarnation { agents: 2 }
         );
         assert_eq!(
-            record(&db, "main", &opened, live, &mut debounce).unwrap(),
+            record(&db, "main", &opened, live, &NO_PLAN, &mut debounce).unwrap(),
             Sample::Recorded
         );
         let saved = load_manifest(&db, "main").unwrap().unwrap();
@@ -2047,10 +2095,81 @@ mod tests {
         let mut with_own = opened.clone();
         with_own.push(pane(3, 1, 0, Some("claude")));
         for _ in 0..2 {
-            record(&db, "main", &with_own, live, &mut debounce).unwrap();
+            record(&db, "main", &with_own, live, &NO_PLAN, &mut debounce).unwrap();
         }
         let saved = load_manifest(&db, "main").unwrap().unwrap();
         assert_eq!(ids(&saved.tabs), vec![vec!["t1", "t2"], vec!["own"]]);
+    }
+
+    #[test]
+    fn record_keeps_agents_while_the_session_time_is_unreadable() {
+        let (db, _dir) = temp_db();
+        let old = Manifest {
+            epoch: Some(ts(100)),
+            incarnation: Some(ts(100)),
+            updated_at: Some(ts(500)),
+            tabs: one_tab(&[("t1", Some("/r"))]),
+        };
+        save_manifest(&db, "main", &old).unwrap();
+        let bare = vec![pane(1, 0, 0, Some("claude"))];
+        let mut debounce = Debounce::default();
+        for _ in 0..3 {
+            assert_eq!(
+                record(&db, "main", &bare, None, &NO_PLAN, &mut debounce).unwrap(),
+                Sample::Unreadable
+            );
+        }
+        assert_eq!(load_manifest(&db, "main").unwrap().unwrap(), old);
+    }
+
+    #[test]
+    fn a_partly_restored_session_is_not_taken_over() {
+        let (db, _dir) = temp_db();
+        let old = Manifest {
+            epoch: Some(ts(100)),
+            incarnation: Some(ts(100)),
+            updated_at: Some(ts(500)),
+            tabs: one_tab(&[("t1", Some("/r")), ("t2", Some("/r"))]),
+        };
+        save_manifest(&db, "main", &old).unwrap();
+        let live = Some(ts(10_000));
+        let only_t1 = vec![resuming(1, "t1")];
+        let mut debounce = Debounce::default();
+        // t2's tab was dropped: the record waits, whatever t1 does.
+        for _ in 0..3 {
+            assert_eq!(
+                record(&db, "main", &only_t1, live, &NO_PLAN, &mut debounce).unwrap(),
+                Sample::NewIncarnation { agents: 2 }
+            );
+        }
+        assert_eq!(load_manifest(&db, "main").unwrap().unwrap(), old);
+        // An agent that can't be resumed any more is not waited for.
+        let t1_only: fn(&str) -> Result<()> = |id| {
+            if id == "t1" {
+                Ok(())
+            } else {
+                bail!("task gone")
+            }
+        };
+        record(&db, "main", &only_t1, live, &t1_only, &mut debounce).unwrap();
+        assert_eq!(
+            record(&db, "main", &only_t1, live, &t1_only, &mut debounce).unwrap(),
+            Sample::Recorded
+        );
+        assert_eq!(
+            load_manifest(&db, "main").unwrap().unwrap().incarnation,
+            live
+        );
+        // Nothing resumable at all: never taken over by the watcher
+        // (`nibble mux` adopts such a session itself).
+        save_manifest(&db, "main", &old).unwrap();
+        let none: fn(&str) -> Result<()> = |_| bail!("task gone");
+        for _ in 0..2 {
+            assert_eq!(
+                record(&db, "main", &only_t1, live, &none, &mut debounce).unwrap(),
+                Sample::NewIncarnation { agents: 2 }
+            );
+        }
     }
 
     #[test]

@@ -33,13 +33,16 @@ session. The record is kept in `~/.nibble/tasks.db` (`kv_store`, key
   caught while being torn down never overwrites a good record.
 - Only agents nibble can resume are recorded: Claude Code and pi, on the host
   or in a sandbox. Hermes and omp panes are left out.
-- The record belongs to one run of the session. nibble keeps its creation
-  time (from `zellij list-sessions`), and a watcher never writes the record
-  from a session of the same name that zellij created at another time,
-  such as one started by `zellij attach -c NAME` in a shell profile after a
-  crash. That session holds none of the recorded agents, so recording it
-  would forget them. The watcher waits about a minute for `nibble mux NAME`
-  to open the agents in it, then exits and leaves the record alone.
+- The record belongs to one run of the session. Once a watcher has seen the
+  session, nibble keeps its creation time (from `zellij list-sessions`),
+  and a watcher never writes the record from a session of the same name
+  that zellij created at another time, such as one started by
+  `zellij attach -c NAME` in a shell profile after a crash. That session
+  holds none of the recorded agents, so recording it would forget them. The
+  watcher waits about a minute for `nibble mux NAME` to open the agents in
+  it, then exits and leaves the record alone. While the creation time can't
+  be read, a watcher records nothing over agents it holds, and says so once
+  in its log.
 
 One watcher runs per session (a lock in `~/.nibble/mux/NAME.lock`). It exits
 when the session has been gone for two samples, or after 20 failed samples in
@@ -108,6 +111,17 @@ within a few seconds, so a second crash restores the latest conversations.
 - A running session keeps the layout it started with, so the tab bar needs a
   new or rebuilt session. After updating nibble, re-run
   `nibble sidebar --install` so new sessions get it too.
+- A record made by nibble 0.5 or older has no creation time, and a watcher
+  still running the old binary keeps recording as before until its session
+  ends. After upgrading, protection starts once a new watcher has seen the
+  session. To get it for a session that is already running, stop its old
+  watcher (`pkill -f 'nibble mux NAME --watch'`) and run `nibble mux NAME`
+  inside it, while it still holds its agents.
+- If zellij can't read the times of its session files, it lists every
+  session as `Created 0s ago`. A watcher then takes its own session for a
+  recreated one after a minute and exits, keeping the record but recording
+  nothing new. `zellij list-sessions --no-formatting` shows the ages zellij
+  reports, and `~/.nibble/logs/mux-NAME.log` says why the watcher exited.
 - `--forget` only drops nibble's record, and refuses while the session is
   running (its watcher would write the agents straight back). If zellij
   still holds a saved copy of the dead session, the next open resurrects
