@@ -215,7 +215,19 @@ step "Removing Claude Code hooks"
 
 if [ -f "$CLAUDE_SETTINGS" ] && command -v jq >/dev/null 2>&1; then
     if grep -q "AGENT_TASK_ID" "$CLAUDE_SETTINGS" 2>/dev/null; then
-        jq 'del(.hooks)' "$CLAUDE_SETTINGS" > "$CLAUDE_SETTINGS.tmp" \
+        # Only nibble's entries, as scripts/setup-claude-hooks.sh tells them
+        # apart (AGENT_TASK_ID or `nibble rc `); the user's own hooks stay.
+        jq '
+          def nibbles: (.command? // "") | tostring | test("AGENT_TASK_ID|nibble rc ");
+          def keep: if type == "object" and (.hooks | type) == "array"
+                    then (.hooks |= map(select(nibbles | not))) | select(.hooks != [])
+                    else . end;
+          if (.hooks | type) == "object" then
+            .hooks |= (with_entries(.value |= (if type == "array" then map(keep) else . end))
+                       | with_entries(select(.value != [])))
+            | if .hooks == {} then del(.hooks) else . end
+          else . end
+        ' "$CLAUDE_SETTINGS" > "$CLAUDE_SETTINGS.tmp" \
             && mv "$CLAUDE_SETTINGS.tmp" "$CLAUDE_SETTINGS"
         ok "Removed nibble hooks from $CLAUDE_SETTINGS"
     else

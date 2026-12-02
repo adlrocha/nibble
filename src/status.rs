@@ -78,7 +78,7 @@ fn blocks_of(task: &Task) -> Vec<(String, String)> {
 
 /// The main conversation's state: recorded while blocks stand, otherwise
 /// the row's own status.
-fn main_state_of(task: &Task, blocked: bool) -> &'static str {
+fn main_state_of(task: &Task) -> &'static str {
     let stored = task
         .context
         .as_ref()
@@ -88,7 +88,7 @@ fn main_state_of(task: &Task, blocked: bool) -> &'static str {
         Some("completed") => "completed",
         Some(_) => "running",
         // A blocked row from before blocks were attributed: mid-turn.
-        None if blocked || task.status == TaskStatus::Running => "running",
+        None if task.attention_reason.is_some() || task.status == TaskStatus::Running => "running",
         None => "completed",
     }
 }
@@ -154,7 +154,7 @@ pub(crate) fn apply_attributed_transition(
         }
     };
     let mut blocks = blocks_of(task);
-    let mut main = main_state_of(task, task.attention_reason.is_some());
+    let mut main_state = main_state_of(task);
     // A block raised without --by (quota-watch, or a prompt from before an
     // upgrade) joins the list as an anonymous one, so no agent's release
     // hides it; any agent's `running` clears it, as before.
@@ -171,15 +171,18 @@ pub(crate) fn apply_attributed_transition(
             let reason = message.filter(|m| !m.is_empty()).unwrap_or("Needs input");
             blocks.push((agent.to_string(), reason.to_string()));
             if agent == MAIN_AGENT {
-                main = "running";
+                main_state = "running";
             }
         }
-        "running" if agent == MAIN_AGENT || unattributed_block => main = "running",
+        "running" if agent == MAIN_AGENT || unattributed_block => main_state = "running",
         // Its block is gone, or nothing blocks a running row: keep it fresh.
-        "running" if had_block || (main == "running" && blocks.is_empty()) => {}
-        _ if had_block => {}
-        // A subagent with no block: nothing it says changes the row.
-        _ => return Ok(false),
+        "running" if had_block || (main_state == "running" && blocks.is_empty()) => {}
+        // A subagent with no block: nothing it does changes the row.
+        "running" => return Ok(false),
+        // It ended: its block goes, the row shows what is left.
+        "released" if had_block => {}
+        "released" => return Ok(false),
+        other => unreachable!("state {other} is applied without --by"),
     }
     match blocks.last() {
         // The same agent's block still shows: keep its timestamp. Another
@@ -190,10 +193,10 @@ pub(crate) fn apply_attributed_transition(
             apply_status_transition(task, "blocked", Some(&reason));
         }
         None => {
-            apply_status_transition(task, main, None);
+            apply_status_transition(task, main_state, None);
         }
     }
-    store_blocks(task, &blocks, main);
+    store_blocks(task, &blocks, main_state);
     Ok(true)
 }
 

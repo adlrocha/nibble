@@ -260,7 +260,18 @@ touch "$WORK/home/.cache/nibble/session-search.json"
 for dir in "$WORK/home/.claude/skills" "$WORK/home/.nibble/skills" "$WORK/home/.pi/agent/skills"; do
     mkdir -p "$dir/inference-optimisation" "$dir/skill-distill" "$dir/third-party"
 done
+# Claude Code hooks: nibble's entries go, the user's own ones stay.
+cat > "$WORK/home/.claude/settings.json" <<'JSON'
+{"theme":"dark","hooks":{
+  "Stop":[{"hooks":[{"type":"command","command":"x; AGENT_TASK_ID; nibble report status"},
+                    {"type":"command","command":"my-stop-sound"}]}],
+  "UserPromptSubmit":[{"hooks":[{"type":"command","command":"exec nibble rc claude-hook"}]}],
+  "PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"my-guard"}]}]}}
+JSON
 uninstall || fail "uninstall: $(cat "$WORK/out")"
+[ "$(jq -c '[.theme, [.hooks[][].hooks[].command], (.hooks | keys)]' "$WORK/home/.claude/settings.json")" \
+    = '["dark",["my-stop-sound","my-guard"],["PreToolUse","Stop"]]' ] \
+    || fail "uninstall hooks: $(cat "$WORK/home/.claude/settings.json")"
 for dir in "$WORK/home/.claude/skills" "$WORK/home/.nibble/skills" "$WORK/home/.pi/agent/skills"; do
     [ ! -e "$dir/inference-optimisation" ] || fail "uninstall left inference-optimisation in $dir"
     [ ! -e "$dir/skill-distill" ] || fail "uninstall left skill-distill in $dir"

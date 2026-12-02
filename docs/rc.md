@@ -11,9 +11,10 @@ or start a new one from your phone.
   - what the agent writes during a turn comes back as it goes: each text it
     moves on from (to run a tool, say) as a small grey note, and the turn's
     final reply as a normal message, so the answer stands out;
-  - a permission prompt, a question (`AskUserQuestion`) or a plan waiting
-    for approval is posted as a note (reply with a number to pick a menu
-    option, or answer at the terminal);
+  - a permission prompt is posted as a note (reply with a number to pick a
+    menu option, or answer at the terminal); a question (`AskUserQuestion`)
+    or a plan waiting for approval is posted as a note that says so, without
+    its text or choices: read and answer those at the terminal;
   - Slack's stop button interrupts the turn (Escape in the pane).
 - **`/nibble`** in Slack opens a form: host or sandbox, agent (Claude Code
   or pi), repo or directory, and the first message. omp is not offered:

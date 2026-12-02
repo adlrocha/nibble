@@ -35,8 +35,9 @@ mkdir -p "$CLAUDE_SETTINGS_DIR"
 
 # Every hook but RC_CMD starts with this: read the payload, send stderr to
 # ~/.nibble/logs/hooks.log, and derive SID (Claude's session), AID (the
-# subagent the hook fired in, empty on the main thread) and TID (the task).
-HOOK_PRELUDE='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; AID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); AID=$(printf "%s" "$INPUT" | jq -r ".agent_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; '
+# subagent the hook fired in, empty on the main thread), BY (the agent the
+# hook reports for: AID, or `main`) and TID (the task).
+HOOK_PRELUDE='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; AID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); AID=$(printf "%s" "$INPUT" | jq -r ".agent_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; BY="${AID:-main}"; '
 
 # SessionStart — registers the task at launch so unwrapped sessions are
 # visible before the first prompt (wrapped sessions keep their wrapper UUID).
@@ -65,20 +66,20 @@ RC_CMD='mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/h
 # block is cleared only by the agent that raised it, so a background
 # subagent's work can't hide a question the main conversation waits on, and
 # a subagent's own answered question clears when that subagent goes on.
-PRETOOL_CMD="$HOOK_PRELUDE"'TOOL=""; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); fi; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; case "$TOOL" in AskUserQuestion) nibble report status "$TID" blocked --message "Question for you" --by "${AID:-main}" || true ;; ExitPlanMode) nibble report status "$TID" blocked --message "Plan ready for review" --by "${AID:-main}" || true ;; *) nibble report status "$TID" working --by "${AID:-main}" || true ;; esac; fi'
+PRETOOL_CMD="$HOOK_PRELUDE"'TOOL=""; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); fi; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; case "$TOOL" in AskUserQuestion) nibble report status "$TID" blocked --message "Question for you" --by "$BY" || true ;; ExitPlanMode) nibble report status "$TID" blocked --message "Plan ready for review" --by "$BY" || true ;; *) nibble report status "$TID" working --by "$BY" || true ;; esac; fi'
 
 # PostToolUse — agent active mid-turn: status → working + capture tool calls.
-POSTTOOL_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" working --by "${AID:-main}" || true; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); TOOL_INPUT=$(printf "%s" "$INPUT" | jq -c ".tool_input // {}" | cut -c1-4096); TOOL_OUTPUT=$(printf "%s" "$INPUT" | jq -r ".tool_output // \"\"" | cut -c1-4096); [ -n "$TOOL" ] && nibble memory capture "$TID" "tool" "" --tool-name "$TOOL" --tool-input "$TOOL_INPUT" --tool-output "$TOOL_OUTPUT" || true; fi; fi'
+POSTTOOL_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" working --by "$BY" || true; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); TOOL_INPUT=$(printf "%s" "$INPUT" | jq -c ".tool_input // {}" | cut -c1-4096); TOOL_OUTPUT=$(printf "%s" "$INPUT" | jq -r ".tool_output // \"\"" | cut -c1-4096); [ -n "$TOOL" ] && nibble memory capture "$TID" "tool" "" --tool-name "$TOOL" --tool-input "$TOOL_INPUT" --tool-output "$TOOL_OUTPUT" || true; fi; fi'
 
 # PostToolUseFailure — a tool failed (after an approved permission too):
 # status → working, so the row doesn't stay blocked while Claude carries on.
-POSTTOOLFAIL_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" working --by "${AID:-main}" || true; fi'
+POSTTOOLFAIL_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" working --by "$BY" || true; fi'
 
 # PermissionRequest — a permission dialog is pending: status → blocked.
 # Synchronous: fires exactly when Claude starts waiting for the decision, and
 # the next PostToolUse (working) clears it once approved. AskUserQuestion and
 # ExitPlanMode are left to PreToolUse, whose message says what is waiting.
-PERMISSIONREQ_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; MSG="Permission required"; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); [ -n "$TOOL" ] && MSG="Permission required: $TOOL"; fi; case "$TOOL" in AskUserQuestion|ExitPlanMode) ;; *) nibble report status "$TID" blocked --message "$MSG" --by "${AID:-main}" || true ;; esac; fi'
+PERMISSIONREQ_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; MSG="Permission required"; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); [ -n "$TOOL" ] && MSG="Permission required: $TOOL"; fi; case "$TOOL" in AskUserQuestion|ExitPlanMode) ;; *) nibble report status "$TID" blocked --message "$MSG" --by "$BY" || true ;; esac; fi'
 
 # SubagentStop — a subagent finished. A subagent whose tool was denied gets
 # no PostToolUse, so the block it raised would outlive it: `released --by`
