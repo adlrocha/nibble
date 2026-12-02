@@ -156,8 +156,7 @@ fn main() -> Result<()> {
                 task_id,
                 session_id,
             } => {
-                db.with_immediate_write_tx(|db| {
-                    let mut task = db.ensure_task_or_create(&task_id)?;
+                status::update_row(&db, &task_id, |task| {
                     let ctx = task.context.get_or_insert_default();
                     // Route to the agent-specific field.
                     // All sandbox tasks write claude_session_id when the ID is a UUID.
@@ -175,12 +174,11 @@ fn main() -> Result<()> {
                             }
                         }
                     }
-                    db.update_task(&task)
+                    true
                 })?;
             }
             ReportAction::SessionPath { task_id, path } => {
-                db.with_immediate_write_tx(|db| {
-                    let mut task = db.ensure_task_or_create(&task_id)?;
+                status::update_row(&db, &task_id, |task| {
                     let ctx = task.context.get_or_insert_default();
                     // Authoritative mapping written by the agent extension at session
                     // start; the attach flow reads the same key.
@@ -188,7 +186,7 @@ fn main() -> Result<()> {
                         "pi_session_path".to_string(),
                         serde_json::Value::String(path),
                     );
-                    db.update_task(&task)
+                    true
                 })?;
             }
             ReportAction::PaneId {
@@ -196,8 +194,7 @@ fn main() -> Result<()> {
                 pane_id,
                 pid,
             } => {
-                db.with_immediate_write_tx(|db| {
-                    let mut task = db.ensure_task_or_create(&task_id)?;
+                status::update_row(&db, &task_id, |task| {
                     let ctx = task.context.get_or_insert_default();
                     // Pane of the running agent — written by the pi/omp
                     // extension (ZELLIJ_PANE_ID) so `nibble agents` jumps and
@@ -213,7 +210,7 @@ fn main() -> Result<()> {
                     if let Some(pid) = pid {
                         task.pid = Some(pid);
                     }
-                    db.update_task(&task)
+                    true
                 })?;
             }
             ReportAction::Topic {
@@ -221,12 +218,8 @@ fn main() -> Result<()> {
                 text,
                 replace,
             } => {
-                db.with_immediate_write_tx(|db| {
-                    let mut task = db.ensure_task_or_create(&task_id)?;
-                    if status::apply_topic(&mut task, &text, replace) {
-                        db.update_task(&task)?;
-                    }
-                    Ok(())
+                status::update_row(&db, &task_id, |task| {
+                    status::apply_topic(task, &text, replace)
                 })?;
             }
             ReportAction::Status {

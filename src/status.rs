@@ -200,6 +200,24 @@ pub(crate) fn apply_attributed_transition(
     Ok(true)
 }
 
+/// Change task `task_id`'s row the way every `nibble report` writer must:
+/// read, change and write in one immediate transaction, creating the row if
+/// it is unknown, so a concurrent hook's write (a block, say) is never
+/// overwritten by a stale copy. `change` returns whether to write.
+pub(crate) fn update_row(
+    db: &Database,
+    task_id: &str,
+    change: impl FnOnce(&mut Task) -> bool,
+) -> Result<()> {
+    db.with_immediate_write_tx(|db| {
+        let mut task = db.ensure_task_or_create(task_id)?;
+        if change(&mut task) {
+            db.update_task(&task)?;
+        }
+        Ok(())
+    })
+}
+
 /// A `report status` as hooks, extensions and quota-watch send it.
 pub(crate) struct StatusReport<'a> {
     /// `running`/`working`, `blocked`, `completed`/`idle`, `exited` or

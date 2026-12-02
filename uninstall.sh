@@ -214,7 +214,7 @@ systemctl --user daemon-reload 2>/dev/null || true
 step "Removing Claude Code hooks"
 
 if [ -f "$CLAUDE_SETTINGS" ] && command -v jq >/dev/null 2>&1; then
-    if grep -q "AGENT_TASK_ID" "$CLAUDE_SETTINGS" 2>/dev/null; then
+    if grep -Eq 'AGENT_TASK_ID|nibble rc ' "$CLAUDE_SETTINGS" 2>/dev/null; then
         # Only nibble's entries, as scripts/setup-claude-hooks.sh tells them
         # apart (AGENT_TASK_ID or `nibble rc `); the user's own hooks stay.
         jq '
