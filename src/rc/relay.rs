@@ -64,6 +64,7 @@ impl Daemon {
                 link.last_reply_id = Some(id.clone());
             }
             link.blocked_reason = step.blocked_reason.clone();
+            link.posted_prompts = step.posted_prompts.clone();
             // Re-read before writing: a reply may have closed the link meanwhile.
             if store::link(&self.state, &link.task_id)?.is_some_and(|l| !l.closed) {
                 store::save_relay(&self.state, &link, &deliveries)?;
@@ -121,18 +122,18 @@ fn blocked_note(reason: &str) -> String {
     format!(":raised_hand: *{}*. {how}", slack::escape(reason))
 }
 
-/// Identifies the permission prompt a blocked task waits on. The reason
-/// alone repeats (Claude reports `Permission required: Bash` for every Bash
-/// prompt), but every `blocked` report stamps `completed_at`, so two
-/// prompts never share a key.
+/// Identifies the prompt a blocked task waits on: its reason, the stamp of
+/// when it was raised (`completed_at`, stored in whole seconds) and the
+/// agent whose block shows. The reason alone repeats (Claude reports
+/// `Permission required: Bash` for every Bash prompt), and the agent keeps
+/// two agents' identical prompts raised in one second apart. A prompt
+/// shown again once a newer one clears keeps its stamp, so its key.
 pub(super) fn prompt_key(task: &Task) -> Option<String> {
     let reason = task.attention_reason.as_deref()?;
     let at = task
         .completed_at
         .map(|t| t.timestamp_millis())
         .unwrap_or_default();
-    // The owner too: the stamp is stored in whole seconds, so two agents'
-    // identical prompts in one second would otherwise share a key.
     let by = crate::status::shown_block_agent(task).unwrap_or_default();
     Some(format!("{reason} @{at} #{by}"))
 }
@@ -170,6 +171,8 @@ struct Step {
     reply_id: Option<String>,
     /// The permission prompt the thread shows after this step.
     blocked_reason: Option<String>,
+    /// The prompts posted in this blocked spell, after this step.
+    posted_prompts: Vec<String>,
     effects: Vec<Effect>,
 }
 
@@ -179,6 +182,7 @@ impl Step {
             || link.idle_checks != self.idle_checks
             || self.reply_id.is_some()
             || link.blocked_reason != self.blocked_reason
+            || link.posted_prompts != self.posted_prompts
     }
 }
 
@@ -202,6 +206,7 @@ fn next_step(
             idle_checks: 0,
             reply_id: None,
             blocked_reason: None,
+            posted_prompts: vec![],
             effects: vec![Effect::Close],
         };
     }
@@ -217,6 +222,7 @@ fn next_step(
             idle_checks: 0,
             reply_id: None,
             blocked_reason: None,
+            posted_prompts: vec![],
             effects: vec![Effect::Status(status_of(Watch::Idle))],
         };
     }
@@ -226,11 +232,21 @@ fn next_step(
             idle_checks: 0,
             reply_id: None,
             blocked_reason: None,
+            posted_prompts: vec![],
             effects: vec![],
         };
     }
     let mut reply_id = new.progress.last().map(|r| r.id.clone());
     let mut effects: Vec<Effect> = new.progress.into_iter().map(Effect::Progress).collect();
+    // The prompts the thread already has in this blocked spell; a link
+    // saved before they were kept has only the last one.
+    let mut posted: Vec<String> = match prev {
+        Watch::Blocked if link.posted_prompts.is_empty() => {
+            link.blocked_reason.iter().cloned().collect()
+        }
+        Watch::Blocked => link.posted_prompts.clone(),
+        _ => vec![],
+    };
     match observed {
         Watch::Working if prev != Watch::Working => {
             effects.push(Effect::Status(status_of(Watch::Working)));
@@ -239,18 +255,21 @@ fn next_step(
                 idle_checks: 0,
                 reply_id,
                 blocked_reason: shown,
+                posted_prompts: vec![],
                 effects,
             }
         }
-        // Still the prompt the thread shows: nothing new. A different
-        // prompt in the same blocked spell is posted.
-        Watch::Blocked if !(prev == Watch::Blocked && link.blocked_reason == shown) => {
+        // A prompt not yet posted in this blocked spell is posted: a
+        // different one, but not one shown again once a newer one cleared.
+        Watch::Blocked if !posted.iter().any(|p| Some(p) == shown.as_ref()) => {
             effects.extend([Effect::Blocked, Effect::Status(status_of(Watch::Blocked))]);
+            posted.extend(shown.clone());
             Step {
                 watch: observed,
                 idle_checks: 0,
                 reply_id,
                 blocked_reason: shown,
+                posted_prompts: posted,
                 effects,
             }
         }
@@ -258,6 +277,11 @@ fn next_step(
             watch: observed,
             idle_checks: 0,
             reply_id,
+            posted_prompts: if observed == Watch::Blocked {
+                posted
+            } else {
+                vec![]
+            },
             blocked_reason: shown,
             effects,
         },
@@ -270,6 +294,7 @@ fn next_step(
                     idle_checks: 0,
                     reply_id,
                     blocked_reason: None,
+                    posted_prompts: vec![],
                     effects,
                 }
             }
@@ -280,6 +305,7 @@ fn next_step(
                     idle_checks: 0,
                     reply_id,
                     blocked_reason: None,
+                    posted_prompts: vec![],
                     effects,
                 }
             }
@@ -289,6 +315,7 @@ fn next_step(
                 idle_checks: link.idle_checks + 1,
                 reply_id,
                 blocked_reason: link.blocked_reason.clone(),
+                posted_prompts: link.posted_prompts.clone(),
                 effects,
             },
         },
@@ -739,6 +766,59 @@ mod tests {
         let sub = say("blocked", Some("a1"));
         assert!(main.is_some());
         assert_ne!(main, sub, "a1's prompt is posted");
+    }
+
+    #[test]
+    fn a_prompt_shown_again_keeps_its_key() {
+        use crate::status::{apply_report, StatusReport};
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(tmp.path().join("t.db")).unwrap();
+        let say = |state, reason, by| {
+            apply_report(&db, "t", StatusReport { state, reason, by }).unwrap();
+            prompt_key(&db.get_task_by_id("t").unwrap().unwrap())
+        };
+        // The relay polls after every report, as it would.
+        let mut l = link(Watch::Working, None, 0);
+        let mut poll = |key: Option<String>| {
+            let s = next_step(
+                &l,
+                Watch::Blocked,
+                key.as_deref(),
+                &transcript::Turn::default,
+            );
+            l.watch = s.watch;
+            l.blocked_reason = s.blocked_reason;
+            l.posted_prompts = s.posted_prompts;
+            s.effects.contains(&Effect::Blocked)
+        };
+        say("working", None, None);
+        let question = say("blocked", Some("Question for you"), Some("main"));
+        assert!(poll(question.clone()), "main's question is posted");
+        // a1's dialog spans a second boundary: the stamps differ.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let perm = say("blocked", Some("Permission required: Bash"), Some("a1"));
+        assert_ne!(perm, question);
+        assert!(poll(perm), "a1's prompt is posted");
+        let again = say("released", None, Some("a1"));
+        assert_eq!(again, question, "the same prompt");
+        assert!(!poll(again), "main's question is not posted again");
+        // A new prompt in the same spell still is.
+        let next = say("blocked", Some("Permission required: Edit"), Some("a2"));
+        assert!(poll(next));
+    }
+
+    #[test]
+    fn leaving_the_blocked_state_forgets_the_posted_prompts() {
+        let mut l = link(Watch::Blocked, None, 0);
+        l.blocked_reason = Some("B".into());
+        l.posted_prompts = vec!["A".into(), "B".into()];
+        let s = next_step(&l, Watch::Working, None, &transcript::Turn::default);
+        assert!(s.posted_prompts.is_empty() && s.changed(&l));
+        // A link saved before the list was kept: its last prompt counts.
+        l.posted_prompts.clear();
+        let s = next_step(&l, Watch::Blocked, Some("B"), &transcript::Turn::default);
+        assert!(s.effects.is_empty());
+        assert_eq!(s.posted_prompts, vec!["B".to_string()]);
     }
 
     #[test]

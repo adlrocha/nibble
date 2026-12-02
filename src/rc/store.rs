@@ -197,6 +197,10 @@ pub(crate) struct Link {
     /// prompt in the same blocked spell is posted too.
     #[serde(default)]
     pub blocked_reason: Option<String>,
+    /// Every prompt posted in the current blocked spell, so one shown again
+    /// once a newer one clears (another agent's) is not posted twice.
+    #[serde(default)]
+    pub posted_prompts: Vec<String>,
     /// Polls since the task went idle without a new reply in its
     /// transcript (the transcript may lag the idle report briefly).
     #[serde(default)]
@@ -234,6 +238,7 @@ impl Link {
             watch,
             last_reply_id: None,
             blocked_reason: None,
+            posted_prompts: vec![],
             idle_checks: 0,
             permalink: None,
             card_ts: None,
