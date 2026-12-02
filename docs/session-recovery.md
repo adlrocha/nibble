@@ -128,7 +128,7 @@ session files are immutable, so nothing existing is overwritten or deleted.
 
 ```bash
 nibble session list                       # grouped by day, with titles
-nibble session search [query]             # search summaries, titles, transcripts
+nibble session ui [query]                 # search and read: summaries, titles, transcripts
 nibble session search --repo . [query]    # only sessions in this repo
 nibble session info <id-or-prefix>        # full ID + resume command
 nibble session read <id>                  # formatted transcript
@@ -154,8 +154,9 @@ nibble web                                # browser UI on :7878 (search + viewer
 
 ## Searching all sessions
 
-`nibble session search` opens a search over every claude, pi and omp session
-on this machine. Type to filter; each word must match the session somewhere.
+`nibble session ui` (or `nibble session search`, the same command) opens a
+search over every claude, pi and omp session on this machine. Type to
+filter; each word must match the session somewhere.
 Results are ranked by where the words appear: the session summary counts
 most, then the title, then the transcript itself, with newer sessions first
 on ties. The `S T B` badges on each row show which of the three matched.
@@ -173,10 +174,27 @@ matches fill in while that runs.
 | type / Backspace / Ctrl-W / Ctrl-U | edit the query (Ctrl-U clears it) |
 | ↑ ↓ (Ctrl-P/N, Ctrl-K/J) | move through results |
 | PgUp / PgDn | scroll the preview |
+| Enter | read the whole transcript inside the search (see below) |
+| Ctrl-R | quit and print the session's ID, path and resume command |
 | Ctrl-O | read the transcript in `$PAGER`, then come back |
 | Ctrl-F | narrow to the highlighted session's repo (and its subdirectories); again to clear it (back to the `--repo` set, if any) |
-| Enter | quit and print the session's ID, path and resume command |
 | Esc / Ctrl-C | quit |
+
+Enter opens the session's transcript full screen, at the first line that
+matches your query, with the query's words highlighted. Esc takes you back
+to the results with the query and selection as they were.
+
+| Key in the transcript | Action |
+| --- | --- |
+| ↑ ↓ (k / j) | scroll a line |
+| PgUp / PgDn (Ctrl-B / Ctrl-F, Space down) | scroll a page |
+| Ctrl-U / Ctrl-D | scroll half a page |
+| g / G (Home / End) | go to the top or the end |
+| n / N | jump to the next or previous line that matches the query |
+| r / Ctrl-R | quit and print the session's resume command |
+| Ctrl-O | open the transcript in `$PAGER` |
+| Esc / q | back to the results |
+| Ctrl-C | quit |
 
 `--repo` (`-r`) limits the search to one repo's sessions, matched the same
 way as `nibble session list --repo`: a path (`.`, `~/x`, relative) matches

@@ -1165,6 +1165,7 @@ dependencies = [
  "tiny_http",
  "toml",
  "tungstenite",
+ "unicode-width",
  "ureq",
  "uuid",
  "walkdir",
