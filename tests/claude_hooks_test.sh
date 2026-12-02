@@ -40,6 +40,16 @@ else
     fail "merge: $(cat "$SETTINGS" | head -c 300)"
 fi
 
+# New-file path: a HOME without settings gets the same hooks.
+FRESH="$WORK/fresh"
+mkdir -p "$FRESH"
+HOME="$FRESH" bash "$ROOT/scripts/setup-claude-hooks.sh" >/dev/null
+if [ "$(jq -S .hooks "$FRESH/.claude/settings.json")" = "$(jq -S .hooks "$SETTINGS")" ]; then
+    pass "a new settings file gets the same hooks as a merged one"
+else
+    fail "new-file and merge paths wrote different hooks"
+fi
+
 # run_hook EVENT PAYLOAD: run the first hook command of EVENT, return the
 # `report status` calls it made. A non-zero exit fails the run: exit 2 from
 # PreToolUse would block the tool.
@@ -62,40 +72,47 @@ check() {
 }
 
 check "a question waits on you" PreToolUse AskUserQuestion \
-    "report status claude-s1 blocked --message Question for you"
+    "report status claude-s1 blocked --message Question for you --by main"
 check "a plan waits on you" PreToolUse ExitPlanMode \
-    "report status claude-s1 blocked --message Plan ready for review"
+    "report status claude-s1 blocked --message Plan ready for review --by main"
 check "any other tool is work" PreToolUse Bash \
-    "report status claude-s1 working"
+    "report status claude-s1 working --by main"
 check "a failed tool clears blocked" PostToolUseFailure Bash \
-    "report status claude-s1 working"
+    "report status claude-s1 working --by main"
 check "a permission dialog blocks" PermissionRequest Bash \
-    "report status claude-s1 blocked --message Permission required: Bash"
+    "report status claude-s1 blocked --message Permission required: Bash --by main"
 check "a question's permission keeps the question" PermissionRequest AskUserQuestion ""
 check "a plan's permission keeps the plan message" PermissionRequest ExitPlanMode ""
 
-# A background subagent's tools never mark the parent working (it may be
-# waiting on a question), but what it waits on still blocks.
+# A subagent's tool hooks report on its behalf, so nibble clears a block only
+# for the agent that raised it (see apply_attributed_transition).
 for event in PreToolUse PostToolUse PostToolUseFailure; do
     got=$(run_hook "$event" "$(subagent Bash)")
-    if [ -z "$got" ]; then pass "subagent $event reports nothing"; else
-        fail "subagent $event: got '$got'"; fi
+    if [ "$got" = "report status claude-s1 working --by a1" ]; then
+        pass "subagent $event reports as the subagent"
+    else
+        fail "subagent $event: got '$got'"
+    fi
 done
-got=$(run_hook PreToolUse "$(subagent AskUserQuestion)")
-if [ "$got" = "report status claude-s1 blocked --message Question for you" ]; then
-    pass "a subagent's question still blocks"
-else
-    fail "a subagent's question still blocks: got '$got'"
-fi
+for case in "PreToolUse AskUserQuestion blocked --message Question for you --by a1" \
+    "PermissionRequest Bash blocked --message Permission required: Bash --by a1"; do
+    set -- $case
+    event=$1 tool=$2
+    shift 2
+    want="report status claude-s1 $*"
+    got=$(run_hook "$event" "$(subagent "$tool")")
+    if [ "$got" = "$want" ]; then pass "a subagent's $event $tool blocks as the subagent"; else
+        fail "subagent $event $tool: want '$want', got '$got'"; fi
+done
 got=$(run_hook PostToolUse "$(payload Bash)")
-if [ "$got" = "report status claude-s1 working" ]; then pass "main-thread PostToolUse is work"; else
+if [ "$got" = "report status claude-s1 working --by main" ]; then pass "main-thread PostToolUse is work"; else
     fail "main-thread PostToolUse: got '$got'"; fi
 
 # The wrapper's task id wins over the derived one.
 cmd=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$SETTINGS")
 : > "$NIBBLE_CALLS"
 payload Bash | AGENT_TASK_ID=wrapped bash -c "$cmd"
-if grep -qx 'report status wrapped working' "$NIBBLE_CALLS"; then
+if grep -qx 'report status wrapped working --by main' "$NIBBLE_CALLS"; then
     pass "AGENT_TASK_ID is used when set"
 else
     fail "AGENT_TASK_ID is used when set: $(cat "$NIBBLE_CALLS")"

@@ -232,6 +232,7 @@ fn main() -> Result<()> {
                 task_id,
                 state,
                 message,
+                by,
             } => {
                 // Hooks/extensions report in agent vocabulary (`working`,
                 // `idle`); normalise before the transition — this CLI path
@@ -259,13 +260,13 @@ fn main() -> Result<()> {
                     }
                     None => db.ensure_task_or_create(&task_id)?,
                 };
-                if status::apply_status_transition(&mut task, &state, message.as_deref()) {
+                if status::apply_attributed_transition(
+                    &mut task,
+                    &state,
+                    message.as_deref(),
+                    by.as_deref(),
+                )? {
                     db.update_task(&task)?;
-                } else {
-                    anyhow::bail!(
-                        "Invalid status state: '{state}' \
-                         (expected running|blocked|completed|exited)"
-                    );
                 }
             }
         },

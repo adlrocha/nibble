@@ -48,6 +48,52 @@ pub(crate) fn apply_status_transition(task: &mut Task, state: &str, message: Opt
     true
 }
 
+/// `TaskContext::extra` key: the agent (`main` or a subagent id) whose
+/// `report status blocked --by` raised the current block.
+const BLOCKED_BY_KEY: &str = "blocked_by";
+
+/// [`apply_status_transition`] for a report sent on behalf of agent `by`
+/// (`--by`). A `running` report from another agent than the one that raised
+/// the current block leaves the task as it is, so a subagent's activity
+/// can't hide a question the main conversation waits on, nor the reverse.
+/// Any applied report records who blocked (or forgets it). `Ok(false)`: the
+/// task was left unchanged.
+pub(crate) fn apply_attributed_transition(
+    task: &mut Task,
+    state: &str,
+    message: Option<&str>,
+    by: Option<&str>,
+) -> Result<bool> {
+    let blocked_by = task
+        .context
+        .as_ref()
+        .and_then(|c| c.extra.get(BLOCKED_BY_KEY))
+        .and_then(|v| v.as_str());
+    let held_by_another = task.attention_reason.is_some()
+        && state == "running"
+        && by.is_some()
+        && blocked_by.is_some()
+        && blocked_by != by;
+    if held_by_another {
+        return Ok(false);
+    }
+    if !apply_status_transition(task, state, message) {
+        anyhow::bail!(
+            "Invalid status state: '{state}' (expected running|blocked|completed|exited)"
+        );
+    }
+    let extra = &mut task.context.get_or_insert_default().extra;
+    match by.filter(|_| state == "blocked") {
+        Some(agent) => {
+            extra.insert(BLOCKED_BY_KEY.to_string(), serde_json::json!(agent));
+        }
+        None => {
+            extra.remove(BLOCKED_BY_KEY);
+        }
+    }
+    Ok(true)
+}
+
 /// `context.extra` key holding the task's topic (what the agent is doing).
 const TOPIC_KEY: &str = "topic";
 /// Longest topic stored; the sidebar truncates further to the pane width.
@@ -1144,6 +1190,48 @@ mod tests {
         // empty message falls back too
         assert!(apply_status_transition(&mut t, "blocked", Some("")));
         assert_eq!(t.attention_reason.as_deref(), Some("Needs input"));
+    }
+
+    #[test]
+    fn a_block_is_cleared_only_by_the_agent_that_raised_it() {
+        let mut t = task();
+        let report = |t: &mut Task, state: &str, by: Option<&str>| {
+            apply_attributed_transition(t, state, Some("Question for you"), by).unwrap()
+        };
+        assert!(report(&mut t, "blocked", Some("main")));
+        assert!(
+            !report(&mut t, "running", Some("sub1")),
+            "a subagent's work"
+        );
+        assert!(t.attention_reason.is_some(), "main's question still shows");
+        assert!(report(&mut t, "running", Some("main")), "main moves on");
+        assert!(t.attention_reason.is_none());
+
+        assert!(report(&mut t, "blocked", Some("sub1")));
+        assert!(!report(&mut t, "running", Some("main")), "main's work");
+        assert!(
+            report(&mut t, "running", Some("sub1")),
+            "answered: sub1 goes on"
+        );
+        assert!(t.attention_reason.is_none());
+
+        assert!(report(&mut t, "blocked", Some("sub1")));
+        assert!(report(&mut t, "completed", None), "Stop clears any block");
+        assert!(report(&mut t, "running", Some("sub1")));
+        let extra = &t.context.as_ref().unwrap().extra;
+        assert!(
+            !extra.contains_key(BLOCKED_BY_KEY),
+            "forgotten once cleared"
+        );
+    }
+
+    #[test]
+    fn an_unattributed_block_is_cleared_by_anyone() {
+        let mut t = task();
+        assert!(apply_attributed_transition(&mut t, "blocked", None, None).unwrap());
+        assert!(apply_attributed_transition(&mut t, "running", None, Some("sub1")).unwrap());
+        assert!(t.attention_reason.is_none());
+        assert!(apply_attributed_transition(&mut t, "bogus", None, None).is_err());
     }
 
     #[test]

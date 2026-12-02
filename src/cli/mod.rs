@@ -468,6 +468,12 @@ pub enum ReportAction {
         /// Short context for blocked (e.g. the permission prompt summary)
         #[arg(short, long)]
         message: Option<String>,
+        /// Which agent of the session reports (`main`, or a subagent id).
+        /// A block raised with --by is only cleared by a `running` report
+        /// from the same agent, so one agent's activity can't hide what
+        /// another is waiting on. Reports without it apply as before.
+        #[arg(long)]
+        by: Option<String>,
     },
 
     /// Record what a task is about, shown as its sidebar topic line
