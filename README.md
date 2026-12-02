@@ -432,8 +432,10 @@ nibble prune
 ```
 
 Status transitions are reported by the Claude Code hooks (UserPromptSubmit /
-PostToolUse → running, PermissionRequest → blocked with the pending tool,
-Stop → idle, SessionEnd → exited) and by the pi/omp extension events
+PreToolUse / PostToolUse / PostToolUseFailure → running, PermissionRequest →
+blocked with the pending tool, PreToolUse of AskUserQuestion or ExitPlanMode →
+blocked with "Question for you" or "Plan ready for review", Stop → idle,
+SessionEnd → exited) and by the pi/omp extension events
 (agent_start → running, agent_settled → completed, session_shutdown → exited).
 A blocked agent shows 🔴 with its attention reason at the top of the table —
 that's your "look at me now" signal when steering several agents at once.
@@ -660,6 +662,7 @@ environment if your system Python is externally managed.
 ```bash
 cargo test               # unit and integration tests
 tests/install_test.sh    # install.sh / uninstall.sh end-to-end (no real install)
+tests/claude_hooks_test.sh  # Claude Code hooks report the right status (needs jq)
 pytest -q tests/skills_sync_test.py  # skill sync and PR tests
 scripts/skills-lock.sh --check      # skill manifest drift
 cargo build         # dev build
