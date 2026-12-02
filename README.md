@@ -9,7 +9,7 @@ What it aims for:
 - **Every session is tracked.** Each agent launch gets a status row, whether it came from a wrapper, a sandbox attach, a bare `claude -p`, or a script.
 - **No conversation is ever lost.** Transcripts are kept forever, can be resumed across agents and reboots, and can be archived with `nibble backup --sessions`.
 - **Isolation when you want it.** One long-lived sandbox per repo, with the toolchain installed before you attach, so agents can run anything without touching the host.
-- **Attention goes where it's needed.** A zellij sidebar shows blocked, working and idle agents. One key focuses the right pane.
+- **Attention goes where it's needed.** `Alt a` in zellij lists the agents in your session, blocked ones first. One key focuses the right pane.
 - **Spending is visible.** Token usage, subscription quotas and market prices sit next to the agents that drive them.
 
 ---
@@ -22,7 +22,7 @@ What it aims for:
 | 2 | **Session Continuity** | core | Deterministic session UUID per repo; resume across detach/reboot; `--fresh` to start over |
 | 3 | **Task DB** | core | SQLite backend tracking all tasks (sandboxed + non-sandboxed), states (running/completed/exited), session IDs |
 | 4 | **Install script** | core | `install.sh` — one-command install and update (fetches the source when piped from `curl`), builds binary, installs Podman if absent, builds sandbox image, wires Claude hooks |
-| 5 | **Claude Code hooks** | core | Stop hook → `nibble report session-id` + `nibble notify`; claude and omp wrappers register host-run agents as tasks at startup so the sidebar tracks them too |
+| 5 | **Claude Code hooks** | core | Stop hook → `nibble report session-id` + `nibble notify`; claude and omp wrappers register host-run agents as tasks at startup so `nibble agents` tracks them too |
 | 6 | **Setup scripts** | dx | `.nibble/setup.sh` in any repo — auto-runs at spawn to install toolchain before first attach |
 | 7 | **Git worktrees** | dx | `--branch` flag on spawn/attach/kill — creates/cleans up a worktree automatically per branch |
 | 8 | **`--btw` sessions** | dx | `attach --btw` — side session that doesn't overwrite which session the main attach would continue (ad-hoc research, parallel work); kept on disk like any other |
@@ -35,7 +35,7 @@ What it aims for:
 | 15 | **Inject** | ops | `nibble inject <id> <msg>` — send a message directly into any sandbox agent's session |
 | 16 | **Web session inspector** | dx | `nibble web` — dark-mode browser UI (port 7878) for browsing/searching pi sessions, usage dashboard, conversation viewer; runs as `nibble-web.service`, Tailscale-reachable with token auth. See [docs/web.md](docs/web.md) |
 | 17 | **omp (oh-my-pi) support** | core | `--pi` runs upstream pi, `--omp` runs omp. Tasks are stored as `omp` or `pi`, not collapsed. Sandboxes mount both `~/.pi` and `~/.omp`; sessions are format-compatible and cross-resumable. `scripts/migrate-pi-to-omp.sh` migrates host config |
-| 18 | **Agent status panel** | core | `nibble status` live table fed by `nibble report status` hooks; traffic-light marks (`!` needs input, `●` working, `●` ready) with a width-aware legend, plus a dim per-agent topic line — the session's first prompt (`nibble report topic`, sent by the Claude UserPromptSubmit hook and the pi/omp `input` event; reset on `/clear`), falling back to the agent's zellij pane title when it says more than the repo name; `nibble sidebar --install` gives every zellij tab the tab bar and an auto-refreshing status pane that closes with the tab's last other pane; `1`-`9` then `a`-`z` (skipping `q`, which quits) or `nibble goto` jumps focus to an agent's pane. Claude hooks (SessionStart → running, UserPromptSubmit/PostToolUse → working, PermissionRequest → blocked, Stop → idle, SessionEnd → exited) and the pi/omp extension (agent_start/settled/shutdown) report transitions. Every sandbox attach (including `--btw`) is its own tracked window task — concurrent windows on one sandbox never share or flap a row; the sandbox row mirrors the container. Status reports for unregistered IDs self-heal a placeholder row, so a lost `report start` can't make a session invisible. Launches without a wrapper (`claude -p`/`omp -p` in scripts, bare or `nibble sandbox bash` shells) are tracked too via a stable `claude-<session_id>` / `omp-<session_id>` task ID derived from the agent's own session — every session, host or sandbox, gets a row |
+| 18 | **Agent status panel** | core | `nibble status` live table fed by `nibble report status` hooks; traffic-light marks (`!` needs input, `●` working, `●` ready) with a width-aware legend, plus a dim per-agent topic line — the session's first prompt (`nibble report topic`, sent by the Claude UserPromptSubmit hook and the pi/omp `input` event; reset on `/clear`), falling back to the agent's zellij pane title when it says more than the repo name; `nibble agents` (zellij `Alt a`, floating) lists the agents whose panes are live in the current zellij session, and drops a row once its pane closes or returns to a shell; `1`-`9` then `a`-`z` (skipping `q`, which closes it) or `nibble goto` jumps focus to an agent's pane. Claude hooks (SessionStart → running, UserPromptSubmit/PostToolUse → working, PermissionRequest → blocked, Stop → idle, SessionEnd → exited) and the pi/omp extension (agent_start/settled/shutdown) report transitions. Every sandbox attach (including `--btw`) is its own tracked window task — concurrent windows on one sandbox never share or flap a row; the sandbox row mirrors the container. Status reports for unregistered IDs self-heal a placeholder row, so a lost `report start` can't make a session invisible. Launches without a wrapper (`claude -p`/`omp -p` in scripts, bare or `nibble sandbox bash` shells) are tracked too via a stable `claude-<session_id>` / `omp-<session_id>` task ID derived from the agent's own session — every session, host or sandbox, gets a row |
 | 19 | **Session recovery** | core | Eager task→session mapping via extension-reported `session-path`; interactive picker when attach finds multiple sessions for a repo; `session list` shows task links; runbook in [docs/session-recovery.md](docs/session-recovery.md) |
 | 20 | **Quota auto-continue** | ops | `nibble quota-watch` daemon detects subscription quota errors in claude/pi/omp transcripts, parks the task with a reset-time reason, and continues it automatically once the quota renews (zellij keystroke for live host panes, headless resume turn otherwise, sandbox containers restarted if down); `nibble-quota-watch.service`. See [docs/quota-watch.md](docs/quota-watch.md) |
 | 21 | **AI subscription dashboard** | dx | `nibble-agent-usage` writes Z.AI / Kimi / Grok quota records (limits, resets, plan, token burn from `token_usage`) into Omarchy's agents bar panel every 10 min; user-owned panel clone adds an Auth button per subscription and shrinks the provider chips. See [docs/agent-subscriptions.md](docs/agent-subscriptions.md) |
@@ -43,7 +43,7 @@ What it aims for:
 | 23 | **Token usage tracking** | dx | `nibble usage scan/report/pricing` — per-message token counts from Claude Code, pi and omp transcripts, priced with a bundled table plus user overrides. See [docs/usage-tracking.md](docs/usage-tracking.md) |
 | 24 | **Memory** | core | `nibble memory` — git-backed cross-session memories and lessons, captured by hooks and extensions and loadable as a context briefing. See [docs/memory.md](docs/memory.md) |
 | 25 | **Backup / import** | ops | `nibble backup [--sessions]` zips all nibble state (optionally every pi/omp/claude transcript); `nibble import` restores `~/.nibble` (moving the current one aside) and merges transcripts back into `~/.pi`, `~/.omp` and `~/.claude`; a transcript that also exists in the backup is replaced by the backup copy |
-| 26 | **zellij keybinds + vert** | dx | `nibble keybinds --install` adds `Alt a` (focus/open the sidebar) and `Alt v` (`nibble vert` on the current repo) to your zellij config |
+| 26 | **zellij keybinds + vert** | dx | `nibble keybinds --install` adds `Alt a` (the agents in this session) and `Alt v` (`nibble vert` on the current repo) to your zellij config |
 | 27 | **Local LLM models** | experimental | `nibble lm` lists and manages local model files |
 | 28 | **Kimi backend** | experimental | `claude --kimi` (via the installed claude wrapper) points Claude Code at `KIMI_BASE_URL` / `KIMI_API_KEY` for that session |
 | 29 | **Recoverable zellij sessions** | core | `nibble mux [name]` opens a named zellij session whose Claude Code and pi agents (host and sandbox) come back after a killed session, crash or reboot: a watcher records which agent is in which tab, and a gone session is rebuilt with each pane resuming its own conversation. See [docs/mux.md](docs/mux.md) |
@@ -54,7 +54,7 @@ What it aims for:
 
 ## Features
 
-- **One view of every agent**: Claude Code, omp, pi and Hermes, on the host or sandboxed, in a single live status table and zellij sidebar
+- **One view of every agent**: Claude Code, omp, pi and Hermes, on the host or sandboxed, in a single live status table and a zellij agents view
 - **Podman Sandboxes**: Run agents in rootless containers — repo mounted read-write, ports exposed, full dev flexibility inside
 - **Setup Scripts**: Drop a `.nibble/setup.sh` in any repo to auto-install its toolchain and dependencies at spawn time
 - **Persistent Session Continuity**: Every repo gets a stable session UUID — re-attaching always resumes the same conversation
@@ -398,16 +398,14 @@ nibble status
 # Auto-refreshing status — run it in a dedicated (zellij) pane
 nibble status --watch
 
-# Open the status side panel in the current zellij tab (ad-hoc)
-nibble sidebar
+# The agents in this zellij session, read from its live panes, blocked
+# first. Press a row key to jump to that agent; q or Esc closes it.
+# Alt a opens it as a floating pane (nibble keybinds --install).
+nibble agents
 
-# Install the always-on sidebar: every tab of every new zellij session
-# gets a narrow status pane on the right. Never overwrites a custom layout —
-# if you already have one it writes layouts/nibble.kdl instead and tells
-# you how to adopt it. Remove with: nibble sidebar --uninstall
-# The installer leaves this layout alone: after updating nibble, re-run this
-# and start a new zellij session to get layout changes such as the tab bar.
-nibble sidebar --install
+# Retire the always-on sidebar layout older versions installed (install.sh
+# does this): backed up to *.nibble-bak and replaced with zellij's stock bars
+nibble sidebar --uninstall
 
 # Jump to the zellij pane hosting an agent (task ID or unique prefix)
 nibble goto <task>
@@ -469,9 +467,8 @@ that shell closes the pane. Run
 `nibble mux NAME` inside a session of that name to start recording it.
 
 Only agent panes are rebuilt, and zellij's own saved copy of the session is
-discarded when nibble rebuilds it. Rebuilt tabs keep the nibble sidebar if
-it is your default layout (`default.kdl` or zellij's `default_layout`), but
-not other custom layouts. Details, including
+discarded when nibble rebuilds it. Rebuilt tabs get zellij's tab bar and
+status bar, not your custom default layout. Details, including
 what `--forget` does: [docs/mux.md](docs/mux.md).
 
 ### Slack remote control (`nibble rc`)
@@ -601,11 +598,11 @@ Network is host-mode, so services started inside the container (e.g. `npm run de
 | `nibble status` | Live agent status table (blocked 🔴 / running 🟢 / idle ⚪ / exited ⚫) |
 | `nibble status --watch` | Auto-refreshing status (for a dedicated pane) |
 | `nibble status --json` | Machine-readable status output |
-| `nibble sidebar` | Open the agent-status side panel in the current zellij tab |
-| `nibble sidebar --install` | Always-on sidebar: every zellij tab gets the tab bar and a status pane; re-run after updating nibble |
+| `nibble agents` | The agents in this zellij session (blocked first); a row key jumps to one. `Alt a` opens it floating |
+| `nibble sidebar --uninstall` | Retire the always-on sidebar layout older versions installed (backup kept); run by `install.sh` |
 | `nibble goto <task>` | Jump zellij focus to the pane hosting an agent |
 | `nibble mux [name]` | Open a named zellij session whose agents come back after a crash or reboot (`--show`, `--forget`) |
-| `nibble keybinds --install` | Add zellij keybindings (Alt a: sidebar, Alt v: vert) to `config.kdl` (or `$ZELLIJ_CONFIG_FILE`); run by `install.sh` |
+| `nibble keybinds --install` | Add zellij keybindings (Alt a: agents, Alt v: vert) to `config.kdl` (or `$ZELLIJ_CONFIG_FILE`); run by `install.sh` |
 | `nibble keybinds --uninstall` | Remove nibble's section from the zellij config (bindings outside it are untouched) |
 | `nibble vert` | Open vert on the current repo, or show how to install it (the Alt v pane) |
 | `nibble sdlc install [owner/name…]` | Open a PR that installs nibble-review with `land` in shadow mode (`--dry-run`, `--yes`, `--ref`, `--main-is-staging`) |
@@ -676,7 +673,7 @@ src/
 ├── db/mod.rs                # SQLite operations, schema migrations
 ├── sandbox/                 # Podman sandboxes, Hermes, git worktrees
 ├── sandbox_instructions/    # sandbox notes appended to the agent's system prompt
-├── status.rs                # `nibble status` / sidebar / `report status`
+├── status.rs                # `nibble status` / `nibble agents` / `report status`
 ├── mux.rs                   # `nibble mux`: recoverable zellij sessions
 ├── lock.rs                  # Single-instance file locks (mux watcher, rc daemon)
 ├── session/                 # Session discovery, picker, transcript reading

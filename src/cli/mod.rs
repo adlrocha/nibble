@@ -142,9 +142,9 @@ pub enum Commands {
     /// Prune stale tasks (dead/gone containers → mark exited, GC old exited tasks)
     Prune,
 
-    /// Show live agent statuses (sidebar-friendly; use --watch in a zellij pane)
+    /// Show every tracked agent's status, across zellij sessions and outside them
     Status {
-        /// Re-render every second (for a dedicated zellij side pane)
+        /// Re-render every second
         #[arg(short, long)]
         watch: bool,
         /// Output machine-readable JSON (implies no watch)
@@ -161,25 +161,30 @@ pub enum Commands {
         scratch: bool,
     },
 
-    /// Open the agent-status side panel in the current zellij session
+    /// The agents running in this zellij session and which need input; a
+    /// row key jumps to that agent (zellij Alt a opens it floating)
+    Agents,
+
+    /// Replaced by `nibble agents`; `--uninstall` backs up and rewrites the
+    /// layouts older versions installed
+    #[command(hide = true)]
     Sidebar {
-        /// Install the always-on sidebar layout (every tab of every new
-        /// zellij session gets the tab bar and a status pane). Re-run after
-        /// updating nibble to refresh it. Never overwrites a custom layout.
+        /// Removed: says what replaced the always-on sidebar
         #[arg(long)]
         install: bool,
-        /// Remove the nibble-managed zellij layout files
+        /// Back up the sidebar layouts older versions wrote and replace
+        /// them with zellij's stock bars
         #[arg(long)]
         uninstall: bool,
-        /// Focus the sidebar pane, opening it first if it is not open.
-        #[arg(long, conflicts_with = "close")]
+        /// Accepted for older keybindings; opens `nibble agents`
+        #[arg(long)]
         focus: bool,
-        /// Close the sidebar pane in this tab.
+        /// Accepted for older scripts; says the sidebar was removed
         #[arg(long)]
         close: bool,
     },
 
-    /// Manage nibble's zellij keybindings (Alt a: sidebar, Alt v: vert)
+    /// Manage nibble's zellij keybindings (Alt a: agents, Alt v: vert)
     Keybinds {
         /// Add the bindings to `$ZELLIJ_CONFIG_FILE`, or
         /// `~/.config/zellij/config.kdl` when unset (re-running replaces
@@ -439,18 +444,18 @@ pub enum ReportAction {
         path: String,
     },
 
-    /// Record the zellij pane hosting an agent (for sidebar jumps / goto)
+    /// Record the zellij pane hosting an agent (for `nibble agents` jumps / goto)
     ///
     /// Called by the pi/omp nibble-memory extension with ZELLIJ_PANE_ID so
     /// bare-launched sessions (no wrapper AGENT_TASK_ID env) can still be
-    /// focused from the sidebar's 1-9 keys or `nibble goto`.
+    /// focused from `nibble agents` or `nibble goto`.
     #[command(name = "pane-id")]
     PaneId {
         /// Task ID
         task_id: String,
         /// Zellij pane ID
         pane_id: u32,
-        /// Agent process ID — lets the sidebar's liveness reconcile mark
+        /// Agent process ID — lets the status liveness reconcile mark
         /// the row exited when a killed agent leaves its pane open
         #[arg(long)]
         pid: Option<i32>,
@@ -470,7 +475,7 @@ pub enum ReportAction {
         message: Option<String>,
     },
 
-    /// Record what a task is about, shown as its sidebar topic line
+    /// Record what a task is about, shown as its topic line in `nibble agents` / `nibble status`
     ///
     /// Called by agent hooks with each user prompt. Only the first
     /// substantive prompt is kept (slash commands are skipped) unless

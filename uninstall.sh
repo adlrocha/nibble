@@ -122,6 +122,8 @@ if [ -n "$NIBBLE_BIN" ] && [ -x "$NIBBLE_BIN" ]; then
     "$NIBBLE_BIN" keybinds --uninstall \
         && ok "Removed nibble keybindings from zellij config" \
         || warn "Could not remove them. Delete the '>>> managed by nibble' section from your zellij config (config.kdl, or \$ZELLIJ_CONFIG_FILE)"
+    "$NIBBLE_BIN" sidebar --uninstall \
+        || warn "Could not retire the old sidebar layout in your zellij layouts directory"
 else
     warn "nibble binary not found. Delete the '>>> managed by nibble' section from your zellij config (config.kdl, or \$ZELLIJ_CONFIG_FILE)"
 fi
