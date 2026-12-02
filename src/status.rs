@@ -132,7 +132,7 @@ pub(crate) fn apply_report(
     }
 }
 
-/// Coarse display state for the sidebar, ordered by urgency for sorting.
+/// Coarse display state for a task, ordered by urgency for sorting.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum AttentionState {
     Blocked,
@@ -254,12 +254,7 @@ pub(crate) fn render_status(
             .as_deref()
             .map(|c| format!("sandbox {}", &c[..12.min(c.len())]))
             .unwrap_or_else(|| {
-                if task
-                    .context
-                    .as_ref()
-                    .and_then(|c| c.extra.get("parent_task_id"))
-                    .is_some()
-                {
+                if parent_task_of(task).is_some() {
                     "sandbox window".to_string()
                 } else {
                     "host".to_string()
@@ -438,6 +433,15 @@ pub(crate) fn pane_id_of(task: &Task) -> Option<u32> {
         .and_then(|v| u32::try_from(v).ok())
 }
 
+/// The sandbox (container) task a sandbox window's task belongs to.
+pub(crate) fn parent_task_of(task: &Task) -> Option<&str> {
+    task.context
+        .as_ref()?
+        .extra
+        .get(crate::models::PARENT_TASK_KEY)?
+        .as_str()
+}
+
 /// The zellij session the task's pane belongs to (pane ids are only unique
 /// within a session).
 pub(crate) fn session_of(task: &Task) -> Option<&str> {
@@ -566,9 +570,7 @@ pub(crate) fn cmd_status(db: &Database, watch: bool, json: bool, all: bool) -> R
     use std::io::IsTerminal;
     let color = std::io::stdout().is_terminal();
     // Our own pane, to detect when zellij has closed it — see `pane_alive`.
-    let my_pane = std::env::var("ZELLIJ_PANE_ID")
-        .ok()
-        .and_then(|p| p.parse::<u32>().ok());
+    let my_pane = crate::models::zellij_env().0;
     let mut frame = 0u32;
     let session = current_session().ok();
 
@@ -1426,11 +1428,10 @@ mod tests {
         let window = |id: &str, created: i64| {
             let mut t = agent_in(id, 0, TaskStatus::Running);
             t.created_at = chrono::DateTime::from_timestamp(created, 0).unwrap();
-            t.context
-                .as_mut()
-                .unwrap()
-                .extra
-                .insert("parent_task_id".into(), serde_json::json!("box"));
+            t.context.as_mut().unwrap().extra.insert(
+                crate::models::PARENT_TASK_KEY.into(),
+                serde_json::json!("box"),
+            );
             t
         };
         let pane = |id: u32| ZellijPane {
@@ -1878,9 +1879,8 @@ const GOTO_DETACHED_ENV: &str = "NIBBLE_GOTO_DETACHED";
 
 /// The zellij session this process runs in.
 pub(crate) fn current_session() -> Result<String> {
-    std::env::var("ZELLIJ_SESSION_NAME")
-        .ok()
-        .filter(|s| !s.is_empty())
+    crate::models::zellij_env()
+        .1
         .context("not inside a zellij session")
 }
 
@@ -1930,20 +1930,13 @@ fn focus_task_pane(db: &Database, session: &str, task: &Task) -> Result<()> {
 }
 
 /// The pane of `task_id` among a session's agent rows. A sandbox container
-/// has no pane of its own: its newest window (last in tab order) stands in.
+/// has no pane of its own: its most recently created window stands in.
 fn pane_for_task(rows: &[(ZellijPane, Task)], task_id: &str) -> Option<u32> {
-    let parent_of = |t: &Task| {
-        t.context
-            .as_ref()
-            .and_then(|c| c.extra.get("parent_task_id"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-    };
     rows.iter()
         .find(|(_, t)| t.task_id == task_id)
         .or_else(|| {
             rows.iter()
-                .filter(|(_, t)| parent_of(t).as_deref() == Some(task_id))
+                .filter(|(_, t)| parent_task_of(t) == Some(task_id))
                 .max_by_key(|(_, t)| t.created_at)
         })
         .map(|(p, _)| p.id)
@@ -2035,9 +2028,7 @@ pub(crate) fn cmd_agents(db: &Database) -> Result<()> {
     use std::io::{IsTerminal, Write};
     let color = std::io::stdout().is_terminal();
     let mut notice: Option<String> = None;
-    let my_pane = std::env::var("ZELLIJ_PANE_ID")
-        .ok()
-        .and_then(|p| p.parse::<u32>().ok());
+    let my_pane = crate::models::zellij_env().0;
     for frame in 1u32.. {
         // A pane closed from zellij can leak its process without EOF on
         // stdin: confirm every ~10s that ours still exists (see `pane_alive`).

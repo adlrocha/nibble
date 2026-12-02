@@ -181,6 +181,9 @@ impl FromStr for TaskStatus {
 
 /// `TaskContext::extra` key: zellij pane id hosting the agent.
 pub const ZELLIJ_PANE_KEY: &str = "zellij_pane_id";
+/// `TaskContext::extra` key: on a sandbox window's task, the sandbox
+/// (container) task it belongs to.
+pub const PARENT_TASK_KEY: &str = "parent_task_id";
 /// `TaskContext::extra` key: zellij session hosting the agent. Pane ids are
 /// only unique within one session, so the pair locates the agent.
 pub const ZELLIJ_SESSION_KEY: &str = "zellij_session_name";

@@ -165,14 +165,15 @@ pub enum Commands {
     /// row key jumps to that agent (zellij Alt a opens it floating)
     Agents,
 
-    /// Replaced by `nibble agents`; `--uninstall` removes the layouts older
-    /// versions installed
+    /// Replaced by `nibble agents`; `--uninstall` backs up and rewrites the
+    /// layouts older versions installed
     #[command(hide = true)]
     Sidebar {
         /// Removed: says what replaced the always-on sidebar
         #[arg(long)]
         install: bool,
-        /// Remove the nibble-managed zellij layout files
+        /// Back up the sidebar layouts older versions wrote and replace
+        /// them with zellij's stock bars
         #[arg(long)]
         uninstall: bool,
         /// Accepted for older keybindings; opens `nibble agents`

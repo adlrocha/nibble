@@ -421,12 +421,20 @@ const EPOCH_SLACK_SECS: i64 = 5;
 /// an earlier session of the same name, whose pane ids this one reuses.
 /// `None` when zellij's listing can't be read.
 pub(crate) fn session_epoch(name: &str) -> Option<DateTime<Utc>> {
-    epoch_from(zellij_session_state(name).ok().and_then(|(_, c)| c))
+    epoch_from(
+        zellij_session_state(name).ok().and_then(|(_, c)| c),
+        Utc::now(),
+    )
 }
 
-/// [`session_epoch`] from the creation time zellij reported, if any.
-fn epoch_from(created: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
-    created.map(|c| c - chrono::Duration::seconds(EPOCH_SLACK_SECS))
+/// [`session_epoch`] from the creation time zellij reported, if any. A
+/// session that looks younger than the slack is unknown: zellij lists every
+/// session as `Created 0s ago` when it can't read its session files (see
+/// docs/mux.md), and trusting that would hide every agent; a session that
+/// really is that new holds no older rows to filter yet.
+fn epoch_from(created: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let slack = chrono::Duration::seconds(EPOCH_SLACK_SECS);
+    created.filter(|c| *c < now - slack).map(|c| c - slack)
 }
 
 /// Find `name` in `zellij list-sessions --no-formatting` output, e.g.
@@ -1471,11 +1479,18 @@ mod tests {
     #[test]
     fn epoch_leaves_slack_for_agents_the_session_started_with() {
         let created = DateTime::from_timestamp(1_700_000_100, 0).unwrap();
+        let later = created + chrono::Duration::hours(1);
         assert_eq!(
-            epoch_from(Some(created)),
+            epoch_from(Some(created), later),
             DateTime::from_timestamp(1_700_000_095, 0)
         );
-        assert_eq!(epoch_from(None), None, "unreadable listing: no epoch");
+        assert_eq!(
+            epoch_from(None, later),
+            None,
+            "unreadable listing: no epoch"
+        );
+        // zellij's `Created 0s ago` when it can't read its session files.
+        assert_eq!(epoch_from(Some(later), later), None, "implausible age");
     }
 
     #[test]
