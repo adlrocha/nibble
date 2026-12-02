@@ -883,7 +883,9 @@ pub enum SessionAction {
 
     /// Search every session interactively: fuzzy over summaries and titles,
     /// plain text over transcripts, best matches first (summary > title >
-    /// transcript). Prints a ranked list instead when output is piped.
+    /// transcript). Enter reads a session's transcript, Ctrl-R prints how to
+    /// resume it. Prints a ranked list instead when output is piped.
+    #[command(visible_alias = "ui")]
     Search {
         /// Initial query (more words narrow it: every word must match)
         query: Vec<String>,
@@ -1097,4 +1099,29 @@ pub enum LmAction {
         /// Partial or full filename of the .gguf model to activate
         model: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn session_ui_is_an_alias_of_session_search() {
+        let cli = Cli::try_parse_from(["nibble", "session", "ui", "-r", ".", "cron"]).unwrap();
+        let Commands::Session {
+            action: SessionAction::Search { query, repo, .. },
+        } = cli.command
+        else {
+            panic!("`session ui` should parse as `session search`");
+        };
+        assert_eq!(query, vec!["cron"]);
+        assert_eq!(repo.as_deref(), Some("."));
+        let help = Cli::command()
+            .find_subcommand_mut("session")
+            .unwrap()
+            .render_help()
+            .to_string();
+        assert!(help.contains("[aliases: ui]"), "{help}");
+    }
 }

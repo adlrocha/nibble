@@ -6,6 +6,7 @@
 pub(crate) mod cli;
 pub(crate) mod files;
 pub(crate) mod pi;
+pub(crate) mod reader;
 pub(crate) mod search;
 pub(crate) mod search_tui;
 

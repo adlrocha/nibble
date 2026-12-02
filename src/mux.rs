@@ -57,6 +57,11 @@ const _: () = assert!(
 const RESUME_FLAG: &str = "--resume";
 /// kv_store key prefix for session snapshots.
 const KV_PREFIX: &str = "mux:";
+/// Two readings of a session's creation time this close are the same
+/// incarnation. zellij prints a session's age to the second; this absorbs
+/// rounding and the clock moving between readings, and stays far below the
+/// gap between a crash and a recreated session being noticed.
+const INCARNATION_SLACK_SECS: i64 = 60;
 
 /// What nibble remembers about a mux session.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -69,6 +74,13 @@ struct Manifest {
     /// When the agent tabs below last changed.
     updated_at: Option<DateTime<Utc>>,
     tabs: Vec<MuxTab>,
+    /// When zellij created the running session the tabs were recorded in.
+    /// A live session created at another time is a later incarnation that
+    /// nibble did not build (say `zellij attach -c NAME` after a crash): it
+    /// holds none of these agents, so it must not be recorded over them.
+    /// `None` until a watcher first sees the session.
+    #[serde(default)]
+    incarnation: Option<DateTime<Utc>>,
 }
 
 /// One zellij tab and the agents in it, left to right.
@@ -251,12 +263,13 @@ fn cmd_open(db: &Database, name: &str) -> Result<()> {
             );
         }
         // Adopt the session we are in: start recording its agents.
-        record_running_session(db, name, load_manifest(db, name)?.as_ref())?;
+        let (_, created) = zellij_session_state(name)?;
+        record_live_session(db, name, load_manifest(db, name)?, created)?;
         println!("Mux session '{name}' is now recorded. Its agents will come back after a crash: run `nibble mux {name}`.");
         return Ok(());
     }
 
-    let state = zellij_session_state(name)?;
+    let (state, created) = zellij_session_state(name)?;
     let manifest = load_manifest(db, name)?;
     // Only agents that can actually be resumed count: zellij's dead copy is
     // deleted for them, so check before anything is destroyed. A missing
@@ -269,7 +282,7 @@ fn cmd_open(db: &Database, name: &str) -> Result<()> {
     };
     match plan_open(state, restorable.as_ref()) {
         OpenPlan::Attach => {
-            record_running_session(db, name, manifest.as_ref())?;
+            record_live_session(db, name, manifest, created)?;
             Err(exec_zellij(&["attach", name]))
         }
         OpenPlan::Restore { discard_dead } => {
@@ -279,14 +292,7 @@ fn cmd_open(db: &Database, name: &str) -> Result<()> {
                 "Restoring {agents} agent(s) in {} tab(s) for mux session '{name}'...",
                 to_restore.tabs.len()
             );
-            let nibble_bin = std::env::current_exe().context("cannot locate nibble binary")?;
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-            let sidebar = crate::status::sidebar_is_default_layout();
-            let tabs = without_missing_dirs(&to_restore.tabs, &|p| p.exists());
-            let layout = render_layout(&tabs, &nibble_bin, &shell, sidebar);
-            let layout_path = mux_dir()?.join(format!("{name}.kdl"));
-            std::fs::write(&layout_path, layout)
-                .with_context(|| format!("failed to write {}", layout_path.display()))?;
+            let layout_path = write_layout(&format!("{name}.kdl"), &to_restore.tabs)?;
             // Keep the full record (skipped panes included) until the new
             // session's watcher records what actually came back.
             begin_epoch(db, name, manifest)?;
@@ -388,32 +394,88 @@ fn mux_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn zellij_session_state(name: &str) -> Result<ZellijState> {
-    let out = Command::new("zellij")
-        .args(["list-sessions", "--no-formatting"])
-        .output()
-        .context("zellij is not installed or not on PATH")?;
+/// Zellij's state of session `name`, and when it was created (when zellij
+/// lists it with an age nibble can read).
+fn zellij_session_state(name: &str) -> Result<(ZellijState, Option<DateTime<Utc>>)> {
+    // Bounded: the watcher calls this on every sample.
+    let out = crate::status::output_within(
+        Command::new("zellij").args(["list-sessions", "--no-formatting"]),
+        crate::status::ZELLIJ_CALL_TIMEOUT,
+    )
+    .context("zellij is not installed, not on PATH, or not answering")?;
     // With no sessions at all zellij exits non-zero; that is "missing".
     Ok(parse_session_state(
         &String::from_utf8_lossy(&out.stdout),
         name,
+        Utc::now(),
     ))
 }
 
 /// Find `name` in `zellij list-sessions --no-formatting` output, e.g.
-/// `main [Created 1day ago] (current)` or
-/// `old [Created 2days ago] (EXITED - attach to resurrect)`.
-fn parse_session_state(listing: &str, name: &str) -> ZellijState {
-    listing
+/// `main [Created 1day 2h 3m 4s ago] (current)` or
+/// `old [Created 2days ago] (EXITED - attach to resurrect)`, and work out
+/// when it was created from its age and `now`.
+fn parse_session_state(
+    listing: &str,
+    name: &str,
+    now: DateTime<Utc>,
+) -> (ZellijState, Option<DateTime<Utc>>) {
+    let Some(line) = listing
         .lines()
         .find(|line| line.split_whitespace().next() == Some(name))
-        .map_or(ZellijState::Missing, |line| {
-            if line.contains("(EXITED") {
-                ZellijState::Dead
-            } else {
-                ZellijState::Live
-            }
-        })
+    else {
+        return (ZellijState::Missing, None);
+    };
+    let state = if line.contains("(EXITED") {
+        ZellijState::Dead
+    } else {
+        ZellijState::Live
+    };
+    let created = line
+        .split_once("[Created ")
+        .and_then(|(_, rest)| rest.split_once(" ago]"))
+        .and_then(|(age, _)| parse_age_secs(age))
+        .map(|secs| now - chrono::Duration::seconds(secs));
+    (state, created)
+}
+
+/// Seconds in an age as zellij prints it (humantime's format, truncated to
+/// seconds): `1year 2months 3days 4h 5m 6s`. Years and months use
+/// humantime's lengths so an age reads the same before and after it rolls
+/// over into the next unit.
+fn parse_age_secs(age: &str) -> Option<i64> {
+    let mut total: i64 = 0;
+    let mut parts = 0;
+    for part in age.split_whitespace() {
+        let digits = part.find(|c: char| !c.is_ascii_digit())?;
+        let (n, unit) = part.split_at(digits);
+        let unit_secs: i64 = match unit {
+            "year" | "years" => 31_557_600,
+            "month" | "months" => 2_630_016,
+            "day" | "days" => 86_400,
+            "h" => 3_600,
+            "m" => 60,
+            "s" => 1,
+            "ms" | "us" | "ns" => 0,
+            _ => return None,
+        };
+        total = total.checked_add(n.parse::<i64>().ok()?.checked_mul(unit_secs)?)?;
+        parts += 1;
+    }
+    (parts > 0).then_some(total)
+}
+
+/// True when the session created at `created` is not the incarnation
+/// `manifest`'s agents were recorded in. Unknown on either side is not a
+/// new incarnation: nibble just (re)built the session, or zellij's listing
+/// could not be read.
+fn is_new_incarnation(manifest: &Manifest, created: Option<DateTime<Utc>>) -> bool {
+    match (manifest.incarnation, created) {
+        (Some(recorded), Some(live)) => {
+            (live - recorded).num_seconds().abs() > INCARNATION_SLACK_SECS
+        }
+        _ => false,
+    }
 }
 
 // ── Layout ─────────────────────────────────────────────────────────────────
@@ -430,6 +492,19 @@ const BARS_TAB_TEMPLATE: &str = "    default_tab_template {
         }
     }
 ";
+
+/// Write the layout that rebuilds `tabs` to `~/.nibble/mux/<file>`, leaving
+/// out directories that are gone, and return its path.
+fn write_layout(file: &str, tabs: &[MuxTab]) -> Result<PathBuf> {
+    let nibble_bin = std::env::current_exe().context("cannot locate nibble binary")?;
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+    let sidebar = crate::status::sidebar_is_default_layout();
+    let tabs = without_missing_dirs(tabs, &|p| p.exists());
+    let layout = render_layout(&tabs, &nibble_bin, &shell, sidebar);
+    let path = mux_dir()?.join(file);
+    std::fs::write(&path, layout).with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(path)
+}
 
 /// A zellij layout that recreates every recorded tab, each agent pane
 /// running `nibble mux --resume <task>` in its old directory, then dropping
@@ -655,6 +730,9 @@ fn spawn_watcher(name: &str) -> Result<()> {
 #[derive(Default)]
 struct Debounce {
     pending: Option<Vec<MuxTab>>,
+    /// The previous sample was of a recreated session that held recorded
+    /// agents: a second one in a row moves the record over to it.
+    adopting: bool,
 }
 
 impl Debounce {
@@ -669,6 +747,7 @@ impl Debounce {
 
     fn reset(&mut self) {
         self.pending = None;
+        self.adopting = false;
     }
 }
 
@@ -716,14 +795,50 @@ fn run_watcher(db: &Database, name: &str) -> Result<()> {
     let mut seen = false;
     let mut misses = 0u32;
     let mut errors = 0u32;
+    // Consecutive samples of a recreated session the record is not about.
+    let mut foreign = 0u32;
+    // The last sample could not read the session's creation time.
+    let mut unreadable = false;
     loop {
         match crate::status::list_zellij_panes(Some(name)) {
             Ok(panes) => {
                 seen = true;
                 misses = 0;
                 errors = 0;
-                if let Err(e) = record(db, name, &panes, &mut debounce) {
-                    log_line(name, &format!("snapshot failed: {e:#}"));
+                let created = zellij_session_state(name).ok().and_then(|(_, c)| c);
+                let plan = |id: &str| resume_plan_for(db, id).map(drop);
+                match record(db, name, &panes, created, &plan, &mut debounce) {
+                    Ok(Sample::Recorded) => {
+                        foreign = 0;
+                        unreadable = false;
+                    }
+                    // Said once per streak; the watcher keeps sampling.
+                    Ok(Sample::Unreadable) => {
+                        if !std::mem::replace(&mut unreadable, true) {
+                            log_line(
+                                name,
+                                "can't read the session's creation time from `zellij \
+                                 list-sessions`; not recording until it can",
+                            );
+                        }
+                    }
+                    // `nibble mux` may be opening the agents right now: give
+                    // them as long as a new session gets to appear.
+                    Ok(Sample::NewIncarnation { agents }) => {
+                        foreign += 1;
+                        if foreign >= STARTUP_POLLS {
+                            log_line(
+                                name,
+                                &format!(
+                                    "session was recreated outside nibble mux and holds \
+                                     none of its {agents} recorded agent(s); keeping them \
+                                     (run `nibble mux {name}` to open them); watcher exiting"
+                                ),
+                            );
+                            return Ok(());
+                        }
+                    }
+                    Err(e) => log_line(name, &format!("snapshot failed: {e:#}")),
                 }
             }
             Err(PaneListError::Gone(_)) => {
@@ -750,8 +865,93 @@ fn run_watcher(db: &Database, name: &str) -> Result<()> {
     }
 }
 
-fn record(db: &Database, name: &str, panes: &[ZellijPane], debounce: &mut Debounce) -> Result<()> {
+/// What one sample of the session did to the record.
+#[derive(Debug, PartialEq)]
+enum Sample {
+    /// Recorded (or nothing changed).
+    Recorded,
+    /// The session is a later incarnation than the record's, which holds
+    /// `agents` agents it does not have. Nothing was written.
+    NewIncarnation { agents: usize },
+    /// The session's creation time could not be read, and the record
+    /// holds agents. Nothing was written.
+    Unreadable,
+}
+
+/// Task ids that live panes of the session are resuming
+/// (`nibble mux --resume <id>`, as opened by a rebuild).
+fn resume_targets(panes: &[ZellijPane]) -> std::collections::HashSet<String> {
+    panes
+        .iter()
+        .filter(|p| !p.is_plugin && !p.exited)
+        .filter_map(|p| p.terminal_command.as_deref().and_then(resume_target))
+        .collect()
+}
+
+/// Whether live panes resume every agent of `manifest` that can be resumed
+/// (per `plan`), and there is at least one.
+fn holds_restorable_agents(
+    manifest: &Manifest,
+    panes: &[ZellijPane],
+    plan: &dyn Fn(&str) -> Result<()>,
+) -> bool {
+    let targets = resume_targets(panes);
+    let mut restorable = manifest
+        .tabs
+        .iter()
+        .flat_map(|t| &t.panes)
+        .filter(|p| plan(&p.task_id).is_ok())
+        .peekable();
+    restorable.peek().is_some() && restorable.all(|p| targets.contains(&p.task_id))
+}
+
+/// Record one sample of the session's panes. `created` is when zellij says
+/// the running session was created: a record with no incarnation yet takes
+/// it. A record holding agents of another incarnation is left alone until
+/// every one of them that can be resumed (per `plan`) is resuming in the
+/// running session, in two samples in a row; then the session is the
+/// record's. A record holding agents is also left alone while the running
+/// session's creation time can't be read.
+fn record(
+    db: &Database,
+    name: &str,
+    panes: &[ZellijPane],
+    created: Option<DateTime<Utc>>,
+    plan: &dyn Fn(&str) -> Result<()>,
+    debounce: &mut Debounce,
+) -> Result<Sample> {
     let mut manifest = load_manifest(db, name)?.unwrap_or_default();
+    let recorded: usize = manifest.tabs.iter().map(|t| t.panes.len()).sum();
+    // Without a creation time there is no telling whether this is the
+    // record's session: skip the sample rather than risk the agents.
+    if created.is_none() && manifest.incarnation.is_some() && recorded > 0 {
+        debounce.reset();
+        return Ok(Sample::Unreadable);
+    }
+    // A later incarnation becomes the record's only once `nibble mux` has
+    // opened the recorded agents in it, seen in two samples in a row:
+    // zellij reporting a new tab is not enough (a tab opened in a session
+    // no client has attached to yet is dropped when the first one
+    // attaches), and agents it dropped must not be forgotten.
+    if recorded > 0 && is_new_incarnation(&manifest, created) {
+        if !holds_restorable_agents(&manifest, panes, plan) {
+            debounce.reset();
+            return Ok(Sample::NewIncarnation { agents: recorded });
+        }
+        if !std::mem::replace(&mut debounce.adopting, true) {
+            return Ok(Sample::NewIncarnation { agents: recorded });
+        }
+    }
+    debounce.adopting = false;
+    // Take the running session as the record's: the first time a watcher
+    // sees it, when the record has no agents to protect, or once the
+    // recorded agents were opened in it.
+    if created.is_some()
+        && (manifest.incarnation.is_none() || is_new_incarnation(&manifest, created))
+    {
+        manifest.incarnation = created;
+        save_manifest(db, name, &manifest)?;
+    }
     let tasks = db.list_tasks()?;
     let tabs = snapshot(
         panes,
@@ -767,7 +967,7 @@ fn record(db: &Database, name: &str, panes: &[ZellijPane], debounce: &mut Deboun
         save_manifest(db, name, &manifest)?;
         log_line(name, &format!("recorded {agents} agent(s)"));
     }
-    Ok(())
+    Ok(Sample::Recorded)
 }
 
 // ── Resuming one pane ──────────────────────────────────────────────────────
@@ -900,7 +1100,7 @@ fn plan_background(state: ZellijState, manifest: Option<&Manifest>) -> Backgroun
 /// agent tabs is refused: `nibble mux NAME` must restore it first.
 pub(crate) fn ensure_background_session(db: &Database, name: &str) -> Result<()> {
     validate_session_name(name)?;
-    let state = zellij_session_state(name)?;
+    let (state, created) = zellij_session_state(name)?;
     let manifest = load_manifest(db, name)?;
     // Judge a down session by what `nibble mux NAME` would actually
     // restore (the same filter cmd_open applies), not the raw record.
@@ -913,7 +1113,7 @@ pub(crate) fn ensure_background_session(db: &Database, name: &str) -> Result<()>
     match plan_background(state, restorable.as_ref()) {
         // Same as `nibble mux NAME` attaching: the tab opened next comes
         // back after a crash.
-        BackgroundPlan::Ready => return record_running_session(db, name, manifest.as_ref()),
+        BackgroundPlan::Ready => return record_live_session(db, name, manifest, created),
         BackgroundPlan::Refuse { tabs } => bail!(
             "zellij session '{name}' is not running and nibble mux has {tabs} recorded agent tab(s) \
              for it. Run `nibble mux {name}` to bring them back, then start the session again"
@@ -944,18 +1144,138 @@ pub(crate) fn ensure_background_session(db: &Database, name: &str) -> Result<()>
 fn begin_epoch(db: &Database, name: &str, manifest: Option<Manifest>) -> Result<()> {
     let mut manifest = manifest.unwrap_or_default();
     manifest.epoch = Some(Utc::now());
+    // The session about to start is the record's: its watcher takes its
+    // creation time on the first sample.
+    manifest.incarnation = None;
     save_manifest(db, name, &manifest)
 }
 
 /// Record a running session (an empty manifest if nibble has none) and make
 /// sure a watcher keeps its snapshot. Shared by `nibble mux NAME` (adopting
 /// the session it runs in, or attaching to it) and `nibble rc` opening a tab
-/// in it.
-fn record_running_session(db: &Database, name: &str, manifest: Option<&Manifest>) -> Result<()> {
-    if manifest.is_none() {
-        save_manifest(db, name, &Manifest::default())?;
+/// in it. When the session is a later incarnation than the record's (zellij recreated it without nibble,
+/// say `zellij attach -c NAME` after a crash), first open the recorded
+/// agents in it, each resuming its conversation; otherwise the watcher
+/// would never see them and they would only come back once the session
+/// was gone again. `created` is when zellij created the running session.
+fn record_live_session(
+    db: &Database,
+    name: &str,
+    manifest: Option<Manifest>,
+    created: Option<DateTime<Utc>>,
+) -> Result<()> {
+    // Unlistable panes only lose the check for agents already opened here.
+    let panes = crate::status::list_zellij_panes(Some(name)).unwrap_or_default();
+    let opened = adopt_new_incarnation(
+        db,
+        name,
+        manifest,
+        created,
+        &panes,
+        &|id| resume_plan_for(db, id).map(drop),
+        &|tabs| open_tabs_in(name, tabs),
+    );
+    match opened {
+        // A watcher still holding the lock may be about to give up on this
+        // session: start one that waits for the lock to take over.
+        Ok(n) if n > 0 => spawn_watcher(name),
+        Ok(_) => ensure_watcher(name),
+        // The session runs either way, and the record keeps the agents:
+        // say why they are missing and go on.
+        Err(e) => {
+            eprintln!(
+                "nibble mux: could not reopen the recorded agents of '{name}': {e:#}. \
+                 They stay recorded; fix this and run `nibble mux {name}` again."
+            );
+            ensure_watcher(name)
+        }
     }
-    ensure_watcher(name)
+}
+
+/// The record-keeping of [`record_live_session`], with the session's panes,
+/// resume planning and tab opening passed in so it can be tested without
+/// zellij. Returns the number of agents opened.
+///
+/// The record keeps its incarnation: the session's watcher moves it over
+/// once it sees the opened agents, so a tab zellij reports but drops never
+/// costs the record its agents.
+fn adopt_new_incarnation(
+    db: &Database,
+    name: &str,
+    manifest: Option<Manifest>,
+    created: Option<DateTime<Utc>>,
+    panes: &[ZellijPane],
+    plan: &dyn Fn(&str) -> Result<()>,
+    open: &dyn Fn(&[MuxTab]) -> Result<()>,
+) -> Result<usize> {
+    let mut manifest = match manifest {
+        Some(m) if !m.tabs.is_empty() && is_new_incarnation(&m, created) => m,
+        Some(_) => return Ok(0),
+        None => {
+            save_manifest(db, name, &Manifest::default())?;
+            return Ok(0);
+        }
+    };
+    let restorable = filter_restorable(&manifest, plan)?;
+    if restorable.tabs.is_empty() {
+        // Nothing can come back: the running session is the record's now.
+        manifest.incarnation = created;
+        save_manifest(db, name, &manifest)?;
+        return Ok(0);
+    }
+    // Agents an earlier run already opened here are left alone.
+    let targets = resume_targets(panes);
+    let to_open: Vec<MuxTab> = restorable
+        .tabs
+        .iter()
+        .map(|t| MuxTab {
+            name: t.name.clone(),
+            panes: t
+                .panes
+                .iter()
+                .filter(|p| !targets.contains(&p.task_id))
+                .cloned()
+                .collect(),
+        })
+        .filter(|t| !t.panes.is_empty())
+        .collect();
+    let agents: usize = to_open.iter().map(|t| t.panes.len()).sum();
+    if agents == 0 {
+        return Ok(0);
+    }
+    println!(
+        "Mux session '{name}' was recreated outside nibble mux; opening {agents} recorded \
+         agent(s) in {} new tab(s)...",
+        to_open.len()
+    );
+    // The recreated session's own epoch: the agents its tabs resume, and
+    // any started in it before, count as its own; the old session's don't.
+    if manifest.epoch != created {
+        manifest.epoch = created;
+        save_manifest(db, name, &manifest)?;
+    }
+    open(&to_open)?;
+    Ok(agents)
+}
+
+/// Open `tabs` in running session `name`, each agent pane resuming its
+/// conversation as in a rebuilt session.
+fn open_tabs_in(name: &str, tabs: &[MuxTab]) -> Result<()> {
+    let layout = write_layout(&format!("{name}-tabs.kdl"), tabs)?;
+    let out = crate::status::output_within(
+        Command::new("zellij")
+            .args(["--session", name, "action", "new-tab", "--layout"])
+            .arg(&layout),
+        crate::status::ZELLIJ_CALL_TIMEOUT,
+    )
+    .context("zellij is not installed, not on PATH, or not answering")?;
+    if !out.status.success() {
+        bail!(
+            "could not open the recorded agents in zellij session '{name}': {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
 }
 
 /// Start the session's watcher unless one is running (it holds the lock).
@@ -1295,13 +1615,75 @@ mod tests {
     #[test]
     fn parse_session_state_reads_zellij_listing() {
         let listing = "old [Created 2days ago] (EXITED - attach to resurrect)\n\
-                       main [Created 1day ago] (current)\n\
-                       mainly [Created 1h ago]\n";
-        assert_eq!(parse_session_state(listing, "main"), ZellijState::Live);
-        assert_eq!(parse_session_state(listing, "old"), ZellijState::Dead);
-        assert_eq!(parse_session_state(listing, "mainly"), ZellijState::Live);
-        assert_eq!(parse_session_state(listing, "nope"), ZellijState::Missing);
-        assert_eq!(parse_session_state("", "main"), ZellijState::Missing);
+                       main [Created 1day 2h 3m 4s ago] (current)\n\
+                       mainly [Created 1h ago]\n\
+                       odd [Created a while ago]\n";
+        let now = ts(1_000_000);
+        let parse = |name| parse_session_state(listing, name, now);
+        assert_eq!(
+            parse("main"),
+            (ZellijState::Live, Some(ts(1_000_000 - 93_784)))
+        );
+        assert_eq!(
+            parse("old"),
+            (ZellijState::Dead, Some(ts(1_000_000 - 172_800)))
+        );
+        assert_eq!(
+            parse("mainly"),
+            (ZellijState::Live, Some(ts(1_000_000 - 3_600)))
+        );
+        assert_eq!(parse("odd"), (ZellijState::Live, None), "unreadable age");
+        assert_eq!(parse("nope"), (ZellijState::Missing, None));
+        assert_eq!(
+            parse_session_state("", "main", now),
+            (ZellijState::Missing, None)
+        );
+        assert_eq!(
+            parse_session_state("main (current)", "main", now),
+            (ZellijState::Live, None),
+            "no age at all"
+        );
+    }
+
+    #[test]
+    fn parse_age_reads_every_unit_zellij_prints() {
+        assert_eq!(parse_age_secs("0s"), Some(0));
+        assert_eq!(parse_age_secs("44m 3s"), Some(2_643));
+        assert_eq!(
+            parse_age_secs("2months 8days 5h 22m 27s"),
+            Some(2 * 2_630_016 + 8 * 86_400 + 5 * 3_600 + 22 * 60 + 27)
+        );
+        assert_eq!(
+            parse_age_secs("1year 1month 1day"),
+            Some(31_557_600 + 2_630_016 + 86_400)
+        );
+        assert_eq!(parse_age_secs("1s 500ms"), Some(1));
+        for bad in ["", "a while", "5", "5weeks", "m", "99999999999999999years"] {
+            assert_eq!(parse_age_secs(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_incarnation_needs_both_times_to_differ_beyond_the_slack() {
+        let at = |t| Manifest {
+            incarnation: t,
+            ..Manifest::default()
+        };
+        let slack = INCARNATION_SLACK_SECS;
+        assert!(!is_new_incarnation(
+            &at(Some(ts(1_000))),
+            Some(ts(1_000 + slack))
+        ));
+        assert!(!is_new_incarnation(
+            &at(Some(ts(1_000))),
+            Some(ts(1_000 - slack))
+        ));
+        assert!(is_new_incarnation(
+            &at(Some(ts(1_000))),
+            Some(ts(1_001 + slack))
+        ));
+        assert!(!is_new_incarnation(&at(None), Some(ts(5_000))));
+        assert!(!is_new_incarnation(&at(Some(ts(1_000))), None));
     }
 
     #[test]
@@ -1521,6 +1903,9 @@ mod tests {
         assert_eq!(ids(&out), ids(&tabs));
     }
 
+    /// Every task resumable, for `record`.
+    const NO_PLAN: fn(&str) -> Result<()> = |_| Ok(());
+
     fn temp_db() -> (Database, tempfile::TempDir) {
         let dir = tempfile::TempDir::new().unwrap();
         let db = Database::open(dir.path().join("t.db")).unwrap();
@@ -1551,23 +1936,340 @@ mod tests {
 
         let panes = vec![pane(1, 0, 0, Some("claude")), pane(2, 0, 5, Some("claude"))];
         let mut debounce = Debounce::default();
-        record(&db, "main", &panes, &mut debounce).unwrap();
+        record(&db, "main", &panes, None, &NO_PLAN, &mut debounce).unwrap();
         assert_eq!(
             load_manifest(&db, "main").unwrap().unwrap(),
             start,
             "one sample commits nothing"
         );
 
-        record(&db, "main", &panes, &mut debounce).unwrap();
+        record(&db, "main", &panes, None, &NO_PLAN, &mut debounce).unwrap();
         let saved = load_manifest(&db, "main").unwrap().unwrap();
         assert_eq!(ids(&saved.tabs), vec![vec!["fresh"]], "stale pane ignored");
         assert_eq!(saved.epoch, Some(epoch), "epoch survives a commit");
         let committed_at = saved.updated_at.expect("commit stamps updated_at");
 
         // Unchanged samples leave the record (and its timestamp) alone.
-        record(&db, "main", &panes, &mut debounce).unwrap();
+        record(&db, "main", &panes, None, &NO_PLAN, &mut debounce).unwrap();
         let again = load_manifest(&db, "main").unwrap().unwrap();
         assert_eq!(again.updated_at, Some(committed_at));
+    }
+
+    #[test]
+    fn record_leaves_another_incarnations_agents_alone() {
+        // The 2026-12-01 crash: nine agents were recorded in one zellij
+        // session; after it died `zellij attach -c main` started a bare
+        // `main`, and its first samples (no agents) overwrote the record.
+        let (db, _dir) = temp_db();
+        let old = Manifest {
+            epoch: Some(ts(100)),
+            incarnation: Some(ts(100)),
+            updated_at: Some(ts(500)),
+            tabs: one_tab(&[("t1", Some("/r")), ("t2", Some("/r"))]),
+        };
+        save_manifest(&db, "main", &old).unwrap();
+        let bare = vec![pane(1, 0, 0, Some("claude"))];
+        let mut debounce = Debounce::default();
+        for _ in 0..3 {
+            assert_eq!(
+                record(
+                    &db,
+                    "main",
+                    &bare,
+                    Some(ts(10_000)),
+                    &NO_PLAN,
+                    &mut debounce
+                )
+                .unwrap(),
+                Sample::NewIncarnation { agents: 2 }
+            );
+        }
+        assert_eq!(load_manifest(&db, "main").unwrap().unwrap(), old);
+        // The same incarnation (within the slack) still records as before.
+        let same = Some(ts(100 + INCARNATION_SLACK_SECS));
+        record(&db, "main", &bare, same, &NO_PLAN, &mut debounce).unwrap();
+        assert_eq!(
+            record(&db, "main", &bare, same, &NO_PLAN, &mut debounce).unwrap(),
+            Sample::Recorded
+        );
+        let saved = load_manifest(&db, "main").unwrap().unwrap();
+        assert!(
+            saved.tabs.is_empty(),
+            "agents closed in the same session go"
+        );
+        assert_eq!(saved.incarnation, Some(ts(100)), "kept, not moved");
+    }
+
+    #[test]
+    fn record_takes_the_incarnation_when_it_has_none_or_nothing_to_protect() {
+        let (db, _dir) = temp_db();
+        let mut debounce = Debounce::default();
+        save_manifest(&db, "main", &Manifest::default()).unwrap();
+        record(&db, "main", &[], Some(ts(7_000)), &NO_PLAN, &mut debounce).unwrap();
+        let saved = load_manifest(&db, "main").unwrap().unwrap();
+        assert_eq!(saved.incarnation, Some(ts(7_000)));
+        // A different incarnation with no agents recorded: just take it.
+        assert_eq!(
+            record(&db, "main", &[], Some(ts(90_000)), &NO_PLAN, &mut debounce).unwrap(),
+            Sample::Recorded
+        );
+        assert_eq!(
+            load_manifest(&db, "main").unwrap().unwrap().incarnation,
+            Some(ts(90_000))
+        );
+        // An unreadable listing changes nothing.
+        record(&db, "main", &[], None, &NO_PLAN, &mut debounce).unwrap();
+        assert_eq!(
+            load_manifest(&db, "main").unwrap().unwrap().incarnation,
+            Some(ts(90_000))
+        );
+        // A session nibble is about to (re)build drops the old incarnation.
+        begin_epoch(&db, "main", load_manifest(&db, "main").unwrap()).unwrap();
+        let rebuilt = load_manifest(&db, "main").unwrap().unwrap();
+        assert_eq!(rebuilt.incarnation, None);
+        assert!(rebuilt.epoch.is_some());
+    }
+
+    /// A pane resuming `id`, as a rebuilt tab runs it.
+    fn resuming(pane_id: u32, id: &str) -> ZellijPane {
+        let mut p = pane(pane_id, 0, 0, Some("/home/u/.local/bin/nibble"));
+        p.terminal_command = Some(format!(
+            "/bin/zsh -c '/x/nibble' mux --resume '{id}'; exec '/bin/zsh'"
+        ));
+        p
+    }
+
+    #[test]
+    fn record_takes_a_recreated_session_once_the_agents_are_opened_in_it() {
+        let (db, _dir) = temp_db();
+        let old = Manifest {
+            epoch: Some(ts(100)),
+            incarnation: Some(ts(100)),
+            updated_at: Some(ts(500)),
+            tabs: one_tab(&[("t1", Some("/r")), ("t2", Some("/r"))]),
+        };
+        save_manifest(&db, "main", &old).unwrap();
+        for t in ["t1", "t2"] {
+            db.insert_task(&task(t, AgentType::ClaudeCode, "main", 0, 0))
+                .unwrap();
+        }
+        let live = Some(ts(10_000));
+        let mut debounce = Debounce::default();
+        // A resume pane of an agent the record does not hold changes nothing.
+        let stranger = vec![resuming(1, "someone-else")];
+        assert_eq!(
+            record(&db, "main", &stranger, live, &NO_PLAN, &mut debounce).unwrap(),
+            Sample::NewIncarnation { agents: 2 }
+        );
+        // The agents' panes seen once, then gone (zellij dropped the tabs):
+        // the record stays where it was.
+        let opened = vec![resuming(1, "t1"), resuming(2, "t2")];
+        for panes in [&opened, &stranger] {
+            assert_eq!(
+                record(&db, "main", panes, live, &NO_PLAN, &mut debounce).unwrap(),
+                Sample::NewIncarnation { agents: 2 }
+            );
+        }
+        assert_eq!(load_manifest(&db, "main").unwrap().unwrap(), old);
+        // Seen twice in a row: the session is the record's.
+        assert_eq!(
+            record(&db, "main", &opened, live, &NO_PLAN, &mut debounce).unwrap(),
+            Sample::NewIncarnation { agents: 2 }
+        );
+        assert_eq!(
+            record(&db, "main", &opened, live, &NO_PLAN, &mut debounce).unwrap(),
+            Sample::Recorded
+        );
+        let saved = load_manifest(&db, "main").unwrap().unwrap();
+        assert_eq!(saved.incarnation, live);
+        assert_eq!(ids(&saved.tabs), vec![vec!["t1", "t2"]]);
+
+        // With the epoch `nibble mux` gives it (the session's creation), an
+        // agent started in the recreated session before then is recorded.
+        let mut m = saved;
+        m.epoch = live;
+        save_manifest(&db, "main", &m).unwrap();
+        let mut own = task("own", AgentType::ClaudeCode, "main", 3, 0);
+        own.created_at = ts(10_005);
+        db.insert_task(&own).unwrap();
+        let mut with_own = opened.clone();
+        with_own.push(pane(3, 1, 0, Some("claude")));
+        for _ in 0..2 {
+            record(&db, "main", &with_own, live, &NO_PLAN, &mut debounce).unwrap();
+        }
+        let saved = load_manifest(&db, "main").unwrap().unwrap();
+        assert_eq!(ids(&saved.tabs), vec![vec!["t1", "t2"], vec!["own"]]);
+    }
+
+    #[test]
+    fn record_keeps_agents_while_the_session_time_is_unreadable() {
+        let (db, _dir) = temp_db();
+        let old = Manifest {
+            epoch: Some(ts(100)),
+            incarnation: Some(ts(100)),
+            updated_at: Some(ts(500)),
+            tabs: one_tab(&[("t1", Some("/r"))]),
+        };
+        save_manifest(&db, "main", &old).unwrap();
+        let bare = vec![pane(1, 0, 0, Some("claude"))];
+        let mut debounce = Debounce::default();
+        for _ in 0..3 {
+            assert_eq!(
+                record(&db, "main", &bare, None, &NO_PLAN, &mut debounce).unwrap(),
+                Sample::Unreadable
+            );
+        }
+        assert_eq!(load_manifest(&db, "main").unwrap().unwrap(), old);
+    }
+
+    #[test]
+    fn a_partly_restored_session_is_not_taken_over() {
+        let (db, _dir) = temp_db();
+        let old = Manifest {
+            epoch: Some(ts(100)),
+            incarnation: Some(ts(100)),
+            updated_at: Some(ts(500)),
+            tabs: one_tab(&[("t1", Some("/r")), ("t2", Some("/r"))]),
+        };
+        save_manifest(&db, "main", &old).unwrap();
+        let live = Some(ts(10_000));
+        let only_t1 = vec![resuming(1, "t1")];
+        let mut debounce = Debounce::default();
+        // t2's tab was dropped: the record waits, whatever t1 does.
+        for _ in 0..3 {
+            assert_eq!(
+                record(&db, "main", &only_t1, live, &NO_PLAN, &mut debounce).unwrap(),
+                Sample::NewIncarnation { agents: 2 }
+            );
+        }
+        assert_eq!(load_manifest(&db, "main").unwrap().unwrap(), old);
+        // An agent that can't be resumed any more is not waited for.
+        let t1_only: fn(&str) -> Result<()> = |id| {
+            if id == "t1" {
+                Ok(())
+            } else {
+                bail!("task gone")
+            }
+        };
+        record(&db, "main", &only_t1, live, &t1_only, &mut debounce).unwrap();
+        assert_eq!(
+            record(&db, "main", &only_t1, live, &t1_only, &mut debounce).unwrap(),
+            Sample::Recorded
+        );
+        assert_eq!(
+            load_manifest(&db, "main").unwrap().unwrap().incarnation,
+            live
+        );
+        // Nothing resumable at all: never taken over by the watcher
+        // (`nibble mux` adopts such a session itself).
+        save_manifest(&db, "main", &old).unwrap();
+        let none: fn(&str) -> Result<()> = |_| bail!("task gone");
+        for _ in 0..2 {
+            assert_eq!(
+                record(&db, "main", &only_t1, live, &none, &mut debounce).unwrap(),
+                Sample::NewIncarnation { agents: 2 }
+            );
+        }
+    }
+
+    #[test]
+    fn a_recreated_session_gets_its_recorded_agents_back() {
+        use std::cell::RefCell;
+        let (db, _dir) = temp_db();
+        let recorded = Manifest {
+            epoch: Some(ts(100)),
+            incarnation: Some(ts(100)),
+            updated_at: Some(ts(500)),
+            tabs: one_tab(&[("t1", Some("/r")), ("gone", Some("/r")), ("t2", Some("/r"))]),
+        };
+        let opened: RefCell<Vec<Vec<MuxTab>>> = RefCell::new(Vec::new());
+        let plan = |id: &str| -> Result<()> {
+            if id == "gone" {
+                bail!("task gone")
+            }
+            Ok(())
+        };
+        let open = |tabs: &[MuxTab]| -> Result<()> {
+            opened.borrow_mut().push(tabs.to_vec());
+            Ok(())
+        };
+        let live = Some(ts(10_000));
+        let adopt = |m: Option<Manifest>,
+                     created: Option<DateTime<Utc>>,
+                     panes: &[ZellijPane],
+                     plan: &dyn Fn(&str) -> Result<()>,
+                     open: &dyn Fn(&[MuxTab]) -> Result<()>| {
+            adopt_new_incarnation(&db, "main", m, created, panes, plan, open)
+        };
+
+        // No record yet: an empty one, nothing opened.
+        assert_eq!(adopt(None, live, &[], &plan, &open).unwrap(), 0);
+        assert_eq!(
+            load_manifest(&db, "main").unwrap(),
+            Some(Manifest::default())
+        );
+        // The record's own session (or one it can't tell apart): untouched.
+        for created in [Some(ts(130)), None] {
+            save_manifest(&db, "main", &recorded).unwrap();
+            assert_eq!(
+                adopt(Some(recorded.clone()), created, &[], &plan, &open).unwrap(),
+                0
+            );
+            assert_eq!(load_manifest(&db, "main").unwrap(), Some(recorded.clone()));
+        }
+        assert!(opened.borrow().is_empty());
+
+        // A recreated session: the restorable agents open in it, and the
+        // epoch becomes its creation time. The incarnation stays put (the
+        // watcher moves it once it sees them) and every agent stays
+        // recorded.
+        save_manifest(&db, "main", &recorded).unwrap();
+        let n = adopt(Some(recorded.clone()), live, &[], &plan, &open).unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(ids(&opened.borrow()[0]), vec![vec!["t1", "t2"]]);
+        let saved = load_manifest(&db, "main").unwrap().unwrap();
+        assert_eq!(saved.incarnation, Some(ts(100)));
+        assert_eq!(saved.epoch, live);
+        assert_eq!(saved.tabs, recorded.tabs);
+
+        // Run again with t1 already open: only t2 opens. With both open,
+        // nothing opens.
+        opened.borrow_mut().clear();
+        let n = adopt(
+            Some(saved.clone()),
+            live,
+            &[resuming(1, "t1")],
+            &plan,
+            &open,
+        );
+        assert_eq!(n.unwrap(), 1);
+        assert_eq!(ids(&opened.borrow()[0]), vec![vec!["t2"]]);
+        assert_eq!(load_manifest(&db, "main").unwrap().unwrap().epoch, live);
+        let both = [resuming(1, "t1"), resuming(2, "t2")];
+        assert_eq!(adopt(Some(saved), live, &both, &plan, &open).unwrap(), 0);
+        assert_eq!(opened.borrow().len(), 1);
+
+        // Opening fails: the error comes back and the record is kept.
+        save_manifest(&db, "main", &recorded).unwrap();
+        let fail = |_: &[MuxTab]| -> Result<()> { bail!("zellij said no") };
+        let err = adopt(Some(recorded.clone()), live, &[], &plan, &fail);
+        assert!(format!("{:#}", err.unwrap_err()).contains("zellij said no"));
+        let kept = load_manifest(&db, "main").unwrap().unwrap();
+        assert_eq!(kept.incarnation, Some(ts(100)));
+        assert_eq!(kept.tabs, recorded.tabs);
+
+        // Nothing restorable: nothing opened, the session is just adopted.
+        opened.borrow_mut().clear();
+        let none = |_: &str| -> Result<()> { bail!("task gone") };
+        assert_eq!(
+            adopt(Some(recorded.clone()), live, &[], &none, &open).unwrap(),
+            0
+        );
+        assert!(opened.borrow().is_empty());
+        assert_eq!(
+            load_manifest(&db, "main").unwrap().unwrap().incarnation,
+            live
+        );
     }
 
     #[test]
