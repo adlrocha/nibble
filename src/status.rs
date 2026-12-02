@@ -65,8 +65,15 @@ const MAIN_AGENT: &str = "main";
 /// The agent of a block raised without `--by`.
 const ANONYMOUS: &str = "";
 
-/// Every state `report status` accepts.
+/// Every state `apply_attributed_transition` accepts (the hook vocabulary
+/// `working`/`idle` is mapped by `apply_report` first).
 const STATES: &[&str] = &["running", "blocked", "completed", "exited", "released"];
+
+/// The agent whose block the row shows (`main`, a subagent id, or empty for
+/// a block raised without `--by`); `None` when no attributed block stands.
+pub(crate) fn shown_block_agent(task: &Task) -> Option<String> {
+    blocks_of(task).pop().map(|(agent, _)| agent)
+}
 
 fn blocks_of(task: &Task) -> Vec<(String, String)> {
     task.context
@@ -126,8 +133,9 @@ fn store_blocks(task: &mut Task, blocks: &[(String, String)], main: &str) {
 ///   conversation (a background one after the turn's Stop) to working.
 /// - `released --by <subagent>` (it ended) clears its block, if any.
 /// - Reports without `--by` (Stop, a new prompt, quota-watch), and
-///   `completed`/`exited`, apply as before and drop every block. A block
-///   raised without `--by` is cleared by the next `running` from anyone.
+///   `completed`/`exited`, apply as before and drop every block; `released`
+///   needs `--by` and changes nothing without it. A block raised without
+///   `--by` is cleared by the next `running` from anyone.
 ///
 /// A block that still shows keeps its timestamp, so the Slack relay sees
 /// the same prompt. `Ok(false)`: the task was left unchanged.

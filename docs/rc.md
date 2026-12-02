@@ -11,8 +11,9 @@ or start a new one from your phone.
   - what the agent writes during a turn comes back as it goes: each text it
     moves on from (to run a tool, say) as a small grey note, and the turn's
     final reply as a normal message, so the answer stands out;
-  - a permission prompt is posted as a note (reply with a number to pick a
-    menu option, or answer at the terminal); a question (`AskUserQuestion`)
+  - a Claude Code permission dialog is posted as a note (reply with a
+    number to pick a menu option, or answer at the terminal); a pi/omp
+    approval, a question (`AskUserQuestion`)
     or a plan waiting for approval is posted as a note that says so and asks
     you to answer at the terminal, since its text and choices are not
     relayed;

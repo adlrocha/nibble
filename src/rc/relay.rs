@@ -131,7 +131,10 @@ pub(super) fn prompt_key(task: &Task) -> Option<String> {
         .completed_at
         .map(|t| t.timestamp_millis())
         .unwrap_or_default();
-    Some(format!("{reason} @{at}"))
+    // The owner too: the stamp is stored in whole seconds, so two agents'
+    // identical prompts in one second would otherwise share a key.
+    let by = crate::status::shown_block_agent(task).unwrap_or_default();
+    Some(format!("{reason} @{at} #{by}"))
 }
 
 /// The task's state as the relay sees it.
@@ -719,6 +722,23 @@ mod tests {
         assert_eq!(s.effects, vec![Effect::Status(SessionStatus::Active)]);
         assert_eq!((s.watch, s.idle_checks), (Watch::Idle, 0));
         assert_eq!(s.blocked_reason, None);
+    }
+
+    #[test]
+    fn two_agents_same_prompt_in_one_second_get_distinct_keys() {
+        use crate::status::{apply_report, StatusReport};
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(tmp.path().join("t.db")).unwrap();
+        let say = |state, by| {
+            let reason = Some("Permission required: Bash");
+            apply_report(&db, "t", StatusReport { state, reason, by }).unwrap();
+            prompt_key(&db.get_task_by_id("t").unwrap().unwrap())
+        };
+        say("working", None);
+        let main = say("blocked", Some("main"));
+        let sub = say("blocked", Some("a1"));
+        assert!(main.is_some());
+        assert_ne!(main, sub, "a1's prompt is posted");
     }
 
     #[test]

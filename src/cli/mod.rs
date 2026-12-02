@@ -481,7 +481,7 @@ pub enum ReportAction {
         /// in place, so one agent's activity can't hide what another is
         /// waiting on. That agent's next `running` (or `released`) report
         /// clears it; reports without --by apply as before and clear every
-        /// block.
+        /// block. `released` needs --by: without it, nothing changes.
         #[arg(long)]
         by: Option<String>,
     },
