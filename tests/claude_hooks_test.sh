@@ -21,6 +21,11 @@ chmod +x "$WORK/bin/nibble"
 export PATH="$WORK/bin:$PATH"
 export NIBBLE_CALLS="$WORK/calls"
 
+# Merge path: a settings file nibble already wrote hooks into, plus a key of
+# the user's own that must survive.
+mkdir -p "$HOME/.claude"
+printf '{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"AGENT_TASK_ID old"}]}]}}' \
+    > "$HOME/.claude/settings.json"
 bash "$ROOT/scripts/setup-claude-hooks.sh" >/dev/null
 SETTINGS="$HOME/.claude/settings.json"
 
@@ -28,17 +33,26 @@ failures=0
 pass() { echo "ok - $1"; }
 fail() { echo "not ok - $1"; failures=$((failures + 1)); }
 
+if [ "$(jq -r .theme "$SETTINGS")" = dark ] \
+    && ! grep -q 'AGENT_TASK_ID old' "$SETTINGS"; then
+    pass "merging keeps the user's settings and replaces old nibble hooks"
+else
+    fail "merge: $(cat "$SETTINGS" | head -c 300)"
+fi
+
 # run_hook EVENT PAYLOAD: run the first hook command of EVENT, return the
-# `report status` calls it made.
+# `report status` calls it made. A non-zero exit fails the run: exit 2 from
+# PreToolUse would block the tool.
 run_hook() {
     local cmd
     cmd=$(jq -r --arg e "$1" '.hooks[$e][0].hooks[0].command' "$SETTINGS")
     : > "$NIBBLE_CALLS"
-    printf '%s' "$2" | env -u AGENT_TASK_ID bash -c "$cmd"
+    printf '%s' "$2" | env -u AGENT_TASK_ID bash -c "$cmd" || echo "exit $?"
     grep '^report status' "$NIBBLE_CALLS" || true
 }
 
 payload() { printf '{"session_id":"s1","tool_name":"%s"}' "$1"; }
+subagent() { printf '{"session_id":"s1","agent_id":"a1","tool_name":"%s"}' "$1"; }
 
 check() {
     local name="$1" event="$2" tool="$3" want="$4" got
@@ -59,6 +73,23 @@ check "a permission dialog blocks" PermissionRequest Bash \
     "report status claude-s1 blocked --message Permission required: Bash"
 check "a question's permission keeps the question" PermissionRequest AskUserQuestion ""
 check "a plan's permission keeps the plan message" PermissionRequest ExitPlanMode ""
+
+# A background subagent's tools never mark the parent working (it may be
+# waiting on a question), but what it waits on still blocks.
+for event in PreToolUse PostToolUse PostToolUseFailure; do
+    got=$(run_hook "$event" "$(subagent Bash)")
+    if [ -z "$got" ]; then pass "subagent $event reports nothing"; else
+        fail "subagent $event: got '$got'"; fi
+done
+got=$(run_hook PreToolUse "$(subagent AskUserQuestion)")
+if [ "$got" = "report status claude-s1 blocked --message Question for you" ]; then
+    pass "a subagent's question still blocks"
+else
+    fail "a subagent's question still blocks: got '$got'"
+fi
+got=$(run_hook PostToolUse "$(payload Bash)")
+if [ "$got" = "report status claude-s1 working" ]; then pass "main-thread PostToolUse is work"; else
+    fail "main-thread PostToolUse: got '$got'"; fi
 
 # The wrapper's task id wins over the derived one.
 cmd=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$SETTINGS")
