@@ -1746,7 +1746,7 @@ pub(crate) const ZELLIJ_CALL_TIMEOUT: std::time::Duration = std::time::Duration:
 /// its own process group, so on timeout the whole group is killed: a
 /// descendant still holding stdout/stderr dies with it, and the pipe-drain
 /// threads end instead of leaking.
-fn output_within(
+pub(crate) fn output_within(
     cmd: &mut std::process::Command,
     timeout: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
