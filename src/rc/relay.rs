@@ -99,16 +99,26 @@ fn effect_deliveries(
             vec![Daemon::status_delivery(&link.channel, &link.thread_ts, *s)]
         }
         Effect::Status(_) | Effect::Close => Vec::new(),
-        Effect::Blocked => note(&format!(
-            ":raised_hand: *{}*. Reply here to answer (a number picks a menu option), or answer at the terminal.",
-            slack::escape(reason.unwrap_or("Needs input"))
-        )),
+        Effect::Blocked => note(&blocked_note(reason.unwrap_or("Needs input"))),
         Effect::Progress(text) => Daemon::reply_deliveries(link, &text.text, true),
         Effect::Reply(text) => Daemon::reply_deliveries(link, &text.text, false),
         Effect::NoReply => {
             note("The turn ended without a text reply (check the pane for details).")
         }
     }
+}
+
+/// The note for a prompt. Only a permission dialog (the Claude hook's
+/// `Permission required: <tool>`) is a numbered menu a reply can pick from;
+/// a question or a plan carries no options here, so it is answered at the
+/// terminal.
+fn blocked_note(reason: &str) -> String {
+    let how = if reason.starts_with("Permission required") {
+        "Reply here to answer (a number picks a menu option), or answer at the terminal."
+    } else {
+        "Answer it at the terminal."
+    };
+    format!(":raised_hand: *{}*. {how}", slack::escape(reason))
 }
 
 /// Identifies the permission prompt a blocked task waits on. The reason
@@ -709,6 +719,18 @@ mod tests {
         assert_eq!(s.effects, vec![Effect::Status(SessionStatus::Active)]);
         assert_eq!((s.watch, s.idle_checks), (Watch::Idle, 0));
         assert_eq!(s.blocked_reason, None);
+    }
+
+    #[test]
+    fn only_a_permission_prompt_offers_a_menu_reply() {
+        assert!(blocked_note("Permission required: Bash").contains("a number picks"));
+        for reason in ["Question for you", "Plan ready for review", "Needs input"] {
+            let n = blocked_note(reason);
+            assert!(
+                n.contains(reason) && n.ends_with("Answer it at the terminal."),
+                "{n}"
+            );
+        }
     }
 
     #[test]

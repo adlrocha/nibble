@@ -143,6 +143,9 @@ pub(crate) fn apply_attributed_transition(
             STATES.join("|")
         );
     }
+    // An empty --by (an unset variable in a hook) counts as none, so the
+    // anonymous block's agent can't come from input.
+    let by = by.filter(|b| !b.is_empty());
     let agent = match by.filter(|_| !matches!(state, "completed" | "exited")) {
         Some(agent) => agent,
         // Nobody in particular ended: nothing to release.
@@ -162,7 +165,6 @@ pub(crate) fn apply_attributed_transition(
         blocks.push((ANONYMOUS.to_string(), reason.clone()));
     }
     let shown_before = blocks.last().cloned();
-    let unattributed_block = blocks.iter().any(|(a, _)| a == ANONYMOUS);
     let before = blocks.len();
     blocks.retain(|(a, _)| a != agent && !(state == "running" && a == ANONYMOUS));
     let had_block = blocks.len() < before;
@@ -174,7 +176,7 @@ pub(crate) fn apply_attributed_transition(
                 main_state = "running";
             }
         }
-        "running" if agent == MAIN_AGENT || unattributed_block => main_state = "running",
+        "running" if agent == MAIN_AGENT => main_state = "running",
         // Its block is gone, or nothing blocks a running row: keep it fresh.
         "running" if had_block || (main_state == "running" && blocks.is_empty()) => {}
         // A subagent with no block: nothing it does changes the row.
@@ -1389,6 +1391,17 @@ mod tests {
         replay(&mut t, &[("running", None, Some("a1"))]);
         assert_eq!(t.completed_at, second);
         assert_eq!(t.attention_reason.as_deref(), perm);
+    }
+
+    #[test]
+    fn an_empty_by_is_no_by() {
+        let mut t = task();
+        replay(
+            &mut t,
+            &[("running", None, None), ("blocked", Some("Q"), Some("a1"))],
+        );
+        assert!(!apply_attributed_transition(&mut t, "released", None, Some("")).unwrap());
+        assert_eq!(t.attention_reason.as_deref(), Some("Q"));
     }
 
     #[test]

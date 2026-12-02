@@ -971,6 +971,17 @@ fi
 
 bash "$REPO_DIR/scripts/setup-claude-hooks.sh"
 
+# A running sandbox keeps the nibble binary it started with (mounted as a
+# file), while its Claude sessions read the hooks just written; an older
+# binary rejects their arguments, so that sandbox's status stops updating.
+if command -v podman >/dev/null 2>&1; then
+    RUNNING_SANDBOXES=$(podman ps --filter name=nibble- --format '{{.Names}}' 2>/dev/null || true)
+    if [ -n "$RUNNING_SANDBOXES" ]; then
+        warn "Restart these running sandboxes so they use the new nibble binary:"
+        printf '    %s\n' $RUNNING_SANDBOXES
+    fi
+fi
+
 # Slash commands nibble provides inside Claude Code (/nibble-rc).
 mkdir -p "$HOME/.claude/commands"
 for cmd_file in "$REPO_DIR/claude-commands/"*.md; do

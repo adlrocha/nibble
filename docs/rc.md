@@ -13,8 +13,9 @@ or start a new one from your phone.
     final reply as a normal message, so the answer stands out;
   - a permission prompt is posted as a note (reply with a number to pick a
     menu option, or answer at the terminal); a question (`AskUserQuestion`)
-    or a plan waiting for approval is posted as a note that says so, without
-    its text or choices: read and answer those at the terminal;
+    or a plan waiting for approval is posted as a note that says so and asks
+    you to answer at the terminal, since its text and choices are not
+    relayed;
   - Slack's stop button interrupts the turn (Escape in the pane).
 - **`/nibble`** in Slack opens a form: host or sandbox, agent (Claude Code
   or pi), repo or directory, and the first message. omp is not offered:
