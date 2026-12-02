@@ -1000,6 +1000,10 @@ if command -v zellij >/dev/null 2>&1; then
         || warn "Could not install zellij keybindings. Run manually: nibble keybinds --install"
     command -v vert >/dev/null 2>&1 \
         || warn "vert not found; Alt v will show how to install it"
+    # The always-on sidebar was replaced by Alt a: remove the layout older
+    # versions installed (only files nibble wrote are touched).
+    "$BIN_DIR/nibble" sidebar --uninstall 2>/dev/null | grep '^Removed' \
+        | while read -r line; do ok "$line (the sidebar is now Alt a)"; done || true
 else
     warn "zellij not found. Keybindings skipped; run later: nibble keybinds --install"
 fi

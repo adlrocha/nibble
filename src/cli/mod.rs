@@ -178,6 +178,9 @@ pub enum Commands {
         /// Accepted for older keybindings; opens `nibble agents`
         #[arg(long)]
         focus: bool,
+        /// Accepted for older scripts; says the sidebar was removed
+        #[arg(long)]
+        close: bool,
     },
 
     /// Manage nibble's zellij keybindings (Alt a: agents, Alt v: vert)
@@ -440,18 +443,18 @@ pub enum ReportAction {
         path: String,
     },
 
-    /// Record the zellij pane hosting an agent (for sidebar jumps / goto)
+    /// Record the zellij pane hosting an agent (for `nibble agents` jumps / goto)
     ///
     /// Called by the pi/omp nibble-memory extension with ZELLIJ_PANE_ID so
     /// bare-launched sessions (no wrapper AGENT_TASK_ID env) can still be
-    /// focused from the sidebar's 1-9 keys or `nibble goto`.
+    /// focused from `nibble agents` or `nibble goto`.
     #[command(name = "pane-id")]
     PaneId {
         /// Task ID
         task_id: String,
         /// Zellij pane ID
         pane_id: u32,
-        /// Agent process ID — lets the sidebar's liveness reconcile mark
+        /// Agent process ID — lets the status liveness reconcile mark
         /// the row exited when a killed agent leaves its pane open
         #[arg(long)]
         pid: Option<i32>,
@@ -471,7 +474,7 @@ pub enum ReportAction {
         message: Option<String>,
     },
 
-    /// Record what a task is about, shown as its sidebar topic line
+    /// Record what a task is about, shown as its topic line in `nibble agents` / `nibble status`
     ///
     /// Called by agent hooks with each user prompt. Only the first
     /// substantive prompt is kept (slash commands are skipped) unless

@@ -76,7 +76,8 @@ fn main() -> Result<()> {
             uninstall,
             // Older Alt a keybindings pass --focus: they now open `agents`.
             focus: _,
-        } => status::cmd_sidebar(&db, install, uninstall)?,
+            close,
+        } => status::cmd_sidebar(&db, install, uninstall, close)?,
         Commands::Keybinds { install, uninstall } => {
             keybinds::cmd_keybinds(install, uninstall)?;
         }
@@ -194,7 +195,7 @@ fn main() -> Result<()> {
                 let mut task = db.ensure_task_or_create(&task_id)?;
                 let ctx = task.context.get_or_insert_default();
                 // Pane of the running agent — written by the pi/omp
-                // extension (ZELLIJ_PANE_ID) so sidebar digit-jumps and
+                // extension (ZELLIJ_PANE_ID) so `nibble agents` jumps and
                 // `nibble goto` can focus bare-launched sessions too.
                 // Pane ids are per session: record which one too, so
                 // `nibble mux` can map this pane back to the agent.

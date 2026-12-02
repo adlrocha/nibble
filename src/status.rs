@@ -1,4 +1,4 @@
-//! Live agent-status panel: `nibble status` / `nibble sidebar` and the
+//! Agent status: `nibble status`, the `nibble agents` view, and the
 //! `nibble report status` verb that agent hooks/extensions call.
 //!
 //! Producers (claude hooks, pi/omp extension events, wrappers) report status
@@ -502,8 +502,12 @@ pub(crate) fn cmd_goto(db: &Database, target: &str) -> Result<()> {
         // floating view and restore focus before moving it.
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
-    let task = resolve_task(db, target)?;
-    focus_task_pane(db, &session, &task)
+    let jump = resolve_task(db, target).and_then(|task| focus_task_pane(db, &session, &task));
+    if let (Err(e), Some(_)) = (&jump, std::env::var_os(GOTO_DETACHED_ENV)) {
+        // stderr is goto.log here: say when and which jump failed.
+        eprintln!("{} goto {target}: {e:#}", chrono::Utc::now().to_rfc3339());
+    }
+    jump
 }
 
 /// Probe whether our own zellij pane still exists. zellij 0.45 can leak
@@ -712,11 +716,11 @@ fn terminal_size() -> Option<(u16, u16)> {
     Some((ws.ws_col, ws.ws_row))
 }
 
-/// Keys pressed during the refresh window, read as one batch. Batches that
-/// start with ESC (arrows, function keys, shift+arrows — CSI sequences
-/// carry digits like `ESC [ 1 ; 2 C`) are dropped wholesale so embedded
-/// digits never trigger a jump. `Err(())` means stdin is closed (EOF) —
-/// the caller should stop polling.
+/// Keys pressed during the refresh window, read as one batch. Callers drop
+/// batches that start with ESC and carry more bytes (arrows, function keys
+/// — CSI sequences carry digits like `ESC [ 1 ; 2 C`), so embedded digits
+/// never trigger a jump. `Err(())` means stdin is closed (EOF, or a hung-up
+/// terminal) — the caller should stop polling.
 fn stdin_keys(timeout_ms: i32) -> Result<Vec<u8>, ()> {
     let mut pfd = libc::pollfd {
         fd: 0,
@@ -734,7 +738,12 @@ fn stdin_keys(timeout_ms: i32) -> Result<Vec<u8>, ()> {
     match n {
         0 => Err(()), // EOF — pane closed / piped input exhausted
         n if n > 0 => Ok(buf[..n as usize].to_vec()),
-        _ => Ok(Vec::new()), // read error (e.g. EINTR) — treat as no keys
+        // EINTR: no keys this time. Any other error (EIO on a hung-up pty)
+        // won't clear, and poll would return at once forever after.
+        _ if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {
+            Ok(Vec::new())
+        }
+        _ => Err(()),
     }
 }
 
@@ -811,9 +820,18 @@ fn sidebar_uninstall() -> Result<()> {
 /// `nibble agents` view. `--uninstall` still removes the layouts older
 /// versions installed, `--install` says what replaced it, and anything else
 /// opens the view, so keybindings from older installs keep working.
-pub(crate) fn cmd_sidebar(db: &Database, install: bool, uninstall: bool) -> Result<()> {
+pub(crate) fn cmd_sidebar(
+    db: &Database,
+    install: bool,
+    uninstall: bool,
+    close: bool,
+) -> Result<()> {
     if uninstall {
         return sidebar_uninstall();
+    }
+    if close {
+        println!("There is no sidebar pane any more: Alt a opens `nibble agents`, q closes it.");
+        return Ok(());
     }
     if install {
         anyhow::bail!(
@@ -1375,6 +1393,67 @@ mod tests {
     }
 
     #[test]
+    fn epoch_leaves_slack_for_agents_the_session_started_with() {
+        let created = chrono::DateTime::from_timestamp(1_700_000_100, 0).unwrap();
+        assert_eq!(
+            epoch_from(Some(created)),
+            chrono::DateTime::from_timestamp(1_700_000_095, 0)
+        );
+        assert_eq!(epoch_from(None), None, "unreadable listing: no epoch");
+    }
+
+    #[test]
+    fn session_agents_leave_out_exited_tasks_of_restoring_panes() {
+        let old = agent_in("old", 9, TaskStatus::Exited);
+        let restoring = ZellijPane {
+            id: 5,
+            terminal_command: Some("nibble mux --resume 'old'".into()),
+            pane_command: Some("nibble mux --resume 'old'".into()),
+            ..Default::default()
+        };
+        assert!(session_agents(&[restoring], &[old], "main", None, &|_| true).is_empty());
+    }
+
+    #[test]
+    fn a_sandbox_jumps_to_its_newest_window() {
+        let window = |id: &str, created: i64| {
+            let mut t = agent_in(id, 0, TaskStatus::Running);
+            t.created_at = chrono::DateTime::from_timestamp(created, 0).unwrap();
+            t.context
+                .as_mut()
+                .unwrap()
+                .extra
+                .insert("parent_task_id".into(), serde_json::json!("box"));
+            t
+        };
+        let pane = |id: u32| ZellijPane {
+            id,
+            ..Default::default()
+        };
+        let rows = vec![
+            (pane(3), window("w-new", 200)),
+            (pane(2), window("w-old", 100)),
+        ];
+        assert_eq!(pane_for_task(&rows, "w-old"), Some(2), "a window itself");
+        assert_eq!(pane_for_task(&rows, "box"), Some(3), "container → newest");
+        assert_eq!(pane_for_task(&rows, "nope"), None);
+    }
+
+    #[test]
+    fn sidebar_install_says_what_replaced_it() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(tmp.path().join("t.db")).unwrap();
+        let err = cmd_sidebar(&db, true, false, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Alt a"), "{err}");
+        assert!(
+            cmd_sidebar(&db, false, false, true).is_ok(),
+            "--close is a no-op"
+        );
+    }
+
+    #[test]
     fn goto_refuses_an_agent_of_another_session() {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = Database::open(tmp.path().join("t.db")).unwrap();
@@ -1410,7 +1489,7 @@ use std::path::PathBuf;
 const SIDEBAR_PANE_NAME: &str = "nibble";
 
 /// One pane from `zellij action list-panes --all --json`: the single typed
-/// view of that output, shared by the sidebar, `nibble goto`, quota-watch
+/// view of that output, shared by `nibble agents`, `nibble goto`, quota-watch
 /// and the `nibble mux` watcher.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub(crate) struct ZellijPane {
@@ -1773,10 +1852,18 @@ pub(crate) fn current_session() -> Result<String> {
 /// before it belong to an earlier session of the same name, whose pane ids
 /// this one reuses. `None` when zellij's listing can't be read.
 fn session_epoch(session: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    crate::mux::zellij_session_state(session)
-        .ok()
-        .and_then(|(_, created)| created)
-        .map(|c| c - chrono::Duration::seconds(EPOCH_SLACK_SECS))
+    epoch_from(
+        crate::mux::zellij_session_state(session)
+            .ok()
+            .and_then(|(_, created)| created),
+    )
+}
+
+/// [`session_epoch`] from the creation time zellij reported, if any.
+fn epoch_from(
+    created: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    created.map(|c| c - chrono::Duration::seconds(EPOCH_SLACK_SECS))
 }
 
 /// The agents whose panes are live in `session`, most urgent first and in
@@ -1791,6 +1878,9 @@ fn session_agents(
     let mut rows: Vec<(ZellijPane, Task)> =
         crate::mux::pane_agents(panes, tasks, session, epoch, pid_alive)
             .into_iter()
+            // A restored pane maps to its old, exited task until the resumed
+            // agent registers: it shows once that agent is up.
+            .filter(|(_, t)| t.status != TaskStatus::Exited)
             .map(|(p, t)| (p.clone(), t.clone()))
             .collect();
     // Stable: pane_agents already returns tab order.
@@ -1805,17 +1895,34 @@ fn focus_task_pane(db: &Database, session: &str, task: &Task) -> Result<()> {
     }
     let panes = zellij_panes()?;
     let tasks = db.list_tasks()?;
-    let id = session_agents(&panes, &tasks, session, session_epoch(session), &pid_alive)
-        .into_iter()
-        .find(|(_, t)| t.task_id == task.task_id)
-        .map(|(p, _)| p.id)
-        .with_context(|| {
-            format!(
-                "no live pane for agent {} in this session",
-                &task.task_id[..8.min(task.task_id.len())]
-            )
-        })?;
+    let rows = session_agents(&panes, &tasks, session, session_epoch(session), &pid_alive);
+    let id = pane_for_task(&rows, &task.task_id).with_context(|| {
+        format!(
+            "no live pane for agent {} in this session",
+            &task.task_id[..8.min(task.task_id.len())]
+        )
+    })?;
     focus_pane(&panes, id)
+}
+
+/// The pane of `task_id` among a session's agent rows. A sandbox container
+/// has no pane of its own: its newest window (last in tab order) stands in.
+fn pane_for_task(rows: &[(ZellijPane, Task)], task_id: &str) -> Option<u32> {
+    let parent_of = |t: &Task| {
+        t.context
+            .as_ref()
+            .and_then(|c| c.extra.get("parent_task_id"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    };
+    rows.iter()
+        .find(|(_, t)| t.task_id == task_id)
+        .or_else(|| {
+            rows.iter()
+                .filter(|(_, t)| parent_of(t).as_deref() == Some(task_id))
+                .max_by_key(|(_, t)| t.created_at)
+        })
+        .map(|(p, _)| p.id)
 }
 
 /// Focus terminal pane `id`. `focus-pane-id` crosses tabs and hides
@@ -1903,7 +2010,15 @@ pub(crate) fn cmd_agents(db: &Database) -> Result<()> {
     use std::io::{IsTerminal, Write};
     let color = std::io::stdout().is_terminal();
     let mut notice: Option<String> = None;
-    loop {
+    let my_pane = std::env::var("ZELLIJ_PANE_ID")
+        .ok()
+        .and_then(|p| p.parse::<u32>().ok());
+    for frame in 1u32.. {
+        // A pane closed from zellij can leak its process without EOF on
+        // stdin: confirm every ~10s that ours still exists (see `pane_alive`).
+        if my_pane.is_some_and(|id| frame.is_multiple_of(10) && !pane_alive(id)) {
+            return Ok(());
+        }
         let width = terminal_size()
             .map(|(cols, _)| cols as usize)
             .unwrap_or(60)
@@ -1948,6 +2063,7 @@ pub(crate) fn cmd_agents(db: &Database) -> Result<()> {
             PickerKey::Nothing => {}
         }
     }
+    Ok(())
 }
 
 /// Pull an AGENT_TASK_ID value out of a pane's command line / environ blob.
