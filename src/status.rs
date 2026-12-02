@@ -53,6 +53,11 @@ pub(crate) fn apply_status_transition(task: &mut Task, state: &str, message: Opt
 /// `report status blocked --by`.
 const BLOCKS_KEY: &str = "blocks";
 
+/// `TaskContext::extra` key: the state (`running` or `completed`) the task
+/// was in when its first block went up, restored when the last block is
+/// released by an agent that has ended.
+const UNBLOCKED_STATE_KEY: &str = "unblocked_state";
+
 fn blocks_of(task: &Task) -> Vec<(String, String)> {
     task.context
         .as_ref()
@@ -78,8 +83,11 @@ fn set_blocks(task: &mut Task, blocks: &[(String, String)]) {
 /// - `running --by A` clears A's own block. While another agent's block
 ///   stands, the task stays blocked (showing that block's reason), and a
 ///   `running` from an agent with no block of its own changes nothing.
-/// - `released --by A` (a subagent ended) clears A's block, if any, like
-///   `running`; it never changes a task A did not block.
+/// - `released --by A` (a subagent ended) clears A's block, if any. A
+///   released agent is not working, so once no block stands the task goes
+///   back to the state it had before its first block (a background
+///   subagent blocked after the turn's Stop leaves the row idle); it never
+///   changes a task A did not block.
 /// - Reports without `--by` (Stop, a new prompt, quota-watch), and
 ///   `completed`/`exited`, apply as before and drop every block.
 ///
@@ -104,6 +112,16 @@ pub(crate) fn apply_attributed_transition(
                 .filter(|m| !m.is_empty())
                 .unwrap_or("Needs input")
                 .to_string();
+            if blocks.is_empty() {
+                let before = match task.status {
+                    TaskStatus::Running => "running",
+                    _ => "completed",
+                };
+                task.context
+                    .get_or_insert_default()
+                    .extra
+                    .insert(UNBLOCKED_STATE_KEY.to_string(), serde_json::json!(before));
+            }
             blocks.retain(|(a, _)| a != agent);
             blocks.push((agent.to_string(), reason));
         }
@@ -126,10 +144,18 @@ pub(crate) fn apply_attributed_transition(
         ("released", None) => return Ok(false),
         _ => blocks.clear(),
     }
-    let state = if state == "released" {
-        "running"
-    } else {
-        state
+    let extra = &mut task.context.get_or_insert_default().extra;
+    let unblocked = extra
+        .get(UNBLOCKED_STATE_KEY)
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if blocks.is_empty() {
+        extra.remove(UNBLOCKED_STATE_KEY);
+    }
+    let state = match state {
+        "released" if unblocked.as_deref() == Some("completed") => "completed",
+        "released" => "running",
+        other => other,
     };
     apply_status_transition(task, state, message);
     set_blocks(task, &blocks);
@@ -1198,6 +1224,33 @@ mod tests {
         assert!(!say(&mut t, "running", "", "a9"), "an agent with no block");
         assert!(say(&mut t, "running", "", "a2"));
         assert!(t.attention_reason.is_none());
+        assert_eq!(t.status, TaskStatus::Running);
+    }
+
+    #[test]
+    fn a_release_after_the_turn_ended_leaves_the_row_idle() {
+        let mut t = task();
+        apply_attributed_transition(&mut t, "running", None, Some("main")).unwrap();
+        // The main turn ends while a background subagent keeps going.
+        apply_attributed_transition(&mut t, "completed", None, None).unwrap();
+        assert!(apply_attributed_transition(
+            &mut t,
+            "blocked",
+            Some("Permission required: Bash"),
+            Some("a1")
+        )
+        .unwrap());
+        // The permission is denied and the subagent ends: idle, not working.
+        assert!(apply_attributed_transition(&mut t, "released", None, Some("a1")).unwrap());
+        assert_eq!(t.status, TaskStatus::Completed);
+        assert!(t.attention_reason.is_none());
+        let extra = &t.context.as_ref().unwrap().extra;
+        assert!(!extra.contains_key(UNBLOCKED_STATE_KEY) && !extra.contains_key(BLOCKS_KEY));
+
+        // Mid-turn, a released block goes back to working.
+        apply_attributed_transition(&mut t, "running", None, None).unwrap();
+        apply_attributed_transition(&mut t, "blocked", Some("Q"), Some("a2")).unwrap();
+        apply_attributed_transition(&mut t, "released", None, Some("a2")).unwrap();
         assert_eq!(t.status, TaskStatus::Running);
     }
 

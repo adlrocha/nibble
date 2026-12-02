@@ -156,69 +156,78 @@ fn main() -> Result<()> {
                 task_id,
                 session_id,
             } => {
-                let mut task = db.ensure_task_or_create(&task_id)?;
-                let ctx = task.context.get_or_insert_default();
-                // Route to the agent-specific field.
-                // All sandbox tasks write claude_session_id when the ID is a UUID.
-                // ses_ prefix (legacy) is ignored.
-                match task.agent_type {
-                    AgentType::ClaudeCode
-                    | AgentType::Hermes
-                    | AgentType::Pi
-                    | AgentType::Omp
-                    | AgentType::Unknown(_) => {
-                        if session_id.starts_with("ses_") {
-                            // Legacy session ID (ses_ prefix) — ignore
-                        } else {
-                            ctx.claude_session_id = Some(session_id);
+                db.with_immediate_write_tx(|db| {
+                    let mut task = db.ensure_task_or_create(&task_id)?;
+                    let ctx = task.context.get_or_insert_default();
+                    // Route to the agent-specific field.
+                    // All sandbox tasks write claude_session_id when the ID is a UUID.
+                    // ses_ prefix (legacy) is ignored.
+                    match task.agent_type {
+                        AgentType::ClaudeCode
+                        | AgentType::Hermes
+                        | AgentType::Pi
+                        | AgentType::Omp
+                        | AgentType::Unknown(_) => {
+                            if session_id.starts_with("ses_") {
+                                // Legacy session ID (ses_ prefix) — ignore
+                            } else {
+                                ctx.claude_session_id = Some(session_id);
+                            }
                         }
                     }
-                }
-                db.update_task(&task)?;
+                    db.update_task(&task)
+                })?;
             }
             ReportAction::SessionPath { task_id, path } => {
-                let mut task = db.ensure_task_or_create(&task_id)?;
-                let ctx = task.context.get_or_insert_default();
-                // Authoritative mapping written by the agent extension at session
-                // start; the attach flow reads the same key.
-                ctx.extra.insert(
-                    "pi_session_path".to_string(),
-                    serde_json::Value::String(path),
-                );
-                db.update_task(&task)?;
+                db.with_immediate_write_tx(|db| {
+                    let mut task = db.ensure_task_or_create(&task_id)?;
+                    let ctx = task.context.get_or_insert_default();
+                    // Authoritative mapping written by the agent extension at session
+                    // start; the attach flow reads the same key.
+                    ctx.extra.insert(
+                        "pi_session_path".to_string(),
+                        serde_json::Value::String(path),
+                    );
+                    db.update_task(&task)
+                })?;
             }
             ReportAction::PaneId {
                 task_id,
                 pane_id,
                 pid,
             } => {
-                let mut task = db.ensure_task_or_create(&task_id)?;
-                let ctx = task.context.get_or_insert_default();
-                // Pane of the running agent — written by the pi/omp
-                // extension (ZELLIJ_PANE_ID) so `nibble agents` jumps and
-                // `nibble goto` can focus bare-launched sessions too.
-                // Pane ids are per session: record which one too, so
-                // `nibble mux` can map this pane back to the agent.
-                let (_, env_session) = models::zellij_env();
-                models::stamp_zellij(&mut ctx.extra, Some(pane_id), env_session.as_deref());
-                // The agent's own pid: graceful sessions report exited on
-                // shutdown, but a killed one never gets the chance — the
-                // pid lets collect_status_tasks reconcile it away even if
-                // its zellij pane stays open.
-                if let Some(pid) = pid {
-                    task.pid = Some(pid);
-                }
-                db.update_task(&task)?;
+                db.with_immediate_write_tx(|db| {
+                    let mut task = db.ensure_task_or_create(&task_id)?;
+                    let ctx = task.context.get_or_insert_default();
+                    // Pane of the running agent — written by the pi/omp
+                    // extension (ZELLIJ_PANE_ID) so `nibble agents` jumps and
+                    // `nibble goto` can focus bare-launched sessions too.
+                    // Pane ids are per session: record which one too, so
+                    // `nibble mux` can map this pane back to the agent.
+                    let (_, env_session) = models::zellij_env();
+                    models::stamp_zellij(&mut ctx.extra, Some(pane_id), env_session.as_deref());
+                    // The agent's own pid: graceful sessions report exited on
+                    // shutdown, but a killed one never gets the chance — the
+                    // pid lets collect_status_tasks reconcile it away even if
+                    // its zellij pane stays open.
+                    if let Some(pid) = pid {
+                        task.pid = Some(pid);
+                    }
+                    db.update_task(&task)
+                })?;
             }
             ReportAction::Topic {
                 task_id,
                 text,
                 replace,
             } => {
-                let mut task = db.ensure_task_or_create(&task_id)?;
-                if status::apply_topic(&mut task, &text, replace) {
-                    db.update_task(&task)?;
-                }
+                db.with_immediate_write_tx(|db| {
+                    let mut task = db.ensure_task_or_create(&task_id)?;
+                    if status::apply_topic(&mut task, &text, replace) {
+                        db.update_task(&task)?;
+                    }
+                    Ok(())
+                })?;
             }
             ReportAction::Status {
                 task_id,
