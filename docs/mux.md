@@ -104,13 +104,8 @@ within a few seconds, so a second crash restores the latest conversations.
 - Panes without an agent (editors, servers, plain shells) are not rebuilt.
   When nibble rebuilds a session, zellij's saved copy (which would have
   restored them) is deleted so the name can be reused.
-- Rebuilt tabs use zellij's tab bar and status bar, or the tab bar and nibble
-  sidebar when the sidebar is your default layout (`layouts/default.kdl` from
-  `nibble sidebar --install`, or the layout zellij's `default_layout` names).
-  Other custom default layouts are not applied to rebuilt sessions.
-- A running session keeps the layout it started with, so the tab bar needs a
-  new or rebuilt session. After updating nibble, re-run
-  `nibble sidebar --install` so new sessions get it too.
+- Rebuilt tabs use zellij's tab bar and status bar. Custom default layouts
+  are not applied to rebuilt sessions.
 - A record made by nibble 0.5 or older has no creation time, and a watcher
   still running the old binary keeps recording as before until its session
   ends. After upgrading, protection starts once a new watcher has seen the

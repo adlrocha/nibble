@@ -97,7 +97,7 @@ once you approve them (see below).
 
 Each run is a fresh headless Claude Code session (`claude -p`) in the repo's
 sandbox, started if none is running. It never touches the conversation you
-work in, and it shows in the sidebar as its own row (`… · cron <name>`)
+work in, and it shows in `nibble status` as its own row (`… · cron <name>`)
 while it runs. The prompt gets notes saying the run is unattended, must not
 commit, push or change files, and must end with a report:
 

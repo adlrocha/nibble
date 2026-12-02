@@ -490,22 +490,20 @@ fn resolve_task(db: &Database, target: &str) -> Result<Task> {
     }
 }
 
-/// `nibble goto <task>` — jump to the zellij pane hosting the agent.
-/// Prefers a live pane running the task (found via `AGENT_TASK_ID` in the
-/// pane command), falls back to the recorded pane id; switches tabs first
-/// when the target lives in another tab.
+/// `nibble goto <task>` — jump to the zellij pane hosting the agent, in
+/// another tab when needed. The pane comes from zellij's live pane list
+/// joined with the task's recorded session and pane (see
+/// [`crate::mux::pane_agents`]), so a jump never lands on a pane of another
+/// session that happens to share the id.
 pub(crate) fn cmd_goto(db: &Database, target: &str) -> Result<()> {
-    if std::env::var_os("ZELLIJ").is_none() {
-        anyhow::bail!("not inside a zellij session");
+    let session = current_session()?;
+    if std::env::var_os(GOTO_DETACHED_ENV).is_some() {
+        // Spawned by `nibble agents` as it exits: let zellij close the
+        // floating view and restore focus before moving it.
+        std::thread::sleep(std::time::Duration::from_millis(150));
     }
     let task = resolve_task(db, target)?;
-    focus_agent_pane(&task.task_id, pane_id_of(&task)).map_err(|_| {
-        anyhow::anyhow!(
-            "no live pane for task {} (host agents started before the \
-             wrappers were installed, or a dead pane, have none)",
-            &task.task_id[..8.min(task.task_id.len())]
-        )
-    })
+    focus_task_pane(db, &session, &task)
 }
 
 /// Probe whether our own zellij pane still exists. zellij 0.45 can leak
@@ -569,7 +567,7 @@ pub(crate) fn cmd_status(db: &Database, watch: bool, json: bool, all: bool) -> R
         .ok()
         .and_then(|p| p.parse::<u32>().ok());
     let mut frame = 0u32;
-    let mut stranded = StrandedSidebar::default();
+    let session = current_session().ok();
 
     loop {
         frame += 1;
@@ -591,9 +589,6 @@ pub(crate) fn cmd_status(db: &Database, watch: bool, json: bool, all: bool) -> R
         // (watch) only, matching the pre-merge renderer; a no-op outside zellij.
         let topics = if watch {
             let panes = zellij_panes().unwrap_or_default();
-            if let Some(id) = my_pane.filter(|id| stranded.check(&panes, *id)) {
-                return close_pane(id);
-            }
             Some(pane_topics(&panes))
         } else {
             None
@@ -632,6 +627,8 @@ pub(crate) fn cmd_status(db: &Database, watch: bool, json: bool, all: bool) -> R
             continue;
         }
         match stdin_keys(1000) {
+            // An escape-prefixed batch is an escape sequence (arrow keys).
+            Ok(keys) if keys.first() == Some(&0x1b) => {}
             Ok(keys) => {
                 let mut quit = false;
                 for key in keys {
@@ -642,23 +639,18 @@ pub(crate) fn cmd_status(db: &Database, watch: bool, json: bool, all: bool) -> R
                         }
                         other => {
                             let Some(idx) = key_row(other) else { continue };
-                            notice = Some(match tasks.get(idx) {
-                                Some(t) => match focus_agent_pane(&t.task_id, pane_id_of(t)) {
+                            notice = Some(match (tasks.get(idx), session.as_deref()) {
+                                (Some(t), Some(session)) => match focus_task_pane(db, session, t) {
                                     Ok(()) => format!("→ {}", t.title.trim()),
                                     Err(e) => e.to_string(),
                                 },
-                                None => format!("no row {}", other as char),
+                                (Some(_), None) => "not inside a zellij session".to_string(),
+                                (None, _) => format!("no row {}", other as char),
                             });
                         }
                     }
                 }
                 if quit {
-                    // Quitting alone would leave zellij holding the pane in
-                    // sessions whose template predates `close_on_exit`.
-                    let panes = zellij_panes().unwrap_or_default();
-                    if let Some(id) = my_pane.filter(|id| launched_sidebar(&panes, *id).is_some()) {
-                        return close_pane(id);
-                    }
                     break;
                 }
             }
@@ -741,49 +733,12 @@ fn stdin_keys(timeout_ms: i32) -> Result<Vec<u8>, ()> {
     let n = unsafe { libc::read(0, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
     match n {
         0 => Err(()), // EOF — pane closed / piped input exhausted
-        n if n > 0 => {
-            if buf[0] == 0x1b {
-                Ok(Vec::new()) // escape-prefixed sequence: drop the batch
-            } else {
-                Ok(buf[..n as usize].to_vec())
-            }
-        }
+        n if n > 0 => Ok(buf[..n as usize].to_vec()),
         _ => Ok(Vec::new()), // read error (e.g. EINTR) — treat as no keys
     }
 }
 
-/// The tab template of the sidebar layout, shared with the layouts
-/// `nibble mux` generates so rebuilt tabs keep the sidebar.
-macro_rules! sidebar_tab_template {
-    () => {
-        r#"    default_tab_template {
-        pane size=1 borderless=true {
-            plugin location="zellij:tab-bar"
-        }
-        pane split_direction="vertical" {
-            pane size="22%" name="agents" {
-                command "nibble"
-                args "status" "--watch"
-                close_on_exit true
-            }
-            children
-        }
-    }
-"#
-    };
-}
-
-/// See [`sidebar_tab_template`].
-pub(crate) const SIDEBAR_TAB_TEMPLATE: &str = sidebar_tab_template!();
-
-/// The zellij layout managed by `nibble sidebar --install`.
-const SIDEBAR_LAYOUT: &str = concat!(
-    "// managed by nibble — sidebar on every tab. Remove with: nibble sidebar --uninstall\n",
-    "layout {\n",
-    sidebar_tab_template!(),
-    "}\n"
-);
-
+/// First line of every layout `nibble sidebar --install` used to write.
 const MANAGED_MARKER: &str = "// managed by nibble";
 
 /// Zellij's platform config dir name under `dirs::config_dir()` (its
@@ -833,75 +788,6 @@ fn pick_zellij_config_dir(
     platform_dir.filter(|d| exists(d)).unwrap_or(home_dir)
 }
 
-/// Whether zellij's default layout is the nibble-managed sidebar layout:
-/// `layouts/default.kdl`, or whatever `default_layout` in the zellij config
-/// names (the side-by-side `nibble.kdl` install path asks users to set it).
-pub(crate) fn sidebar_is_default_layout() -> bool {
-    let dir = zellij_config_dir();
-    let config_path = resolve_config_path(std::env::var_os("ZELLIJ_CONFIG_FILE"), dir.clone());
-    let config = std::fs::read_to_string(config_path).ok();
-    let layout = default_layout_path(config.as_deref(), &dir.join("layouts"));
-    std::fs::read_to_string(layout).is_ok_and(|body| body.contains(MANAGED_MARKER))
-}
-
-/// The layout file zellij starts new sessions with, from its config body:
-/// the `default_layout` name (a file in `layouts_dir`, `.kdl` optional) or
-/// path, else `layouts_dir/default.kdl`. Commented-out lines are ignored.
-fn default_layout_path(config: Option<&str>, layouts_dir: &std::path::Path) -> PathBuf {
-    let value = config.and_then(|body| {
-        body.lines().find_map(|line| {
-            let rest = line.trim().strip_prefix("default_layout")?;
-            let rest = rest.trim_start();
-            let quoted = rest.strip_prefix('"')?;
-            quoted.split('"').next().map(str::to_string)
-        })
-    });
-    match value.filter(|v| !v.is_empty()) {
-        Some(v) if v.contains('/') => PathBuf::from(v),
-        Some(v) if v.ends_with(".kdl") => layouts_dir.join(v),
-        Some(v) => layouts_dir.join(format!("{v}.kdl")),
-        None => layouts_dir.join("default.kdl"),
-    }
-}
-
-/// Install the always-on sidebar: every tab of every new zellij session gets
-/// a narrow `nibble status --watch` pane on the right.
-fn sidebar_install() -> Result<()> {
-    let layouts_dir = zellij_config_dir().join("layouts");
-    std::fs::create_dir_all(&layouts_dir)?;
-
-    let default_kdl = layouts_dir.join("default.kdl");
-    if default_kdl.exists() {
-        let existing = std::fs::read_to_string(&default_kdl)?;
-        if existing.contains(MANAGED_MARKER) {
-            std::fs::write(&default_kdl, SIDEBAR_LAYOUT)?;
-            println!("Updated {}", default_kdl.display());
-        } else {
-            // Never clobber a hand-written layout: install side-by-side.
-            let nibble_kdl = layouts_dir.join("nibble.kdl");
-            std::fs::write(&nibble_kdl, SIDEBAR_LAYOUT)?;
-            println!("You already have a custom {}", default_kdl.display());
-            println!("Wrote {} instead. To use it:\n", nibble_kdl.display());
-            println!("  zellij --layout nibble        # per session");
-            println!("  # or in ~/.config/zellij/config.kdl:");
-            println!("  default_layout \"nibble\"\n");
-            println!("Or merge this into your default.kdl:\n");
-            print!("{SIDEBAR_LAYOUT}");
-        }
-    } else {
-        std::fs::write(&default_kdl, SIDEBAR_LAYOUT)?;
-        println!("Wrote {}", default_kdl.display());
-    }
-
-    println!();
-    println!("New zellij sessions (and every tab opened in them) now get the");
-    println!("sidebar. Restart zellij to pick it up — running sessions keep");
-    println!("their current layout.");
-    println!();
-    println!("In the sidebar: 1-9 then a-z (q quits) jumps to that agent's pane.");
-    Ok(())
-}
-
 /// Remove nibble-managed zellij layouts.
 fn sidebar_uninstall() -> Result<()> {
     let layouts_dir = zellij_config_dir().join("layouts");
@@ -921,43 +807,22 @@ fn sidebar_uninstall() -> Result<()> {
     Ok(())
 }
 
-/// Open the status side panel as a zellij pane in the current session.
-pub(crate) fn cmd_sidebar(install: bool, uninstall: bool) -> Result<()> {
-    if install {
-        return sidebar_install();
-    }
+/// `nibble sidebar`: the always-on sidebar was replaced by the on-demand
+/// `nibble agents` view. `--uninstall` still removes the layouts older
+/// versions installed, `--install` says what replaced it, and anything else
+/// opens the view, so keybindings from older installs keep working.
+pub(crate) fn cmd_sidebar(db: &Database, install: bool, uninstall: bool) -> Result<()> {
     if uninstall {
         return sidebar_uninstall();
     }
-
-    if std::env::var_os("ZELLIJ").is_none() {
-        println!("Not inside a zellij session. To get the side panel:\n");
-        println!("  1. nibble sidebar --install   # every tab of every new session (recommended)");
-        println!("  2. Start zellij, then run:    nibble sidebar  (current tab only)");
-        println!("  3. Or run `nibble status --watch` in any narrow pane");
-        return Ok(());
+    if install {
+        anyhow::bail!(
+            "the always-on sidebar was removed. Press Alt a (or run `nibble agents`) \
+             in zellij for the agents in this session; `nibble keybinds --install` \
+             sets up Alt a."
+        );
     }
-
-    let nibble_bin = std::env::current_exe()?;
-    let status = std::process::Command::new("zellij")
-        .args([
-            "action",
-            "new-pane",
-            "--direction",
-            "right",
-            "--name",
-            "agents",
-            "--close-on-exit",
-            "--",
-        ])
-        .arg(&nibble_bin)
-        .args(["status", "--watch"])
-        .status()
-        .context("failed to run `zellij action new-pane`")?;
-    if !status.success() {
-        anyhow::bail!("zellij action new-pane exited with {status}");
-    }
-    Ok(())
+    cmd_agents(db)
 }
 
 #[cfg(test)]
@@ -1403,28 +1268,6 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_layout_matches_the_shared_template() {
-        let expected = r#"// managed by nibble — sidebar on every tab. Remove with: nibble sidebar --uninstall
-layout {
-    default_tab_template {
-        pane size=1 borderless=true {
-            plugin location="zellij:tab-bar"
-        }
-        pane split_direction="vertical" {
-            pane size="22%" name="agents" {
-                command "nibble"
-                args "status" "--watch"
-                close_on_exit true
-            }
-            children
-        }
-    }
-}
-"#;
-        assert_eq!(SIDEBAR_LAYOUT, expected);
-    }
-
-    #[test]
     fn config_file_env_wins_over_the_config_dir() {
         let dir = PathBuf::from("/cfg");
         assert_eq!(
@@ -1438,23 +1281,6 @@ layout {
         assert_eq!(
             resolve_config_path(None, dir.clone()),
             dir.join("config.kdl")
-        );
-    }
-
-    #[test]
-    fn default_layout_path_follows_the_zellij_config() {
-        let dir = std::path::Path::new("/c/layouts");
-        assert_eq!(default_layout_path(None, dir), dir.join("default.kdl"));
-        let cfg = "// default_layout \"compact\"\ntheme \"x\"\n";
-        assert_eq!(default_layout_path(Some(cfg), dir), dir.join("default.kdl"));
-        let cfg = "keybinds {}\n  default_layout \"nibble\"\n";
-        assert_eq!(default_layout_path(Some(cfg), dir), dir.join("nibble.kdl"));
-        let cfg = "default_layout \"nibble.kdl\"";
-        assert_eq!(default_layout_path(Some(cfg), dir), dir.join("nibble.kdl"));
-        let cfg = "default_layout \"/abs/my.kdl\"";
-        assert_eq!(
-            default_layout_path(Some(cfg), dir),
-            PathBuf::from("/abs/my.kdl")
         );
     }
 
@@ -1496,7 +1322,6 @@ layout {
                 "[malone-suite:main]"
             }
             .into(),
-            pane_columns: 80,
             tab_id,
             ..Default::default()
         };
@@ -1505,103 +1330,58 @@ layout {
         assert_eq!(terminal_pane_tab(&panes, 99), None, "unknown pane");
     }
 
-    fn sidebar_pane(id: u32, tab_id: u32) -> ZellijPane {
-        ZellijPane {
+    #[test]
+    fn picker_keys_pick_rows_and_close() {
+        assert_eq!(picker_key(b"1"), PickerKey::Pick(0));
+        assert_eq!(picker_key(b"a"), PickerKey::Pick(9));
+        assert_eq!(picker_key(b"q"), PickerKey::Quit);
+        assert_eq!(picker_key(&[0x1b]), PickerKey::Quit, "lone Esc");
+        assert_eq!(picker_key(&[0x03]), PickerKey::Quit, "Ctrl-C");
+        assert_eq!(picker_key(b"\x1b[A"), PickerKey::Nothing, "arrow key");
+        assert_eq!(picker_key(b""), PickerKey::Nothing);
+        assert_eq!(picker_key(b"!"), PickerKey::Unknown('!'));
+        assert_eq!(picker_key(b"2q"), PickerKey::Pick(1), "first key counts");
+    }
+
+    fn agent_in(id: &str, pane: u32, status: TaskStatus) -> Task {
+        let mut t = task();
+        t.task_id = id.to_string();
+        t.status = status;
+        let mut ctx = TaskContext::default();
+        crate::models::stamp_zellij(&mut ctx.extra, Some(pane), Some("main"));
+        t.context = Some(ctx);
+        t
+    }
+
+    #[test]
+    fn session_agents_put_blocked_first_then_tab_order() {
+        let mut blocked = agent_in("blocked", 3, TaskStatus::Running);
+        blocked.attention_reason = Some("Permission required".into());
+        let tasks = vec![
+            agent_in("idle", 1, TaskStatus::Completed),
+            agent_in("working", 2, TaskStatus::Running),
+            blocked,
+        ];
+        let pane = |id: u32, tab: u32| ZellijPane {
             id,
-            tab_id,
-            terminal_command: Some("nibble status --watch".into()),
+            tab_position: tab,
+            pane_command: Some("claude".into()),
             ..Default::default()
-        }
-    }
-
-    fn shell_pane(id: u32, tab_id: u32) -> ZellijPane {
-        ZellijPane {
-            id,
-            tab_id,
-            ..Default::default()
-        }
-    }
-
-    fn plugin_pane(id: u32, tab_id: u32) -> ZellijPane {
-        ZellijPane {
-            id,
-            tab_id,
-            is_plugin: true,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn sidebar_closes_once_its_last_pane_is_gone() {
-        let mut sidebar = StrandedSidebar::default();
-        let before = [plugin_pane(0, 1), sidebar_pane(4, 1), shell_pane(5, 1)];
-        assert!(!sidebar.check(&before, 4));
-        let after = [plugin_pane(0, 1), sidebar_pane(4, 1), shell_pane(6, 2)];
-        assert!(sidebar.check(&after, 4), "plugins and other tabs ignored");
-    }
-
-    #[test]
-    fn sidebar_that_never_had_company_stays_open() {
-        // A new session or tab of the sidebar layout: closing here would end
-        // the session the moment it starts.
-        let mut sidebar = StrandedSidebar::default();
-        let panes = [plugin_pane(0, 1), sidebar_pane(4, 1)];
-        assert!(!sidebar.check(&panes, 4));
-        assert!(!sidebar.check(&panes, 4));
-    }
-
-    #[test]
-    fn sidebar_stays_while_any_terminal_pane_remains() {
-        let mut sidebar = StrandedSidebar::default();
-        let two = [sidebar_pane(4, 1), shell_pane(5, 1), shell_pane(6, 1)];
-        assert!(!sidebar.check(&two, 4));
-        let held = ZellijPane {
-            exited: true,
-            ..shell_pane(6, 1)
         };
-        assert!(!sidebar.check(&[sidebar_pane(4, 1), held], 4));
+        let panes = [pane(1, 0), pane(2, 1), pane(3, 2)];
+        let rows = session_agents(&panes, &tasks, "main", None, &|_| true);
+        let ids: Vec<&str> = rows.iter().map(|(_, t)| t.task_id.as_str()).collect();
+        assert_eq!(ids, vec!["blocked", "working", "idle"]);
     }
 
     #[test]
-    fn plugin_sharing_the_sidebars_id_is_not_the_sidebar() {
-        // Plugin 4 alone must not pass for terminal pane 4...
-        let mut sidebar = StrandedSidebar::default();
-        assert!(!sidebar.check(&[sidebar_pane(4, 1), shell_pane(5, 1)], 4));
-        assert!(!sidebar.check(&[plugin_pane(4, 1)], 4), "no terminal 4");
-        // ...nor keep the real sidebar company once its last pane is gone.
-        let mut sidebar = StrandedSidebar { had_company: true };
-        assert!(sidebar.check(&[plugin_pane(4, 1), sidebar_pane(4, 1)], 4));
-    }
-
-    #[test]
-    fn watch_typed_into_a_shell_never_closes_its_pane() {
-        let typed = ZellijPane {
-            pane_command: Some("nibble status --watch".into()),
-            ..shell_pane(4, 1)
-        };
-        let mut sidebar = StrandedSidebar::default();
-        assert!(!sidebar.check(&[typed.clone(), shell_pane(5, 1)], 4));
-        assert!(!sidebar.check(&[typed], 4));
-    }
-
-    #[test]
-    fn only_a_launched_sidebar_closes_its_own_pane() {
-        let typed = ZellijPane {
-            pane_command: Some("nibble status --watch".into()),
-            ..shell_pane(5, 1)
-        };
-        let panes = [plugin_pane(5, 1), sidebar_pane(4, 1), typed];
-        assert!(launched_sidebar(&panes, 4).is_some());
-        assert!(launched_sidebar(&panes, 5).is_none(), "typed into a shell");
-        assert!(launched_sidebar(&panes, 9).is_none(), "unknown pane");
-    }
-
-    #[test]
-    fn failed_listing_changes_nothing() {
-        let mut sidebar = StrandedSidebar::default();
-        assert!(!sidebar.check(&[], 4), "nothing seen yet");
-        assert!(!sidebar.check(&[sidebar_pane(4, 1), shell_pane(5, 1)], 4));
-        assert!(!sidebar.check(&[], 4), "listing failed mid-session");
+    fn goto_refuses_an_agent_of_another_session() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(tmp.path().join("t.db")).unwrap();
+        let mut t = agent_in("elsewhere", 7, TaskStatus::Running);
+        crate::models::stamp_zellij(&mut t.context.as_mut().unwrap().extra, None, Some("work"));
+        let err = focus_task_pane(&db, "main", &t).unwrap_err().to_string();
+        assert!(err.contains("'work'"), "{err}");
     }
 
     #[test]
@@ -1629,34 +1409,6 @@ use std::path::PathBuf;
 
 const SIDEBAR_PANE_NAME: &str = "nibble";
 
-/// Wide enough to read agent rows without resizing, capped as a strip.
-fn sidebar_target_cols(tab_cols: u16) -> u16 {
-    let target = (tab_cols / 9).clamp(28, 48);
-    let room = tab_cols.saturating_sub(24).max(16);
-    target.min(room)
-}
-
-fn is_sidebar_pane(title: &str, command: Option<&str>) -> bool {
-    title == SIDEBAR_PANE_NAME || title == "agents" || command.is_some_and(is_sidebar_command)
-}
-
-fn is_sidebar_command(cmd: &str) -> bool {
-    cmd.contains("nibble") && cmd.contains("status") && cmd.contains("--watch")
-}
-
-/// zellij 0.45: `resize <increase|decrease> [left|right|up|down]`.
-/// `--direction` is rejected. The border to shrink is the inner one.
-fn resize_args(pane_id: &str, resize: &str, border: &str) -> Vec<String> {
-    ["action", "resize", resize, border, "--pane-id", pane_id]
-        .into_iter()
-        .map(str::to_string)
-        .collect()
-}
-
-fn shrink_args(pane_id: &str, border: &str) -> Vec<String> {
-    resize_args(pane_id, "decrease", border)
-}
-
 /// One pane from `zellij action list-panes --all --json`: the single typed
 /// view of that output, shared by the sidebar, `nibble goto`, quota-watch
 /// and the `nibble mux` watcher.
@@ -1670,8 +1422,6 @@ pub(crate) struct ZellijPane {
     pub(crate) exited: bool,
     #[serde(default)]
     pub(crate) title: String,
-    #[serde(default)]
-    pub(crate) pane_columns: u16,
     #[serde(default)]
     pub(crate) pane_x: u16,
     #[serde(default)]
@@ -1908,8 +1658,8 @@ fn focused_pane_id() -> Option<u32> {
     None
 }
 
-/// Focus a pane by cycling. `action focus-pane-id` is a silent no-op from
-/// outside a client in zellij 0.45, while `focus-next-pane` works.
+/// Focus a pane by cycling: the fallback for zellij versions where
+/// `action focus-pane-id` from outside a client is a silent no-op.
 fn focus_pane_by_id(panes: &[ZellijPane], target: u32) -> Result<()> {
     let steps = panes.iter().filter(|p| !p.is_plugin).count() + 2;
     for _ in 0..steps {
@@ -1924,154 +1674,6 @@ fn focus_pane_by_id(panes: &[ZellijPane], target: u32) -> Result<()> {
 
 fn pane_ref(id: u32) -> String {
     format!("terminal_{id}")
-}
-
-fn tab_columns(panes: &[ZellijPane], tab_id: u32) -> u16 {
-    panes
-        .iter()
-        .filter(|p| !p.is_plugin && p.tab_id == tab_id)
-        .map(|p| p.pane_x.saturating_add(p.pane_columns))
-        .max()
-        .unwrap_or(80)
-}
-
-fn sidebar_in_tab(panes: &[ZellijPane], tab_id: u32) -> Option<&ZellijPane> {
-    panes.iter().find(|p| {
-        !p.is_plugin && p.tab_id == tab_id && is_sidebar_pane(&p.title, p.pane_command.as_deref())
-    })
-}
-
-/// Terminal pane `me`, if it was launched as a sidebar. A `nibble status
-/// --watch` typed into a shell has no launch command, and that pane stays the
-/// user's: nibble must never close it.
-fn launched_sidebar(panes: &[ZellijPane], me: u32) -> Option<&ZellijPane> {
-    panes.iter().find(|p| {
-        !p.is_plugin
-            && p.id == me
-            && p.terminal_command
-                .as_deref()
-                .is_some_and(is_sidebar_command)
-    })
-}
-
-/// Notices when a sidebar has outlived its tab: it would otherwise keep the
-/// tab open after the last real pane closed. A sidebar that never had company
-/// stays, since new tabs of the sidebar layout start with nothing beside it.
-#[derive(Default)]
-struct StrandedSidebar {
-    had_company: bool,
-}
-
-impl StrandedSidebar {
-    /// Whether sidebar pane `me` just lost the last terminal pane beside it.
-    /// Plugins don't count: zellij lists bars and background plugins in every
-    /// tab. A pane zellij holds after its process exited still counts: it
-    /// stays on screen, so the tab is not empty.
-    fn check(&mut self, panes: &[ZellijPane], me: u32) -> bool {
-        let Some(mine) = launched_sidebar(panes, me) else {
-            return false;
-        };
-        let company = panes
-            .iter()
-            .any(|p| !p.is_plugin && p.tab_id == mine.tab_id && p.id != me);
-        let stranded = self.had_company && !company;
-        self.had_company |= company;
-        stranded
-    }
-}
-
-fn pane_geometry(pane_id: &str) -> Option<(u16, u16)> {
-    let id = pane_id
-        .strip_prefix("terminal_")
-        .unwrap_or(pane_id)
-        .parse::<u32>()
-        .ok()?;
-    let pane = zellij_panes()
-        .ok()?
-        .into_iter()
-        .find(|p| !p.is_plugin && p.id == id)?;
-    if pane.pane_columns == 0 {
-        return None;
-    }
-    Some((pane.pane_columns, pane.pane_x))
-}
-
-fn shrink_sidebar(pane_id: &str, target: u16) {
-    let mut previous = u16::MAX;
-    let mut missing = 0u8;
-    for _ in 0..48 {
-        let Some((cols, x)) = pane_geometry(pane_id) else {
-            missing += 1;
-            if missing > 5 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(40));
-            continue;
-        };
-        missing = 0;
-        // Left edge of the screen: the inner border is right. Otherwise the
-        // pane is to the right of something, and the inner border is left.
-        let border = if x == 0 { "right" } else { "left" };
-        if cols <= target || cols >= previous {
-            if previous != u16::MAX && cols * 4 < target * 3 {
-                // The last step overshot far below the target: grow back once.
-                let _ = std::process::Command::new("zellij")
-                    .args(resize_args(pane_id, "increase", border))
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
-            }
-            break;
-        }
-        let ok = std::process::Command::new("zellij")
-            .args(shrink_args(pane_id, border))
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !ok {
-            break;
-        }
-        previous = cols;
-    }
-}
-
-/// Swap the pane left until nothing in its tab sits further left, so the
-/// sidebar always lands at the left edge.
-fn move_pane_leftmost(pane_id: &str) {
-    let Some(id) = pane_id
-        .strip_prefix("terminal_")
-        .and_then(|n| n.parse::<u32>().ok())
-    else {
-        return;
-    };
-    for _ in 0..8 {
-        let Ok(panes) = zellij_panes() else { break };
-        let Some(me) = panes.iter().find(|p| !p.is_plugin && p.id == id) else {
-            break;
-        };
-        let furthest_left = panes
-            .iter()
-            .filter(|p| !p.is_plugin && p.tab_id == me.tab_id && p.id != id)
-            .map(|p| p.pane_x)
-            .min()
-            .unwrap_or(0);
-        if me.pane_x <= furthest_left {
-            break;
-        }
-        let moved = std::process::Command::new("zellij")
-            .args(["action", "move-pane", "left", "--pane-id", pane_id])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !moved {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(30));
-    }
 }
 
 /// Strip the agent's logo/spinner glyphs from a zellij pane title, leaving
@@ -2138,130 +1740,6 @@ fn zellij_action(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn create_sidebar(target: u16) -> Result<String> {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("nibble"));
-    let opened = std::process::Command::new("zellij")
-        .args([
-            "action",
-            "new-pane",
-            "--direction",
-            "right",
-            "--name",
-            SIDEBAR_PANE_NAME,
-            "--close-on-exit",
-            "--no-focus",
-            "--",
-        ])
-        .arg(&exe)
-        .args(["status", "--watch"])
-        .output()
-        .context("zellij not available. Run `nibble status --watch` in a narrow pane.")?;
-    if !opened.status.success() {
-        let err = String::from_utf8_lossy(&opened.stderr);
-        let detail = err.trim();
-        anyhow::bail!(
-            "Could not open the sidebar{}. Run `nibble status --watch` in a pane you size yourself.",
-            if detail.is_empty() {
-                String::new()
-            } else {
-                format!(": {detail}")
-            }
-        );
-    }
-    let pane_id = String::from_utf8_lossy(&opened.stdout).trim().to_string();
-    if pane_id.is_empty() {
-        anyhow::bail!("zellij opened a pane but did not return its id");
-    }
-    move_pane_leftmost(&pane_id);
-    shrink_sidebar(&pane_id, target);
-    Ok(pane_id)
-}
-
-pub(crate) fn open_sidebar_pane() -> Result<()> {
-    let panes = zellij_panes()?;
-    let tab = current_tab_id(&panes)
-        .context("Not inside zellij. Run `nibble status --watch` in a pane you size yourself.")?;
-    let target = sidebar_target_cols(tab_columns(&panes, tab));
-    if let Some(existing) = sidebar_in_tab(&panes, tab) {
-        let id = pane_ref(existing.id);
-        if existing.title != SIDEBAR_PANE_NAME {
-            let _ = std::process::Command::new("zellij")
-                .args(["action", "rename-pane", "--pane-id", &id, SIDEBAR_PANE_NAME])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
-        if existing.pane_columns > target.saturating_add(8) {
-            shrink_sidebar(&id, target);
-        }
-        println!(
-            "Sidebar already open. Press q in that pane to close it, or run `nibble sidebar --close`."
-        );
-        return Ok(());
-    }
-    create_sidebar(target)?;
-    println!("Sidebar open. Press q in that pane to close it, or run `nibble sidebar --close`.");
-    Ok(())
-}
-
-/// Jump to the sidebar. Focus it in this tab, jump to its tab if it lives
-/// elsewhere in the session, or open it first when it is not open.
-///
-/// Invoked from inside a zellij pane (the Alt-a keybind wrapper), this
-/// detaches first: zellij 0.45 scopes focus actions issued from within a
-/// pane to that pane's focus group, and restores the pre-wrapper focus when
-/// the wrapper pane closes. The detached copy acts once the wrapper is gone.
-pub(crate) fn focus_sidebar_pane() -> Result<()> {
-    if std::env::var_os("ZELLIJ_PANE_ID").is_some()
-        && std::env::var_os("NIBBLE_SIDEBAR_DETACHED").is_none()
-    {
-        use std::os::unix::process::CommandExt;
-        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("nibble"));
-        let mut cmd = std::process::Command::new(exe);
-        cmd.args(["sidebar", "--focus"])
-            .env("NIBBLE_SIDEBAR_DETACHED", "1")
-            .env_remove("ZELLIJ_PANE_ID")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-        cmd.spawn().context("could not detach sidebar focus")?;
-        return Ok(());
-    }
-    if std::env::var_os("NIBBLE_SIDEBAR_DETACHED").is_some() {
-        std::thread::sleep(std::time::Duration::from_millis(150));
-    }
-    let panes = zellij_panes()?;
-    let tab = current_tab_id(&panes)
-        .context("Not inside zellij. Run `nibble sidebar` from a zellij pane instead.")?;
-    if let Some(p) = sidebar_in_tab(&panes, tab) {
-        focus_pane_by_id(&panes, p.id)?;
-        return Ok(());
-    }
-    if let Some(p) = panes
-        .iter()
-        .find(|p| !p.is_plugin && is_sidebar_pane(&p.title, p.pane_command.as_deref()))
-    {
-        let id = p.id;
-        zellij_action(&["go-to-tab-by-id".into(), p.tab_id.to_string()])?;
-        focus_pane_by_id(&panes, id)?;
-        return Ok(());
-    }
-    let target = sidebar_target_cols(tab_columns(&panes, tab));
-    let id = create_sidebar(target)?;
-    let id_n = id
-        .strip_prefix("terminal_")
-        .and_then(|n| n.parse::<u32>().ok())
-        .context("zellij returned an unexpected pane id")?;
-    focus_pane_by_id(&zellij_panes()?, id_n)?;
-    Ok(())
-}
-
 /// The tab a terminal pane lives in. Plugin panes (tab/status bars) share
 /// the id namespace with terminal panes, so id lookups must skip them: a
 /// bare `find(|p| p.id == id)` resolves a tab-bar in some other tab and
@@ -2273,70 +1751,203 @@ fn terminal_pane_tab(panes: &[ZellijPane], id: u32) -> Option<u32> {
         .map(|p| p.tab_id)
 }
 
-/// Jump to an agent's pane from the sidebar's jump keys (1-9, a-z). The pane is found
-/// through `AGENT_TASK_ID` in its command (attach panes carry it); the
-/// task's recorded pane id is the fallback. Crosses tabs when needed.
-pub(crate) fn focus_agent_pane(task_id: &str, recorded_pane: Option<u32>) -> Result<()> {
+// ── Agents in this session (`nibble agents`, `nibble goto`) ────────────────
+
+/// Set on the `nibble goto` that `nibble agents` leaves behind when it exits.
+const GOTO_DETACHED_ENV: &str = "NIBBLE_GOTO_DETACHED";
+
+/// Slack on the session's creation time, which zellij reports as an age
+/// truncated to whole seconds: an agent the session started with registers
+/// within a second or two of it.
+const EPOCH_SLACK_SECS: i64 = 5;
+
+/// The zellij session this process runs in.
+pub(crate) fn current_session() -> Result<String> {
+    std::env::var("ZELLIJ_SESSION_NAME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .context("not inside a zellij session")
+}
+
+/// When `session` was created, less [`EPOCH_SLACK_SECS`]: tasks registered
+/// before it belong to an earlier session of the same name, whose pane ids
+/// this one reuses. `None` when zellij's listing can't be read.
+fn session_epoch(session: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    crate::mux::zellij_session_state(session)
+        .ok()
+        .and_then(|(_, created)| created)
+        .map(|c| c - chrono::Duration::seconds(EPOCH_SLACK_SECS))
+}
+
+/// The agents whose panes are live in `session`, most urgent first and in
+/// tab order within each state.
+fn session_agents(
+    panes: &[ZellijPane],
+    tasks: &[Task],
+    session: &str,
+    epoch: Option<chrono::DateTime<chrono::Utc>>,
+    pid_alive: &dyn Fn(i32) -> bool,
+) -> Vec<(ZellijPane, Task)> {
+    let mut rows: Vec<(ZellijPane, Task)> =
+        crate::mux::pane_agents(panes, tasks, session, epoch, pid_alive)
+            .into_iter()
+            .map(|(p, t)| (p.clone(), t.clone()))
+            .collect();
+    // Stable: pane_agents already returns tab order.
+    rows.sort_by_key(|(_, t)| sidebar_state(t));
+    rows
+}
+
+/// Focus the pane `task` runs in, within `session`.
+fn focus_task_pane(db: &Database, session: &str, task: &Task) -> Result<()> {
+    if let Some(other) = session_of(task).filter(|s| *s != session) {
+        anyhow::bail!("that agent runs in zellij session '{other}', not '{session}'");
+    }
     let panes = zellij_panes()?;
-    let needle = format!("AGENT_TASK_ID={task_id}");
-    let target = panes
-        .iter()
-        .find(|p| {
-            !p.is_plugin
-                && p.pane_command
-                    .as_deref()
-                    .is_some_and(|c| c.contains(&needle))
-        })
-        .map(|p| p.id)
-        .or_else(|| recorded_pane.filter(|id| panes.iter().any(|p| !p.is_plugin && p.id == *id)));
-    let Some(id) = target else {
-        anyhow::bail!("no live pane for this agent");
-    };
-    let pane_tab = terminal_pane_tab(&panes, id);
-    if let (Some(target_tab), Some(current)) = (pane_tab, current_tab_id(&panes)) {
-        if target_tab != current {
+    let tasks = db.list_tasks()?;
+    let id = session_agents(&panes, &tasks, session, session_epoch(session), &pid_alive)
+        .into_iter()
+        .find(|(_, t)| t.task_id == task.task_id)
+        .map(|(p, _)| p.id)
+        .with_context(|| {
+            format!(
+                "no live pane for agent {} in this session",
+                &task.task_id[..8.min(task.task_id.len())]
+            )
+        })?;
+    focus_pane(&panes, id)
+}
+
+/// Focus terminal pane `id`. `focus-pane-id` crosses tabs and hides
+/// floating panes covering a tiled target; where it doesn't take (older
+/// zellij), switch to the pane's tab and cycle focus to it. The tab switch
+/// is skipped only when the current tab is known to be that tab: with a
+/// plugin focused (a bar, a wizard) the current tab can't be read.
+fn focus_pane(panes: &[ZellijPane], id: u32) -> Result<()> {
+    if zellij_action(&["focus-pane-id".into(), pane_ref(id)]).is_ok()
+        && focused_pane_id() == Some(id)
+    {
+        return Ok(());
+    }
+    if let Some(target_tab) = terminal_pane_tab(panes, id) {
+        if current_tab_id(panes) != Some(target_tab) {
             zellij_action(&["go-to-tab-by-id".into(), target_tab.to_string()])?;
         }
     }
-    focus_pane_by_id(&panes, id)
+    focus_pane_by_id(panes, id)
 }
 
-pub(crate) fn close_sidebar_pane() -> Result<()> {
-    let panes = zellij_panes()?;
-    let tab = current_tab_id(&panes).context(
-        "Not inside zellij. Focus the sidebar pane and press q, or close that pane from zellij.",
-    )?;
-    let hits: Vec<u32> = panes
-        .iter()
-        .filter(|p| {
-            !p.is_plugin && p.tab_id == tab && is_sidebar_pane(&p.title, p.pane_command.as_deref())
-        })
-        .map(|p| p.id)
-        .collect();
-    if hits.is_empty() {
-        println!("No sidebar in this tab.");
-        return Ok(());
-    }
-    for id in hits {
-        close_pane(id)?;
-    }
-    println!("Sidebar closed.");
-    Ok(())
+/// What one read of keys asks the agents view to do.
+#[derive(Debug, PartialEq, Eq)]
+enum PickerKey {
+    Quit,
+    Pick(usize),
+    Unknown(char),
+    Nothing,
 }
 
-/// Close terminal pane `id`. Works on sessions whose template predates
-/// `close_on_exit`, where a sidebar that simply quit would be held open.
-fn close_pane(id: u32) -> Result<()> {
-    let status = std::process::Command::new("zellij")
-        .args(["action", "close-pane", "--pane-id", &pane_ref(id)])
+/// Read the keys pressed in the agents view since the last frame; the first
+/// one counts. `q`, Esc, Ctrl-C or Ctrl-D close it, a row key picks that
+/// row. A lone Esc is a key press, while Esc followed by more bytes is an
+/// escape sequence (arrow keys), ignored.
+fn picker_key(keys: &[u8]) -> PickerKey {
+    match keys {
+        [] | [0x1b, _, ..] => PickerKey::Nothing,
+        [0x1b] | [b'q' | b'Q' | 0x03 | 0x04, ..] => PickerKey::Quit,
+        [k, ..] => key_row(*k).map_or(PickerKey::Unknown(*k as char), PickerKey::Pick),
+    }
+}
+
+/// Leave a detached `nibble goto <task>` behind to do the jump once this
+/// view has closed: zellij 0.45 scopes focus actions issued from a floating
+/// pane to its own focus group, and restores the earlier focus when that
+/// pane closes. Its errors go to `~/.nibble/logs/goto.log`.
+fn goto_detached(task_id: &str) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().context("cannot locate nibble binary")?;
+    let log_dir = crate::db::ensure_data_dir()?.join("logs");
+    std::fs::create_dir_all(&log_dir)?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_dir.join("goto.log"))
+        .context("could not open goto.log")?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["goto", task_id])
+        .env(GOTO_DETACHED_ENV, "1")
+        .env_remove("ZELLIJ_PANE_ID")
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .context("zellij not available")?;
-    if !status.success() {
-        anyhow::bail!("Failed to close sidebar pane {}", pane_ref(id));
+        .stderr(log);
+    // SAFETY: setsid is async-signal-safe and takes no pointers.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
     }
+    cmd.spawn().context("could not start nibble goto")?;
     Ok(())
+}
+
+/// `nibble agents` (zellij `Alt a`): the agents running in this zellij
+/// session, read from zellij's live panes, refreshed every second. A row
+/// key jumps to that agent's pane and closes the view; `q` or Esc closes it.
+pub(crate) fn cmd_agents(db: &Database) -> Result<()> {
+    let session = current_session().context(
+        "`nibble agents` lists the agents of the zellij session it runs in \
+         (Alt a); outside zellij, use `nibble status`",
+    )?;
+    let epoch = session_epoch(&session);
+    let raw = RawMode::enable();
+    use std::io::{IsTerminal, Write};
+    let color = std::io::stdout().is_terminal();
+    let mut notice: Option<String> = None;
+    loop {
+        let width = terminal_size()
+            .map(|(cols, _)| cols as usize)
+            .unwrap_or(60)
+            .max(20);
+        let (rows, topics) = match zellij_panes() {
+            Ok(panes) => {
+                let tasks = db.list_tasks()?;
+                let rows = session_agents(&panes, &tasks, &session, epoch, &pid_alive);
+                (rows, Some(pane_topics(&panes)))
+            }
+            Err(e) => {
+                notice = Some(format!("zellij did not answer: {e:#}"));
+                (Vec::new(), None)
+            }
+        };
+        let tasks: Vec<&Task> = rows.iter().map(|(_, t)| t).collect();
+        if raw.is_some() {
+            print!("\x1b[2J\x1b[H");
+        }
+        println!("\x1b[1m🍪 agents in {session}\x1b[0m  q closes\n");
+        print!(
+            "{}",
+            render_status(&tasks, width, raw.is_some(), color, topics.as_ref())
+        );
+        if let Some(n) = notice.take() {
+            println!("\x1b[1;33m{n}\x1b[0m");
+        }
+        std::io::stdout().flush()?;
+        if raw.is_none() {
+            return Ok(());
+        }
+        let Ok(keys) = stdin_keys(1000) else {
+            return Ok(()); // stdin gone: the pane was closed
+        };
+        match picker_key(&keys) {
+            PickerKey::Quit => return Ok(()),
+            PickerKey::Pick(idx) => match rows.get(idx) {
+                Some((_, task)) => return goto_detached(&task.task_id),
+                None => notice = Some(format!("no row {}", row_key(idx).unwrap_or('?'))),
+            },
+            PickerKey::Unknown(c) => notice = Some(format!("no row {c}")),
+            PickerKey::Nothing => {}
+        }
+    }
 }
 
 /// Pull an AGENT_TASK_ID value out of a pane's command line / environ blob.

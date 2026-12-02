@@ -142,9 +142,9 @@ pub enum Commands {
     /// Prune stale tasks (dead/gone containers → mark exited, GC old exited tasks)
     Prune,
 
-    /// Show live agent statuses (sidebar-friendly; use --watch in a zellij pane)
+    /// Show every tracked agent's status, across zellij sessions and outside them
     Status {
-        /// Re-render every second (for a dedicated zellij side pane)
+        /// Re-render every second
         #[arg(short, long)]
         watch: bool,
         /// Output machine-readable JSON (implies no watch)
@@ -161,25 +161,26 @@ pub enum Commands {
         scratch: bool,
     },
 
-    /// Open the agent-status side panel in the current zellij session
+    /// The agents running in this zellij session and which need input; a
+    /// row key jumps to that agent (zellij Alt a opens it floating)
+    Agents,
+
+    /// Replaced by `nibble agents`; `--uninstall` removes the layouts older
+    /// versions installed
+    #[command(hide = true)]
     Sidebar {
-        /// Install the always-on sidebar layout (every tab of every new
-        /// zellij session gets the tab bar and a status pane). Re-run after
-        /// updating nibble to refresh it. Never overwrites a custom layout.
+        /// Removed: says what replaced the always-on sidebar
         #[arg(long)]
         install: bool,
         /// Remove the nibble-managed zellij layout files
         #[arg(long)]
         uninstall: bool,
-        /// Focus the sidebar pane, opening it first if it is not open.
-        #[arg(long, conflicts_with = "close")]
-        focus: bool,
-        /// Close the sidebar pane in this tab.
+        /// Accepted for older keybindings; opens `nibble agents`
         #[arg(long)]
-        close: bool,
+        focus: bool,
     },
 
-    /// Manage nibble's zellij keybindings (Alt a: sidebar, Alt v: vert)
+    /// Manage nibble's zellij keybindings (Alt a: agents, Alt v: vert)
     Keybinds {
         /// Add the bindings to `$ZELLIJ_CONFIG_FILE`, or
         /// `~/.config/zellij/config.kdl` when unset (re-running replaces

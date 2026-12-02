@@ -70,22 +70,13 @@ fn main() -> Result<()> {
                 status::cmd_status(&db, watch, json, all)?;
             }
         }
+        Commands::Agents => status::cmd_agents(&db)?,
         Commands::Sidebar {
             install,
             uninstall,
-            focus: _, // bare `nibble sidebar` focuses too — flag kept for CLI compat
-            close,
-        } => {
-            if install || uninstall {
-                status::cmd_sidebar(install, uninstall)?;
-            } else if close {
-                status::close_sidebar_pane()?;
-            } else {
-                // focus (or bare `nibble sidebar`): open + focus the pane
-                status::open_sidebar_pane()?;
-                status::focus_sidebar_pane()?;
-            }
-        }
+            // Older Alt a keybindings pass --focus: they now open `agents`.
+            focus: _,
+        } => status::cmd_sidebar(&db, install, uninstall)?,
         Commands::Keybinds { install, uninstall } => {
             keybinds::cmd_keybinds(install, uninstall)?;
         }
