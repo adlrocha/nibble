@@ -989,17 +989,21 @@ for cmd_file in "$REPO_DIR/claude-commands/"*.md; do
 done
 
 # ── 6b. Zellij keybindings ───────────────────────────────────────────────────
-# Alt-a jumps to the agents sidebar; Alt-v splits the pane and opens vert on
+# Alt-a opens the agents in this session; Alt-v splits the pane and opens vert on
 # its repo. Written as a marked section inside config.kdl's keybinds block;
 # re-running replaces it and never edits the user's own bindings.
 step "Installing zellij keybindings"
 
 if command -v zellij >/dev/null 2>&1; then
     "$BIN_DIR/nibble" keybinds --install \
-        && ok "Alt a: agents sidebar, Alt v: vert (restart zellij if they don't fire)" \
+        && ok "Alt a: agents, Alt v: vert (restart zellij if they don't fire)" \
         || warn "Could not install zellij keybindings. Run manually: nibble keybinds --install"
     command -v vert >/dev/null 2>&1 \
         || warn "vert not found; Alt v will show how to install it"
+    # The always-on sidebar was replaced by Alt a: retire the layout older
+    # versions wrote (backed up, replaced with zellij's stock bars).
+    "$BIN_DIR/nibble" sidebar --uninstall \
+        || warn "Could not retire the old sidebar layout. Run: nibble sidebar --uninstall"
 else
     warn "zellij not found. Keybindings skipped; run later: nibble keybinds --install"
 fi

@@ -2,7 +2,7 @@
 //! sandbox that ends with a structured report.
 //!
 //! Each run is its own session, so it never types into, or resumes, the
-//! conversation you work in. It shows in the sidebar as its own row while it
+//! conversation you work in. It shows in `nibble status` as its own row while it
 //! runs, and its session is kept like any other (`nibble cron show` prints
 //! the id, to resume it).
 

@@ -8,7 +8,7 @@ continue where it left off. The quota-watch daemon does that automatically:
 1. **Detect** — tails agent session transcripts for quota errors.
 2. **Wait** — parses the reset time from the error when possible, marks the
    task blocked (`quota limit reached — auto-continue scheduled for Fri 17:00`)
-   so `nibble status`, the sidebar and the web UI show why it is parked.
+   so `nibble status`, `nibble agents` and the web UI show why it is parked.
 3. **Continue** — once the window resets (plus a 2-minute buffer), the task is
    continued automatically.
 

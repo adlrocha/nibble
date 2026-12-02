@@ -1,6 +1,6 @@
 //! `nibble keybinds --install / --uninstall`: nibble's zellij keybindings.
 //!
-//! Alt-a jumps to the agents sidebar and Alt-v splits the focused pane to
+//! Alt-a opens the floating agents view and Alt-v splits the focused pane to
 //! open vert on its repo. Zellij reads only the first `keybinds` block of
 //! `config.kdl`, so the bindings go into the user's existing block as a
 //! marker-delimited section. Re-installing replaces that section, and
@@ -16,9 +16,9 @@ const END_MARKER: &str = "// <<< managed by nibble";
 
 /// The bindings nibble owns, written inside a `keybinds` block.
 const MANAGED_BINDS: &str = r#"    shared_except "locked" {
-        // Alt a: jump to the agents sidebar, opening it if needed
+        // Alt a: the agents in this session; a row key jumps to one
         bind "Alt a" {
-            Run "nibble" "sidebar" "--focus" {
+            Run "nibble" "agents" {
                 floating true
                 close_on_exit true
             }
@@ -44,7 +44,7 @@ pub(crate) fn cmd_keybinds(install: bool, uninstall: bool) -> Result<()> {
     } else if uninstall {
         uninstall_at(&path)
     } else {
-        println!("nibble keybindings (zellij): Alt a = agents sidebar, Alt v = vert on this repo.");
+        println!("nibble keybindings (zellij): Alt a = agents in this session, Alt v = vert on this repo.");
         println!(
             "  nibble keybinds --install    add them to {}",
             path.display()
@@ -84,7 +84,7 @@ fn install_at(path: &Path) -> Result<()> {
     }
     write_atomic(path, &updated)?;
     println!(
-        "Installed nibble keybindings in {} (Alt a: sidebar, Alt v: vert).",
+        "Installed nibble keybindings in {} (Alt a: agents, Alt v: vert).",
         path.display()
     );
     Ok(())
