@@ -464,7 +464,9 @@ pub enum ReportAction {
     /// Transition a task's live status (called by agent hooks/extensions)
     ///
     /// States: running (actively generating), blocked (needs user input —
-    /// permission prompt, question), completed (turn done, idle), exited.
+    /// permission prompt, question), completed (turn done, idle), exited,
+    /// released (with --by: a subagent ended). With --by, each agent's block
+    /// is kept apart (see --by).
     Status {
         /// Task ID
         task_id: String,
@@ -475,9 +477,11 @@ pub enum ReportAction {
         #[arg(short, long)]
         message: Option<String>,
         /// Which agent of the session reports (`main`, or a subagent id).
-        /// A block raised with --by is only cleared by a `running` report
-        /// from the same agent, so one agent's activity can't hide what
-        /// another is waiting on. Reports without it apply as before.
+        /// Another agent's `running` report leaves a block raised with --by
+        /// in place, so one agent's activity can't hide what another is
+        /// waiting on. That agent's next `running` (or `released`) report
+        /// clears it; reports without --by apply as before and clear every
+        /// block.
         #[arg(long)]
         by: Option<String>,
     },

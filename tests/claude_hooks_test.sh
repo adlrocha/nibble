@@ -81,6 +81,11 @@ check "a failed tool clears blocked" PostToolUseFailure Bash \
     "report status claude-s1 working --by main"
 check "a permission dialog blocks" PermissionRequest Bash \
     "report status claude-s1 blocked --message Permission required: Bash --by main"
+check "a session starts running" SessionStart Bash "report status claude-s1 running"
+check "a prompt starts work" UserPromptSubmit Bash "report status claude-s1 working"
+check "a finished turn is idle" Stop Bash "report status claude-s1 idle"
+check "a failed turn is idle" StopFailure Bash "report status claude-s1 idle"
+check "a closed session exits" SessionEnd Bash "report status claude-s1 exited"
 check "a question's permission keeps the question" PermissionRequest AskUserQuestion ""
 check "a plan's permission keeps the plan message" PermissionRequest ExitPlanMode ""
 

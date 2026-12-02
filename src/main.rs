@@ -226,40 +226,7 @@ fn main() -> Result<()> {
                 message,
                 by,
             } => {
-                // Hooks/extensions report in agent vocabulary (`working`,
-                // `idle`); normalise before the transition — this CLI path
-                // is what hooks call, and apply_attributed_transition
-                // speaks running|blocked|completed|exited|released.
-                // Genuinely invalid states remain a loud error.
-                let state = match state.as_str() {
-                    "working" => "running".to_string(),
-                    "idle" => "completed".to_string(),
-                    _ => state,
-                };
-                // Self-heal: an unknown task is auto-registered so the
-                // agent stays visible even if its `report start` was lost
-                // to a transient failure (INV-3). `exited` is the
-                // exception — reporting the death of an unknown task must
-                // not create a row.
-                let mut task = match db.get_task_by_id(&task_id)? {
-                    Some(t) => t,
-                    None if state == "exited" || state == "released" => {
-                        eprintln!(
-                            "report status: unknown task {} ({state} — ignored)",
-                            &task_id[..8.min(task_id.len())]
-                        );
-                        return Ok(());
-                    }
-                    None => db.ensure_task_or_create(&task_id)?,
-                };
-                if status::apply_attributed_transition(
-                    &mut task,
-                    &state,
-                    message.as_deref(),
-                    by.as_deref(),
-                )? {
-                    db.update_task(&task)?;
-                }
+                status::apply_report(&db, &task_id, &state, message.as_deref(), by.as_deref())?;
             }
         },
         Commands::Memory { action } => {
