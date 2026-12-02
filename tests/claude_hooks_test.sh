@@ -104,6 +104,20 @@ for case in "PreToolUse AskUserQuestion blocked --message Question for you --by 
     if [ "$got" = "$want" ]; then pass "a subagent's $event $tool blocks as the subagent"; else
         fail "subagent $event $tool: want '$want', got '$got'"; fi
 done
+# An ending subagent releases its own block; output stays empty so the hook
+# can never keep the subagent running.
+cmd=$(jq -r '.hooks.SubagentStop[0].hooks[0].command' "$SETTINGS")
+: > "$NIBBLE_CALLS"
+out=$(subagent Task | env -u AGENT_TASK_ID bash -c "$cmd"; echo "exit $?")
+if [ "$out" = "exit 0" ] && grep -qx 'report status claude-s1 released --by a1' "$NIBBLE_CALLS"; then
+    pass "SubagentStop releases the subagent's block, silently"
+else
+    fail "SubagentStop: out '$out', calls '$(cat "$NIBBLE_CALLS")'"
+fi
+got=$(run_hook SubagentStop "$(payload Task)")
+if [ -z "$got" ]; then pass "SubagentStop without agent_id reports nothing"; else
+    fail "SubagentStop without agent_id: got '$got'"; fi
+
 got=$(run_hook PostToolUse "$(payload Bash)")
 if [ "$got" = "report status claude-s1 working --by main" ]; then pass "main-thread PostToolUse is work"; else
     fail "main-thread PostToolUse: got '$got'"; fi

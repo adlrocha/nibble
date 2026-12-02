@@ -236,9 +236,9 @@ fn main() -> Result<()> {
             } => {
                 // Hooks/extensions report in agent vocabulary (`working`,
                 // `idle`); normalise before the transition — this CLI path
-                // is what hooks call, and apply_status_transition only
-                // speaks running|blocked|completed|exited. Genuinely
-                // invalid states remain a loud error.
+                // is what hooks call, and apply_attributed_transition
+                // speaks running|blocked|completed|exited|released.
+                // Genuinely invalid states remain a loud error.
                 let state = match state.as_str() {
                     "working" => "running".to_string(),
                     "idle" => "completed".to_string(),
@@ -251,9 +251,9 @@ fn main() -> Result<()> {
                 // not create a row.
                 let mut task = match db.get_task_by_id(&task_id)? {
                     Some(t) => t,
-                    None if state == "exited" => {
+                    None if state == "exited" || state == "released" => {
                         eprintln!(
-                            "report status: unknown task {} (exited — ignored)",
+                            "report status: unknown task {} ({state} — ignored)",
                             &task_id[..8.min(task_id.len())]
                         );
                         return Ok(());

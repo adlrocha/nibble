@@ -56,8 +56,9 @@ const BLOCKED_BY_KEY: &str = "blocked_by";
 /// (`--by`). A `running` report from another agent than the one that raised
 /// the current block leaves the task as it is, so a subagent's activity
 /// can't hide a question the main conversation waits on, nor the reverse.
-/// Any applied report records who blocked (or forgets it). `Ok(false)`: the
-/// task was left unchanged.
+/// `released` (sent when a subagent ends) clears a block only if agent `by`
+/// raised it, and otherwise changes nothing. Any applied report records who
+/// blocked (or forgets it). `Ok(false)`: the task was left unchanged.
 pub(crate) fn apply_attributed_transition(
     task: &mut Task,
     state: &str,
@@ -69,6 +70,15 @@ pub(crate) fn apply_attributed_transition(
         .as_ref()
         .and_then(|c| c.extra.get(BLOCKED_BY_KEY))
         .and_then(|v| v.as_str());
+    let state = match state {
+        // Nothing else can be blocked mid-turn while a block stands, so the
+        // turn goes on: running.
+        "released" if by.is_some() && blocked_by == by && task.attention_reason.is_some() => {
+            "running"
+        }
+        "released" => return Ok(false),
+        other => other,
+    };
     let held_by_another = task.attention_reason.is_some()
         && state == "running"
         && by.is_some()
@@ -1232,6 +1242,35 @@ mod tests {
         assert!(apply_attributed_transition(&mut t, "running", None, Some("sub1")).unwrap());
         assert!(t.attention_reason.is_none());
         assert!(apply_attributed_transition(&mut t, "bogus", None, None).is_err());
+    }
+
+    #[test]
+    fn an_ending_subagent_releases_only_its_own_block() {
+        let mut t = task();
+        let report = |t: &mut Task, state: &str, by: Option<&str>| {
+            apply_attributed_transition(t, state, Some("Permission required: Bash"), by).unwrap()
+        };
+        assert!(report(&mut t, "blocked", Some("sub1")));
+        assert!(
+            !report(&mut t, "released", Some("sub2")),
+            "another subagent"
+        );
+        assert!(!report(&mut t, "released", None), "nobody in particular");
+        assert!(t.attention_reason.is_some());
+        assert!(report(&mut t, "released", Some("sub1")));
+        assert!(t.attention_reason.is_none());
+        assert_eq!(t.status, TaskStatus::Running);
+        assert!(
+            !report(&mut t, "released", Some("sub1")),
+            "nothing left to release"
+        );
+
+        assert!(report(&mut t, "blocked", Some("main")));
+        assert!(
+            !report(&mut t, "released", Some("sub1")),
+            "main's question stays"
+        );
+        assert!(t.attention_reason.is_some());
     }
 
     #[test]

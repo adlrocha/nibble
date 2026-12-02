@@ -463,7 +463,8 @@ pub enum ReportAction {
     Status {
         /// Task ID
         task_id: String,
-        /// New state: running | blocked | completed | exited
+        /// New state: running | blocked | completed | exited, or released
+        /// (with --by: clear the block that agent raised, if it still stands)
         state: String,
         /// Short context for blocked (e.g. the permission prompt summary)
         #[arg(short, long)]

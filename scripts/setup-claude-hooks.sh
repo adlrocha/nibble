@@ -75,6 +75,12 @@ POSTTOOLFAIL_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 
 # ExitPlanMode are left to PreToolUse, whose message says what is waiting.
 PERMISSIONREQ_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; AID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); AID=$(printf "%s" "$INPUT" | jq -r ".agent_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; MSG="Permission required"; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); [ -n "$TOOL" ] && MSG="Permission required: $TOOL"; fi; case "$TOOL" in AskUserQuestion|ExitPlanMode) ;; *) nibble report status "$TID" blocked --message "$MSG" --by "${AID:-main}" || true ;; esac; fi'
 
+# SubagentStop — a subagent finished. A subagent whose tool was denied gets
+# no PostToolUse, so the block it raised would outlive it: `released --by`
+# clears that block, and only that one. Never blocks the subagent (no
+# output, exit 0).
+SUBAGENTSTOP_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; AID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); AID=$(printf "%s" "$INPUT" | jq -r ".agent_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; if [ -n "$TID" ] && [ -n "$AID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" released --by "$AID" >/dev/null || true; fi; exit 0'
+
 # Stop — turn ended, waiting for input: status → idle, capture session_id +
 # last assistant message, trigger async session summarization.
 STOP_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; [ -n "$SID" ] && nibble report session-id "$TID" "$SID" || true; if command -v jq >/dev/null 2>&1; then MSG=$(printf "%s" "$INPUT" | jq -r ".last_assistant_message // \"(no message)\""); else MSG="(install jq to see last message)"; fi; nibble report status "$TID" idle || true; nibble memory capture "$TID" "assistant" "$MSG" || true; nibble memory summarize "$TID" >/dev/null 2>&1 & fi'
@@ -92,36 +98,39 @@ SESSIONEND_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>
 CLEANUP_PERIOD_DAYS=36500
 
 # The settings nibble writes, built once for both the merge and the new-file
-# path below (both need jq).
-if command -v jq &> /dev/null; then
-    HOOKS_JSON=$(jq -n \
-        --arg sessionstart "$SESSIONSTART_CMD" \
-        --arg userprompt "$USERPROMPT_CMD" \
-        --arg rc "$RC_CMD" \
-        --arg pretool "$PRETOOL_CMD" \
-        --arg posttool "$POSTTOOL_CMD" \
-        --arg posttoolfail "$POSTTOOLFAIL_CMD" \
-        --arg permissionreq "$PERMISSIONREQ_CMD" \
-        --arg stop   "$STOP_CMD" \
-        --arg stopfailure "$STOPFAILURE_CMD" \
-        --arg sessionend "$SESSIONEND_CMD" \
-        --argjson cleanup "$CLEANUP_PERIOD_DAYS" \
-        '{
-          cleanupPeriodDays: $cleanup,
-          hooks: {
-            SessionStart:      [{hooks: [{type:"command", command:$sessionstart, timeout:5}]}],
-            UserPromptSubmit:  [{hooks: [{type:"command", command:$userprompt, timeout:5}, {type:"command", command:$rc, timeout:30}]}],
-            PreToolUse:        [{hooks: [{type:"command", command:$pretool, timeout:5}]}],
-            PostToolUse:       [{hooks: [{type:"command", command:$posttool, timeout:5}]}],
-            PostToolUseFailure: [{hooks: [{type:"command", command:$posttoolfail, timeout:5}]}],
-            PermissionRequest: [{hooks: [{type:"command", command:$permissionreq, timeout:5}]}],
-            Stop:              [{hooks: [{type:"command", command:$stop, timeout:30}]}],
-            StopFailure:       [{hooks: [{type:"command", command:$stopfailure, timeout:5}]}],
-            SessionEnd:        [{hooks: [{type:"command", command:$sessionend, timeout:5}]}]
-          }
-        }')
-
-fi
+# path below.
+command -v jq >/dev/null 2>&1 || {
+    echo "WARNING: jq not installed. Install jq, then re-run this script."
+    exit 1
+}
+HOOKS_JSON=$(jq -n \
+    --arg sessionstart "$SESSIONSTART_CMD" \
+    --arg userprompt "$USERPROMPT_CMD" \
+    --arg rc "$RC_CMD" \
+    --arg pretool "$PRETOOL_CMD" \
+    --arg posttool "$POSTTOOL_CMD" \
+    --arg posttoolfail "$POSTTOOLFAIL_CMD" \
+    --arg permissionreq "$PERMISSIONREQ_CMD" \
+    --arg subagentstop "$SUBAGENTSTOP_CMD" \
+    --arg stop   "$STOP_CMD" \
+    --arg stopfailure "$STOPFAILURE_CMD" \
+    --arg sessionend "$SESSIONEND_CMD" \
+    --argjson cleanup "$CLEANUP_PERIOD_DAYS" \
+    '{
+      cleanupPeriodDays: $cleanup,
+      hooks: {
+        SessionStart:      [{hooks: [{type:"command", command:$sessionstart, timeout:5}]}],
+        UserPromptSubmit:  [{hooks: [{type:"command", command:$userprompt, timeout:5}, {type:"command", command:$rc, timeout:30}]}],
+        PreToolUse:        [{hooks: [{type:"command", command:$pretool, timeout:5}]}],
+        PostToolUse:       [{hooks: [{type:"command", command:$posttool, timeout:5}]}],
+        PostToolUseFailure: [{hooks: [{type:"command", command:$posttoolfail, timeout:5}]}],
+        PermissionRequest: [{hooks: [{type:"command", command:$permissionreq, timeout:5}]}],
+        SubagentStop:      [{hooks: [{type:"command", command:$subagentstop, timeout:5}]}],
+        Stop:              [{hooks: [{type:"command", command:$stop, timeout:30}]}],
+        StopFailure:       [{hooks: [{type:"command", command:$stopfailure, timeout:5}]}],
+        SessionEnd:        [{hooks: [{type:"command", command:$sessionend, timeout:5}]}]
+      }
+    }')
 
 # Check if settings.json exists
 if [ -f "$CLAUDE_SETTINGS_FILE" ]; then
@@ -132,36 +141,18 @@ if [ -f "$CLAUDE_SETTINGS_FILE" ]; then
     cp "$CLAUDE_SETTINGS_FILE" "$BACKUP_FILE"
     echo "Backed up existing settings to: $BACKUP_FILE"
 
-    # Try to merge hooks into existing settings using jq if available
-    if command -v jq &> /dev/null; then
-        # Remove any existing nibble hooks first so we always write the
-        # latest version (avoids stale hook commands after an upgrade).
-        if grep -q "AGENT_TASK_ID" "$CLAUDE_SETTINGS_FILE" 2>/dev/null; then
-            jq 'del(.hooks)' "$CLAUDE_SETTINGS_FILE" > "$CLAUDE_SETTINGS_FILE.tmp" \
-                && mv "$CLAUDE_SETTINGS_FILE.tmp" "$CLAUDE_SETTINGS_FILE"
-            echo "Removed stale hooks — will write latest version"
-        fi
-        echo "Merging hooks into existing settings..."
-
-        # Merge using jq
-        jq -s '.[0] * .[1]' "$CLAUDE_SETTINGS_FILE" <(echo "$HOOKS_JSON") > "$CLAUDE_SETTINGS_FILE.tmp"
-        mv "$CLAUDE_SETTINGS_FILE.tmp" "$CLAUDE_SETTINGS_FILE"
-    else
-        echo ""
-        echo "WARNING: jq not installed. Cannot merge with existing settings."
-        echo "Please manually add the hooks to: $CLAUDE_SETTINGS_FILE"
-        echo ""
-        echo "See README.md for the hooks configuration to add."
-        exit 1
+    # Remove any existing nibble hooks first so we always write the latest
+    # version (avoids stale hook commands after an upgrade).
+    if grep -q "AGENT_TASK_ID" "$CLAUDE_SETTINGS_FILE" 2>/dev/null; then
+        jq 'del(.hooks)' "$CLAUDE_SETTINGS_FILE" > "$CLAUDE_SETTINGS_FILE.tmp" \
+            && mv "$CLAUDE_SETTINGS_FILE.tmp" "$CLAUDE_SETTINGS_FILE"
+        echo "Removed stale hooks — will write latest version"
     fi
+    echo "Merging hooks into existing settings..."
+    jq -s '.[0] * .[1]' "$CLAUDE_SETTINGS_FILE" <(echo "$HOOKS_JSON") > "$CLAUDE_SETTINGS_FILE.tmp"
+    mv "$CLAUDE_SETTINGS_FILE.tmp" "$CLAUDE_SETTINGS_FILE"
 else
     echo "Creating new settings file..."
-
-    if ! command -v jq &> /dev/null; then
-        echo "WARNING: jq not installed. Install jq, then re-run this script."
-        exit 1
-    fi
-
     echo "$HOOKS_JSON" > "$CLAUDE_SETTINGS_FILE"
 fi
 
@@ -177,6 +168,7 @@ echo "                      or working (any other tool)"
 echo "  - PostToolUse:       status → working (agent active) + tool capture"
 echo "  - PostToolUseFailure: status → working (tool failed, turn goes on)"
 echo "  - PermissionRequest: status → blocked (permission dialog pending)"
+echo "  - SubagentStop:      releases a block the finished subagent raised"
 echo "  - Stop:              status → idle + session_id + summarize"
 echo "  - StopFailure:       status → idle (turn ended on an API error)"
 echo "  - SessionEnd:        status → exited"
