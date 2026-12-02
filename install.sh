@@ -961,15 +961,6 @@ step "Installing Claude Code hooks"
 
 mkdir -p "$HOME/.claude"
 
-# Pre-remove any existing nibble hooks so setup-claude-hooks.sh always
-# writes the latest version.
-if grep -q "AGENT_TASK_ID" "$CLAUDE_SETTINGS" 2>/dev/null; then
-    if command -v jq >/dev/null 2>&1; then
-        jq 'del(.hooks)' "$CLAUDE_SETTINGS" > "$CLAUDE_SETTINGS.tmp" \
-            && mv "$CLAUDE_SETTINGS.tmp" "$CLAUDE_SETTINGS"
-    fi
-fi
-
 # Prune the discontinued Baselight MCP entry left behind by older installs.
 if [ -f "$CLAUDE_SETTINGS" ] && command -v jq >/dev/null 2>&1 \
     && jq -e '.mcpServers.baselight' "$CLAUDE_SETTINGS" >/dev/null 2>&1; then

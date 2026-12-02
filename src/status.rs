@@ -93,18 +93,22 @@ fn main_state_of(task: &Task, blocked: bool) -> &'static str {
     }
 }
 
-fn store_blocks(task: &mut Task, blocks: &[(String, String)], main: Option<&str>) {
-    let extra = &mut task.context.get_or_insert_default().extra;
-    match main.filter(|_| !blocks.is_empty()) {
-        Some(main) => {
-            extra.insert(BLOCKS_KEY.to_string(), serde_json::json!(blocks));
-            extra.insert(MAIN_STATE_KEY.to_string(), serde_json::json!(main));
-        }
-        None => {
-            extra.remove(BLOCKS_KEY);
-            extra.remove(MAIN_STATE_KEY);
-        }
+fn clear_blocks(task: &mut Task) {
+    if let Some(ctx) = task.context.as_mut() {
+        ctx.extra.remove(BLOCKS_KEY);
+        ctx.extra.remove(MAIN_STATE_KEY);
     }
+}
+
+/// Record the blocks standing and the main conversation's state; with no
+/// block left the row's status says it all.
+fn store_blocks(task: &mut Task, blocks: &[(String, String)], main: &str) {
+    if blocks.is_empty() {
+        return clear_blocks(task);
+    }
+    let extra = &mut task.context.get_or_insert_default().extra;
+    extra.insert(BLOCKS_KEY.to_string(), serde_json::json!(blocks));
+    extra.insert(MAIN_STATE_KEY.to_string(), serde_json::json!(main));
 }
 
 /// [`apply_status_transition`] for a report sent on behalf of agent `by`
@@ -144,7 +148,7 @@ pub(crate) fn apply_attributed_transition(
         // Nobody in particular ended: nothing to release.
         None if state == "released" => return Ok(false),
         None => {
-            store_blocks(task, &[], None);
+            clear_blocks(task);
             apply_status_transition(task, state, message);
             return Ok(true);
         }
@@ -189,7 +193,7 @@ pub(crate) fn apply_attributed_transition(
             apply_status_transition(task, main, None);
         }
     }
-    store_blocks(task, &blocks, Some(main));
+    store_blocks(task, &blocks, main);
     Ok(true)
 }
 
@@ -1304,8 +1308,10 @@ mod tests {
             replay(&mut t, &tail);
             assert_eq!(t.status, TaskStatus::Completed, "{tail:?}");
             assert!(t.attention_reason.is_none(), "{tail:?}");
-            let extra = &t.context.as_ref().unwrap().extra;
-            assert!(!extra.contains_key(MAIN_STATE_KEY) && !extra.contains_key(BLOCKS_KEY));
+            let left = t.context.as_ref().map(|c| &c.extra);
+            assert!(
+                left.is_none_or(|e| !e.contains_key(MAIN_STATE_KEY) && !e.contains_key(BLOCKS_KEY))
+            );
         }
 
         // Mid-turn, the row goes back to working once the block is gone.
