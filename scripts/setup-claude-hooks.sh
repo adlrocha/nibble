@@ -146,15 +146,25 @@ if [ -f "$CLAUDE_SETTINGS_FILE" ]; then
     cp "$CLAUDE_SETTINGS_FILE" "$BACKUP_FILE"
     echo "Backed up existing settings to: $BACKUP_FILE"
 
-    # Remove any existing nibble hooks first so we always write the latest
-    # version (avoids stale hook commands after an upgrade).
-    if grep -q "AGENT_TASK_ID" "$CLAUDE_SETTINGS_FILE" 2>/dev/null; then
-        jq 'del(.hooks)' "$CLAUDE_SETTINGS_FILE" > "$CLAUDE_SETTINGS_FILE.tmp" \
-            && mv "$CLAUDE_SETTINGS_FILE.tmp" "$CLAUDE_SETTINGS_FILE"
-        echo "Removed stale hooks — will write latest version"
-    fi
+    # Drop nibble's own hook entries (any version: every nibble hook command
+    # mentions AGENT_TASK_ID or `nibble rc`), keep the user's own ones, and
+    # add the current nibble hooks after them, so upgrades never leave stale
+    # commands and never take a user's hooks away.
     echo "Merging hooks into existing settings..."
-    jq -s '.[0] * .[1]' "$CLAUDE_SETTINGS_FILE" <(echo "$HOOKS_JSON") > "$CLAUDE_SETTINGS_FILE.tmp"
+    jq --argjson new "$HOOKS_JSON" '
+      def nibbles: (.command? // "") | tostring | test("AGENT_TASK_ID|nibble rc ");
+      def arr: if type == "array" then . else [] end;
+      # Entries of a shape nibble does not know are kept as they are.
+      def keep: if type == "object" and (.hooks | type) == "array"
+                then (.hooks |= map(select(nibbles | not))) | select(.hooks != [])
+                else . end;
+      (.hooks | if type == "object" then . else {} end
+        | with_entries(.value |= (if type == "array" then map(keep) else . end))
+        | with_entries(select(.value != []))) as $kept
+      | . * ($new | del(.hooks))
+      | .hooks = reduce ($new.hooks | to_entries[]) as $e
+          ($kept; .[$e.key] = ((.[$e.key] | arr) + $e.value))
+    ' "$CLAUDE_SETTINGS_FILE" > "$CLAUDE_SETTINGS_FILE.tmp"
     mv "$CLAUDE_SETTINGS_FILE.tmp" "$CLAUDE_SETTINGS_FILE"
 else
     echo "Creating new settings file..."

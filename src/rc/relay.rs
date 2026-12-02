@@ -193,11 +193,21 @@ fn next_step(
         };
     }
     let new = turn().since(link.last_reply_id.as_deref());
-    if observed == Watch::Idle
-        && prev == Watch::Idle
-        && new.progress.is_empty()
-        && new.reply.is_none()
-    {
+    let nothing_new = new.progress.is_empty() && new.reply.is_none();
+    // A prompt that went away with no new text: a block raised after the
+    // turn ended (a background subagent's) was answered or dropped, or the
+    // turn was cancelled at the prompt. There is no turn end to wait for, so
+    // show idle now; a reply that lands later is still posted.
+    if observed == Watch::Idle && prev == Watch::Blocked && nothing_new {
+        return Step {
+            watch: observed,
+            idle_checks: 0,
+            reply_id: None,
+            blocked_reason: None,
+            effects: vec![Effect::Status(status_of(Watch::Idle))],
+        };
+    }
+    if observed == Watch::Idle && prev == Watch::Idle && nothing_new {
         return Step {
             watch: observed,
             idle_checks: 0,
@@ -689,6 +699,16 @@ mod tests {
             &transcript::Turn::default,
         );
         assert_eq!(s.effects[0], Effect::Blocked);
+    }
+
+    #[test]
+    fn a_prompt_gone_without_new_text_is_not_a_turn_without_reply() {
+        let mut l = link(Watch::Blocked, Some("r"), 0);
+        l.blocked_reason = Some("Permission required: Bash".into());
+        let s = next_step(&l, Watch::Idle, None, &|| done(&[], "r"));
+        assert_eq!(s.effects, vec![Effect::Status(SessionStatus::Active)]);
+        assert_eq!((s.watch, s.idle_checks), (Watch::Idle, 0));
+        assert_eq!(s.blocked_reason, None);
     }
 
     #[test]

@@ -53,10 +53,20 @@ pub(crate) fn apply_status_transition(task: &mut Task, state: &str, message: Opt
 /// `report status blocked --by`.
 const BLOCKS_KEY: &str = "blocks";
 
-/// `TaskContext::extra` key: the state (`running` or `completed`) the task
-/// was in when its first block went up, restored when the last block is
-/// released by an agent that has ended.
-const UNBLOCKED_STATE_KEY: &str = "unblocked_state";
+/// `TaskContext::extra` key, kept while a block stands: the main
+/// conversation's own state (`running` or `completed`), which the row shows
+/// again once the last block is gone. With no block the row's status is
+/// that state.
+const MAIN_STATE_KEY: &str = "main_state";
+
+/// The agent `--by` names for the main conversation.
+const MAIN_AGENT: &str = "main";
+
+/// The agent of a block raised without `--by`.
+const ANONYMOUS: &str = "";
+
+/// Every state `report status` accepts.
+const STATES: &[&str] = &["running", "blocked", "completed", "exited", "released"];
 
 fn blocks_of(task: &Task) -> Vec<(String, String)> {
     task.context
@@ -66,100 +76,132 @@ fn blocks_of(task: &Task) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-fn set_blocks(task: &mut Task, blocks: &[(String, String)]) {
+/// The main conversation's state: recorded while blocks stand, otherwise
+/// the row's own status.
+fn main_state_of(task: &Task, blocked: bool) -> &'static str {
+    let stored = task
+        .context
+        .as_ref()
+        .and_then(|c| c.extra.get(MAIN_STATE_KEY))
+        .and_then(|v| v.as_str());
+    match stored {
+        Some("completed") => "completed",
+        Some(_) => "running",
+        // A blocked row from before blocks were attributed: mid-turn.
+        None if blocked || task.status == TaskStatus::Running => "running",
+        None => "completed",
+    }
+}
+
+fn store_blocks(task: &mut Task, blocks: &[(String, String)], main: Option<&str>) {
     let extra = &mut task.context.get_or_insert_default().extra;
-    if blocks.is_empty() {
-        extra.remove(BLOCKS_KEY);
-    } else {
-        extra.insert(BLOCKS_KEY.to_string(), serde_json::json!(blocks));
+    match main.filter(|_| !blocks.is_empty()) {
+        Some(main) => {
+            extra.insert(BLOCKS_KEY.to_string(), serde_json::json!(blocks));
+            extra.insert(MAIN_STATE_KEY.to_string(), serde_json::json!(main));
+        }
+        None => {
+            extra.remove(BLOCKS_KEY);
+            extra.remove(MAIN_STATE_KEY);
+        }
     }
 }
 
 /// [`apply_status_transition`] for a report sent on behalf of agent `by`
-/// (`--by`), keeping each agent's block apart so one agent's activity can't
-/// hide what another is waiting on:
+/// (`--by`: `main`, or a subagent id). The row is derived from two things
+/// kept apart: the blocks standing (one per agent) and the main
+/// conversation's own state. While any block stands the row is blocked on
+/// the newest one's reason; otherwise it shows the main conversation's
+/// state. So one agent's activity can't hide what another waits on, and a
+/// subagent ending can't make an idle session look busy:
 ///
-/// - `blocked --by A` adds A's block; the row shows the newest reason.
-/// - `running --by A` clears A's own block. While another agent's block
-///   stands, the task stays blocked (showing that block's reason), and a
-///   `running` from an agent with no block of its own changes nothing.
-/// - `released --by A` (a subagent ended) clears A's block, if any. A
-///   released agent is not working, so once no block stands the task goes
-///   back to the state it had before its first block (a background
-///   subagent blocked after the turn's Stop leaves the row idle); it never
-///   changes a task A did not block.
+/// - `blocked --by A` adds A's block.
+/// - `running --by main` clears main's block; the main conversation runs.
+/// - `running --by <subagent>` clears that subagent's block. Otherwise it
+///   only keeps a running row fresh: a subagent never moves an idle main
+///   conversation (a background one after the turn's Stop) to working.
+/// - `released --by <subagent>` (it ended) clears its block, if any.
 /// - Reports without `--by` (Stop, a new prompt, quota-watch), and
-///   `completed`/`exited`, apply as before and drop every block.
+///   `completed`/`exited`, apply as before and drop every block. A block
+///   raised without `--by` is cleared by the next `running` from anyone.
 ///
-/// `Ok(false)`: the task was left unchanged.
+/// A block that still shows keeps its timestamp, so the Slack relay sees
+/// the same prompt. `Ok(false)`: the task was left unchanged.
 pub(crate) fn apply_attributed_transition(
     task: &mut Task,
     state: &str,
     message: Option<&str>,
     by: Option<&str>,
 ) -> Result<bool> {
-    const STATES: &str = "running|blocked|completed|exited|released";
-    if !matches!(
-        state,
-        "running" | "blocked" | "completed" | "exited" | "released"
-    ) {
-        anyhow::bail!("Invalid status state: '{state}' (expected {STATES})");
+    if !STATES.contains(&state) {
+        anyhow::bail!(
+            "Invalid status state: '{state}' (expected {})",
+            STATES.join("|")
+        );
     }
-    let mut blocks = blocks_of(task);
-    match (state, by) {
-        ("blocked", Some(agent)) => {
-            let reason = message
-                .filter(|m| !m.is_empty())
-                .unwrap_or("Needs input")
-                .to_string();
-            if blocks.is_empty() {
-                let before = match task.status {
-                    TaskStatus::Running => "running",
-                    _ => "completed",
-                };
-                task.context
-                    .get_or_insert_default()
-                    .extra
-                    .insert(UNBLOCKED_STATE_KEY.to_string(), serde_json::json!(before));
-            }
-            blocks.retain(|(a, _)| a != agent);
-            blocks.push((agent.to_string(), reason));
-        }
-        ("running" | "released", Some(agent)) => {
-            let before = blocks.len();
-            blocks.retain(|(a, _)| a != agent);
-            let had_block = blocks.len() < before;
-            if !had_block && (state == "released" || !blocks.is_empty()) {
-                return Ok(false);
-            }
-            if let Some((_, reason)) = blocks.last() {
-                // Another agent still waits: stay blocked on its reason.
-                let reason = reason.clone();
-                apply_status_transition(task, "blocked", Some(&reason));
-                set_blocks(task, &blocks);
-                return Ok(true);
-            }
-        }
+    let agent = match by.filter(|_| !matches!(state, "completed" | "exited")) {
+        Some(agent) => agent,
         // Nobody in particular ended: nothing to release.
-        ("released", None) => return Ok(false),
-        _ => blocks.clear(),
-    }
-    let extra = &mut task.context.get_or_insert_default().extra;
-    let unblocked = extra
-        .get(UNBLOCKED_STATE_KEY)
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    if blocks.is_empty() {
-        extra.remove(UNBLOCKED_STATE_KEY);
-    }
-    let state = match state {
-        "released" if unblocked.as_deref() == Some("completed") => "completed",
-        "released" => "running",
-        other => other,
+        None if state == "released" => return Ok(false),
+        None => {
+            store_blocks(task, &[], None);
+            apply_status_transition(task, state, message);
+            return Ok(true);
+        }
     };
-    apply_status_transition(task, state, message);
-    set_blocks(task, &blocks);
+    let mut blocks = blocks_of(task);
+    let mut main = main_state_of(task, task.attention_reason.is_some());
+    // A block raised without --by (quota-watch, or a prompt from before an
+    // upgrade) joins the list as an anonymous one, so no agent's release
+    // hides it; any agent's `running` clears it, as before.
+    if let (true, Some(reason)) = (blocks.is_empty(), task.attention_reason.as_ref()) {
+        blocks.push((ANONYMOUS.to_string(), reason.clone()));
+    }
+    let shown_before = blocks.last().cloned();
+    let unattributed_block = blocks.iter().any(|(a, _)| a == ANONYMOUS);
+    let before = blocks.len();
+    blocks.retain(|(a, _)| a != agent && !(state == "running" && a == ANONYMOUS));
+    let had_block = blocks.len() < before;
+    match state {
+        "blocked" => {
+            let reason = message.filter(|m| !m.is_empty()).unwrap_or("Needs input");
+            blocks.push((agent.to_string(), reason.to_string()));
+            if agent == MAIN_AGENT {
+                main = "running";
+            }
+        }
+        "running" if agent == MAIN_AGENT || unattributed_block => main = "running",
+        // Its block is gone, or nothing blocks a running row: keep it fresh.
+        "running" if had_block || (main == "running" && blocks.is_empty()) => {}
+        _ if had_block => {}
+        // A subagent with no block: nothing it says changes the row.
+        _ => return Ok(false),
+    }
+    match blocks.last() {
+        // The same agent's block still shows: keep its timestamp. Another
+        // agent's prompt gets a new one, even with the same reason.
+        Some(shown) if shown_before.as_ref() == Some(shown) => {}
+        Some((_, reason)) => {
+            let reason = reason.clone();
+            apply_status_transition(task, "blocked", Some(&reason));
+        }
+        None => {
+            apply_status_transition(task, main, None);
+        }
+    }
+    store_blocks(task, &blocks, Some(main));
     Ok(true)
+}
+
+/// A `report status` as hooks, extensions and quota-watch send it.
+pub(crate) struct StatusReport<'a> {
+    /// `running`/`working`, `blocked`, `completed`/`idle`, `exited` or
+    /// `released`.
+    pub state: &'a str,
+    /// Why the agent is blocked, shown on the row.
+    pub reason: Option<&'a str>,
+    /// The reporting agent (`--by`): `main` or a subagent id.
+    pub by: Option<&'a str>,
 }
 
 /// `context.extra` key holding the task's topic (what the agent is doing).
@@ -219,13 +261,8 @@ pub(crate) fn topic_of(task: &Task) -> Option<&str> {
 /// [`apply_attributed_transition`]. Read, decision and write run in one
 /// immediate transaction: hooks of parallel subagents report concurrently,
 /// and a decision made on a stale read would drop another agent's block.
-pub(crate) fn apply_report(
-    db: &Database,
-    task_id: &str,
-    state: &str,
-    reason: Option<&str>,
-    by: Option<&str>,
-) -> Result<()> {
+pub(crate) fn apply_report(db: &Database, task_id: &str, report: StatusReport) -> Result<()> {
+    let StatusReport { state, reason, by } = report;
     let state = match state {
         "working" => "running",
         "idle" => "completed",
@@ -1182,7 +1219,11 @@ mod tests {
         assert!(t.attention_reason.is_none());
 
         assert!(report(&mut t, "blocked", Some("sub1")));
-        assert!(!report(&mut t, "running", Some("main")), "main's work");
+        report(&mut t, "running", Some("main"));
+        assert!(
+            t.attention_reason.is_some(),
+            "main's work leaves sub1's block"
+        );
         assert!(
             report(&mut t, "running", Some("sub1")),
             "answered: sub1 goes on"
@@ -1191,7 +1232,10 @@ mod tests {
 
         assert!(report(&mut t, "blocked", Some("sub1")));
         assert!(report(&mut t, "completed", None), "Stop clears any block");
-        assert!(report(&mut t, "running", Some("sub1")));
+        assert!(
+            !report(&mut t, "running", Some("sub1")),
+            "a subagent doesn't wake an ended turn"
+        );
         let extra = &t.context.as_ref().unwrap().extra;
         assert!(!extra.contains_key(BLOCKS_KEY), "forgotten once cleared");
     }
@@ -1227,30 +1271,114 @@ mod tests {
         assert_eq!(t.status, TaskStatus::Running);
     }
 
-    #[test]
-    fn a_release_after_the_turn_ended_leaves_the_row_idle() {
-        let mut t = task();
-        apply_attributed_transition(&mut t, "running", None, Some("main")).unwrap();
-        // The main turn ends while a background subagent keeps going.
-        apply_attributed_transition(&mut t, "completed", None, None).unwrap();
-        assert!(apply_attributed_transition(
-            &mut t,
-            "blocked",
-            Some("Permission required: Bash"),
-            Some("a1")
-        )
-        .unwrap());
-        // The permission is denied and the subagent ends: idle, not working.
-        assert!(apply_attributed_transition(&mut t, "released", None, Some("a1")).unwrap());
-        assert_eq!(t.status, TaskStatus::Completed);
-        assert!(t.attention_reason.is_none());
-        let extra = &t.context.as_ref().unwrap().extra;
-        assert!(!extra.contains_key(UNBLOCKED_STATE_KEY) && !extra.contains_key(BLOCKS_KEY));
+    /// Reports in the order Claude Code sends them: `(state, reason, by)`.
+    fn replay(t: &mut Task, reports: &[(&str, Option<&str>, Option<&str>)]) {
+        for (state, reason, by) in reports {
+            apply_attributed_transition(t, state, *reason, *by).unwrap();
+        }
+    }
 
-        // Mid-turn, a released block goes back to working.
-        apply_attributed_transition(&mut t, "running", None, None).unwrap();
-        apply_attributed_transition(&mut t, "blocked", Some("Q"), Some("a2")).unwrap();
-        apply_attributed_transition(&mut t, "released", None, Some("a2")).unwrap();
+    #[test]
+    fn a_subagent_never_leaves_an_ended_turn_looking_busy() {
+        let perm = Some("Permission required: Bash");
+        let ended_turn = [("running", None, None), ("completed", None, None)];
+        // A background subagent, after the main turn's Stop: blocked, then
+        // denied and ended; approved, working, then ended; never blocked.
+        for tail in [
+            vec![
+                ("blocked", perm, Some("a1")),
+                ("released", None, Some("a1")),
+            ],
+            vec![
+                ("blocked", perm, Some("a1")),
+                ("running", None, Some("a1")),
+                ("released", None, Some("a1")),
+            ],
+            vec![
+                ("running", None, Some("a1")),
+                ("released", None, Some("a1")),
+            ],
+        ] {
+            let mut t = task();
+            replay(&mut t, &ended_turn);
+            replay(&mut t, &tail);
+            assert_eq!(t.status, TaskStatus::Completed, "{tail:?}");
+            assert!(t.attention_reason.is_none(), "{tail:?}");
+            let extra = &t.context.as_ref().unwrap().extra;
+            assert!(!extra.contains_key(MAIN_STATE_KEY) && !extra.contains_key(BLOCKS_KEY));
+        }
+
+        // Mid-turn, the row goes back to working once the block is gone.
+        let mut t = task();
+        replay(
+            &mut t,
+            &[
+                ("running", None, None),
+                ("blocked", Some("Q"), Some("a2")),
+                ("released", None, Some("a2")),
+            ],
+        );
+        assert_eq!(t.status, TaskStatus::Running);
+    }
+
+    #[test]
+    fn a_block_that_still_shows_keeps_its_timestamp() {
+        let mut t = task();
+        replay(
+            &mut t,
+            &[
+                ("running", None, None),
+                ("blocked", Some("Question for you"), Some("main")),
+                ("blocked", Some("Permission required: Bash"), Some("a1")),
+            ],
+        );
+        let shown = t.completed_at;
+        // Main's block was not the one showing: a1's prompt stays as it was.
+        apply_attributed_transition(&mut t, "running", None, Some("main")).unwrap();
+        assert_eq!(
+            t.attention_reason.as_deref(),
+            Some("Permission required: Bash")
+        );
+        assert_eq!(t.completed_at, shown);
+        apply_attributed_transition(&mut t, "running", None, Some("a1")).unwrap();
+        assert_eq!(t.status, TaskStatus::Running, "main was answered first");
+    }
+
+    #[test]
+    fn the_same_prompt_from_another_agent_is_a_new_prompt() {
+        let perm = Some("Permission required: Bash");
+        let mut t = task();
+        replay(
+            &mut t,
+            &[("running", None, None), ("blocked", perm, Some("a1"))],
+        );
+        let first = t.completed_at;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        replay(&mut t, &[("blocked", perm, Some("a2"))]);
+        let second = t.completed_at;
+        assert_ne!(second, first, "a2's prompt is posted");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        // a1 is answered: a2's prompt, already showing, keeps its stamp.
+        replay(&mut t, &[("running", None, Some("a1"))]);
+        assert_eq!(t.completed_at, second);
+        assert_eq!(t.attention_reason.as_deref(), perm);
+    }
+
+    #[test]
+    fn a_block_without_by_outlasts_a_subagents_release() {
+        let mut t = task();
+        replay(
+            &mut t,
+            &[
+                ("running", None, None),
+                ("blocked", Some("Rate limited"), None),
+                ("blocked", Some("Q"), Some("a1")),
+                ("released", None, Some("a1")),
+            ],
+        );
+        assert_eq!(t.attention_reason.as_deref(), Some("Rate limited"));
+        replay(&mut t, &[("running", None, Some("a2"))]);
+        assert!(t.attention_reason.is_none(), "anyone's work clears it");
         assert_eq!(t.status, TaskStatus::Running);
     }
 
@@ -1258,19 +1386,73 @@ mod tests {
     fn report_runs_through_one_path_and_never_creates_rows_to_release() {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = Database::open(tmp.path().join("t.db")).unwrap();
-        apply_report(&db, "ghost", "released", None, Some("a1")).unwrap();
-        apply_report(&db, "ghost", "exited", None, None).unwrap();
+        apply_report(
+            &db,
+            "ghost",
+            StatusReport {
+                state: "released",
+                reason: None,
+                by: Some("a1"),
+            },
+        )
+        .unwrap();
+        apply_report(
+            &db,
+            "ghost",
+            StatusReport {
+                state: "exited",
+                reason: None,
+                by: None,
+            },
+        )
+        .unwrap();
         assert!(db.get_task_by_id("ghost").unwrap().is_none());
 
-        apply_report(&db, "t", "blocked", Some("Question for you"), Some("main")).unwrap();
-        apply_report(&db, "t", "working", None, Some("a1")).unwrap();
+        apply_report(
+            &db,
+            "t",
+            StatusReport {
+                state: "blocked",
+                reason: Some("Question for you"),
+                by: Some("main"),
+            },
+        )
+        .unwrap();
+        apply_report(
+            &db,
+            "t",
+            StatusReport {
+                state: "working",
+                reason: None,
+                by: Some("a1"),
+            },
+        )
+        .unwrap();
         let t = db.get_task_by_id("t").unwrap().unwrap();
         assert_eq!(t.attention_reason.as_deref(), Some("Question for you"));
         // quota-watch reports without --by: applies and drops every block.
-        apply_report(&db, "t", "working", None, None).unwrap();
+        apply_report(
+            &db,
+            "t",
+            StatusReport {
+                state: "working",
+                reason: None,
+                by: None,
+            },
+        )
+        .unwrap();
         let t = db.get_task_by_id("t").unwrap().unwrap();
         assert!(t.attention_reason.is_none());
-        assert!(apply_report(&db, "t", "bogus", None, None).is_err());
+        assert!(apply_report(
+            &db,
+            "t",
+            StatusReport {
+                state: "bogus",
+                reason: None,
+                by: None
+            }
+        )
+        .is_err());
     }
 
     #[test]

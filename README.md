@@ -436,6 +436,11 @@ AskUserQuestion → blocked "Question for you" and of ExitPlanMode → blocked
 SubagentStop → releases a block that subagent raised; Stop → idle;
 SessionEnd → exited) and by the pi/omp extension events
 (agent_start → running, agent_settled → completed, session_shutdown → exited).
+Each Claude hook says which agent it fired in (`--by main` or the subagent's
+id). Every agent's block is kept apart, and the row is blocked while any one
+stands; otherwise it shows the main conversation's state, so a subagent can
+neither hide a question the main conversation waits on nor make an idle
+session look busy.
 A blocked agent shows 🔴 with its attention reason at the top of the table —
 that's your "look at me now" signal when steering several agents at once.
 

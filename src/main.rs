@@ -235,7 +235,15 @@ fn main() -> Result<()> {
                 message,
                 by,
             } => {
-                status::apply_report(&db, &task_id, &state, message.as_deref(), by.as_deref())?;
+                status::apply_report(
+                    &db,
+                    &task_id,
+                    status::StatusReport {
+                        state: &state,
+                        reason: message.as_deref(),
+                        by: by.as_deref(),
+                    },
+                )?;
             }
         },
         Commands::Memory { action } => {

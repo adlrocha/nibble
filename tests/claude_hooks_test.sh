@@ -21,11 +21,15 @@ chmod +x "$WORK/bin/nibble"
 export PATH="$WORK/bin:$PATH"
 export NIBBLE_CALLS="$WORK/calls"
 
-# Merge path: a settings file nibble already wrote hooks into, plus a key of
-# the user's own that must survive.
+# Merge path: a settings file nibble already wrote hooks into, plus the
+# user's own key and hooks, which must survive.
 mkdir -p "$HOME/.claude"
-printf '{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"AGENT_TASK_ID old"}]}]}}' \
-    > "$HOME/.claude/settings.json"
+cat > "$HOME/.claude/settings.json" <<'JSON'
+{"theme":"dark","hooks":{
+  "Stop":[{"hooks":[{"type":"command","command":"AGENT_TASK_ID old"},
+                    {"type":"command","command":"my-stop-sound"}]}],
+  "PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"my-guard"}]}]}}
+JSON
 bash "$ROOT/scripts/setup-claude-hooks.sh" >/dev/null
 SETTINGS="$HOME/.claude/settings.json"
 
@@ -33,29 +37,55 @@ failures=0
 pass() { echo "ok - $1"; }
 fail() { echo "not ok - $1"; failures=$((failures + 1)); }
 
+own_hooks() { jq -c '[.hooks[][] | {matcher, hooks: [.hooks[] | select(.command | startswith("my-"))]} | select(.hooks != [])]' "$1"; }
+WANT_OWN='[{"matcher":null,"hooks":[{"type":"command","command":"my-stop-sound"}]},{"matcher":"Bash","hooks":[{"type":"command","command":"my-guard"}]}]'
 if [ "$(jq -r .theme "$SETTINGS")" = dark ] \
+    && [ "$(own_hooks "$SETTINGS" | jq -S .)" = "$(echo "$WANT_OWN" | jq -S .)" ] \
     && ! grep -q 'AGENT_TASK_ID old' "$SETTINGS"; then
-    pass "merging keeps the user's settings and replaces old nibble hooks"
+    pass "merging keeps the user's settings and hooks and replaces old nibble hooks"
 else
-    fail "merge: $(cat "$SETTINGS" | head -c 300)"
+    fail "merge: $(head -c 400 "$SETTINGS")"
 fi
 
-# New-file path: a HOME without settings gets the same hooks.
+# Reinstalling changes nothing: no nibble hook is added twice.
+BEFORE=$(jq -S . "$SETTINGS")
+bash "$ROOT/scripts/setup-claude-hooks.sh" >/dev/null
+if [ "$(jq -S . "$SETTINGS")" = "$BEFORE" ]; then
+    pass "a reinstall leaves the settings as they were"
+else
+    fail "a reinstall changed the settings"
+fi
+
+# Settings of a shape nibble doesn't know still get the hooks, untouched.
+ODD="$WORK/odd"
+mkdir -p "$ODD/.claude"
+echo '{"hooks":{"Stop":[{"matcher":"x"}],"Foo":3}}' > "$ODD/.claude/settings.json"
+if HOME="$ODD" bash "$ROOT/scripts/setup-claude-hooks.sh" >/dev/null 2>&1 \
+    && [ "$(jq -c '[.hooks.Stop[0], .hooks.Foo, (.hooks.PreToolUse | length)]' "$ODD/.claude/settings.json")" = '[{"matcher":"x"},3,1]' ]; then
+    pass "unknown hook shapes are kept and the hooks still install"
+else
+    fail "unknown hook shapes: $(head -c 300 "$ODD/.claude/settings.json")"
+fi
+
+# nibble's hooks, with the user's own entries taken out.
+nibble_hooks() { jq -S '.hooks | map_values(map(.hooks |= map(select(.command | startswith("my-") | not)) | select(.hooks != [])) | map(del(.matcher | nulls)))' "$1"; }
+
+# New-file path: a HOME without settings gets the same nibble hooks.
 FRESH="$WORK/fresh"
 mkdir -p "$FRESH"
 HOME="$FRESH" bash "$ROOT/scripts/setup-claude-hooks.sh" >/dev/null
-if [ "$(jq -S .hooks "$FRESH/.claude/settings.json")" = "$(jq -S .hooks "$SETTINGS")" ]; then
+if [ "$(nibble_hooks "$FRESH/.claude/settings.json")" = "$(nibble_hooks "$SETTINGS")" ]; then
     pass "a new settings file gets the same hooks as a merged one"
 else
     fail "new-file and merge paths wrote different hooks"
 fi
 
-# run_hook EVENT PAYLOAD: run the first hook command of EVENT, return the
+# run_hook EVENT PAYLOAD: run nibble's hook command for EVENT, return the
 # `report status` calls it made. A non-zero exit fails the run: exit 2 from
 # PreToolUse would block the tool.
 run_hook() {
     local cmd
-    cmd=$(jq -r --arg e "$1" '.hooks[$e][0].hooks[0].command' "$SETTINGS")
+    cmd=$(jq -r --arg e "$1" '[.hooks[$e][].hooks[].command | select(test("AGENT_TASK_ID"))][0]' "$SETTINGS")
     : > "$NIBBLE_CALLS"
     printf '%s' "$2" | env -u AGENT_TASK_ID bash -c "$cmd" || echo "exit $?"
     grep '^report status' "$NIBBLE_CALLS" || true
@@ -111,7 +141,7 @@ for case in "PreToolUse AskUserQuestion blocked --message Question for you --by 
 done
 # An ending subagent releases its own block; output stays empty so the hook
 # can never keep the subagent running.
-cmd=$(jq -r '.hooks.SubagentStop[0].hooks[0].command' "$SETTINGS")
+cmd=$(jq -r '.hooks.SubagentStop[-1].hooks[0].command' "$SETTINGS")
 : > "$NIBBLE_CALLS"
 out=$(subagent Task | env -u AGENT_TASK_ID bash -c "$cmd"; echo "exit $?")
 if [ "$out" = "exit 0" ] && grep -qx 'report status claude-s1 released --by a1' "$NIBBLE_CALLS"; then
@@ -128,7 +158,7 @@ if [ "$got" = "report status claude-s1 working --by main" ]; then pass "main-thr
     fail "main-thread PostToolUse: got '$got'"; fi
 
 # The wrapper's task id wins over the derived one.
-cmd=$(jq -r '.hooks.PreToolUse[0].hooks[0].command' "$SETTINGS")
+cmd=$(jq -r '.hooks.PreToolUse[-1].hooks[0].command' "$SETTINGS")
 : > "$NIBBLE_CALLS"
 payload Bash | AGENT_TASK_ID=wrapped bash -c "$cmd"
 if grep -qx 'report status wrapped working --by main' "$NIBBLE_CALLS"; then
