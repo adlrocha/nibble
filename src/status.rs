@@ -5,8 +5,8 @@
 //! transitions; this module validates and persists them, renders a compact
 //! two-line-per-task table (plus a dim topic line — the task's first prompt
 //! reported via `nibble report topic`, else the agent's zellij pane title) for
-//! narrow panes, and can open the view as a zellij side panel in the current
-//! session.
+//! narrow panes, and lists the agents of the current zellij session
+//! (`nibble agents`) from its live panes.
 
 use anyhow::{Context, Result};
 
@@ -134,7 +134,7 @@ pub(crate) fn apply_report(
 
 /// Coarse display state for the sidebar, ordered by urgency for sorting.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum SidebarState {
+pub(crate) enum AttentionState {
     Blocked,
     Running,
     Idle,
@@ -149,29 +149,29 @@ pub(crate) enum SidebarState {
 /// DB keeps the last reported status.
 const STALE_RUNNING_SECS: i64 = 30 * 60;
 
-pub(crate) fn sidebar_state(task: &Task) -> SidebarState {
+pub(crate) fn attention_state(task: &Task) -> AttentionState {
     match task.status {
-        TaskStatus::Exited => SidebarState::Exited,
-        _ if task.attention_reason.is_some() => SidebarState::Blocked,
+        TaskStatus::Exited => AttentionState::Exited,
+        _ if task.attention_reason.is_some() => AttentionState::Blocked,
         TaskStatus::Running
             if (chrono::Utc::now() - task.updated_at).num_seconds() > STALE_RUNNING_SECS =>
         {
-            SidebarState::Idle
+            AttentionState::Idle
         }
-        TaskStatus::Running => SidebarState::Running,
-        TaskStatus::Completed => SidebarState::Idle,
+        TaskStatus::Running => AttentionState::Running,
+        TaskStatus::Completed => AttentionState::Idle,
     }
 }
 
 /// Traffic-light activity mark (restored from the pre-merge renderer of
 /// 757585c/ebbbfb3): red `!` needs input, orange `●` working, green `●`
 /// ready for input, dim `·` exited.
-fn state_mark(state: &SidebarState, color: bool) -> String {
+fn state_mark(state: &AttentionState, color: bool) -> String {
     let (glyph, code) = match state {
-        SidebarState::Blocked => ("!", "1;31"),
-        SidebarState::Running => ("●", "38;5;208"),
-        SidebarState::Idle => ("●", "32"),
-        SidebarState::Exited => ("·", "2"),
+        AttentionState::Blocked => ("!", "1;31"),
+        AttentionState::Running => ("●", "38;5;208"),
+        AttentionState::Idle => ("●", "32"),
+        AttentionState::Exited => ("·", "2"),
     };
     if color {
         format!("\x1b[{code}m{glyph}\x1b[0m")
@@ -246,7 +246,7 @@ pub(crate) fn render_status(
     }
     let mut out = String::new();
     for (i, task) in tasks.iter().enumerate() {
-        let state = sidebar_state(task);
+        let state = attention_state(task);
         let icon = state_mark(&state, color);
         let (_emoji, agent_label) = agent_display(&task.agent_type);
         let location = task
@@ -277,7 +277,7 @@ pub(crate) fn render_status(
         ));
 
         let detail = match &state {
-            SidebarState::Blocked => format!(
+            AttentionState::Blocked => format!(
                 "{} · {} · {}",
                 agent_label,
                 location,
@@ -293,7 +293,7 @@ pub(crate) fn render_status(
                 relative_age(task.updated_at)
             ),
         };
-        if state == SidebarState::Exited {
+        if state == AttentionState::Exited {
             out.push_str(&format!("\x1b[2m   {detail}\x1b[0m\n"));
         } else {
             out.push_str(&format!("   {detail}\n"));
@@ -396,8 +396,8 @@ pub(crate) fn collect_status_tasks(db: &Database, include_exited: bool) -> Resul
     let cutoff = chrono::Utc::now() - chrono::Duration::hours(1);
     tasks.retain(|t| t.status != TaskStatus::Exited || (include_exited && t.updated_at > cutoff));
     tasks.sort_by(|a, b| {
-        sidebar_state(a)
-            .cmp(&sidebar_state(b))
+        attention_state(a)
+            .cmp(&attention_state(b))
             .then(b.updated_at.cmp(&a.updated_at))
     });
     Ok(tasks)
@@ -411,11 +411,11 @@ fn status_json(tasks: &[Task]) -> Result<String> {
                 "task_id": t.task_id,
                 "title": t.title,
                 "agent": t.agent_type.as_str(),
-                "state": match sidebar_state(t) {
-                    SidebarState::Blocked => "blocked",
-                    SidebarState::Running => "running",
-                    SidebarState::Idle => "idle",
-                    SidebarState::Exited => "exited",
+                "state": match attention_state(t) {
+                    AttentionState::Blocked => "blocked",
+                    AttentionState::Running => "running",
+                    AttentionState::Idle => "idle",
+                    AttentionState::Exited => "exited",
                 },
                 "attention_reason": t.attention_reason,
                 "sandbox": t.container_name.is_some(),
@@ -554,8 +554,8 @@ pub(crate) fn cmd_status(db: &Database, watch: bool, json: bool, all: bool) -> R
     }
 
     // COLUMNS is a shell-exported convenience; zellij panes run nibble
-    // directly, so fall back to the real terminal size (TIOCGWINSZ) — the
-    // sidebar pane is a fraction of the tab and a wrong width wraps lines.
+    // directly, so fall back to the real terminal size (TIOCGWINSZ): a
+    // wrong width wraps lines.
     let env_width = std::env::var("COLUMNS")
         .ok()
         .and_then(|c| c.parse::<usize>().ok());
@@ -565,8 +565,7 @@ pub(crate) fn cmd_status(db: &Database, watch: bool, json: bool, all: bool) -> R
     let mut notice: Option<String> = None;
     use std::io::IsTerminal;
     let color = std::io::stdout().is_terminal();
-    // Our own pane (sidebar), to detect when zellij has closed it — see
-    // `pane_alive`.
+    // Our own pane, to detect when zellij has closed it — see `pane_alive`.
     let my_pane = std::env::var("ZELLIJ_PANE_ID")
         .ok()
         .and_then(|p| p.parse::<u32>().ok());
@@ -631,33 +630,20 @@ pub(crate) fn cmd_status(db: &Database, watch: bool, json: bool, all: bool) -> R
             continue;
         }
         match stdin_keys(1000) {
-            // An escape-prefixed batch is an escape sequence (arrow keys).
-            Ok(keys) if keys.first() == Some(&0x1b) => {}
-            Ok(keys) => {
-                let mut quit = false;
-                for key in keys {
-                    match key {
-                        b'q' | b'Q' | 0x03 | 0x04 => {
-                            quit = true;
-                            break;
-                        }
-                        other => {
-                            let Some(idx) = key_row(other) else { continue };
-                            notice = Some(match (tasks.get(idx), session.as_deref()) {
-                                (Some(t), Some(session)) => match focus_task_pane(db, session, t) {
-                                    Ok(()) => format!("→ {}", t.title.trim()),
-                                    Err(e) => e.to_string(),
-                                },
-                                (Some(_), None) => "not inside a zellij session".to_string(),
-                                (None, _) => format!("no row {}", other as char),
-                            });
-                        }
-                    }
+            Ok(keys) => match picker_key(&keys) {
+                PickerKey::Quit => break,
+                PickerKey::Pick(idx) => {
+                    notice = Some(match (tasks.get(idx), session.as_deref()) {
+                        (Some(t), Some(session)) => match focus_task_pane(db, session, t) {
+                            Ok(()) => format!("→ {}", t.title.trim()),
+                            Err(e) => e.to_string(),
+                        },
+                        (Some(_), None) => "not inside a zellij session".to_string(),
+                        (None, _) => format!("no row {}", row_key(idx).unwrap_or('?')),
+                    });
                 }
-                if quit {
-                    break;
-                }
-            }
+                PickerKey::Unknown(_) | PickerKey::Nothing => {}
+            },
             // stdin went away (pane closed, piped input) — stop polling
             Err(()) => raw = None,
         }
@@ -797,23 +783,54 @@ fn pick_zellij_config_dir(
     platform_dir.filter(|d| exists(d)).unwrap_or(home_dir)
 }
 
-/// Remove nibble-managed zellij layouts.
+/// Retire the sidebar layouts older versions installed (`default.kdl`, or
+/// `nibble.kdl` beside a custom default).
 fn sidebar_uninstall() -> Result<()> {
     let layouts_dir = zellij_config_dir().join("layouts");
     for name in ["default.kdl", "nibble.kdl"] {
-        let path = layouts_dir.join(name);
-        if !path.exists() {
-            continue;
-        }
-        let body = std::fs::read_to_string(&path)?;
-        if body.contains(MANAGED_MARKER) {
-            std::fs::remove_file(&path)?;
-            println!("Removed {}", path.display());
-        } else {
-            println!("Skipping {} (not nibble-managed)", path.display());
-        }
+        retire_sidebar_layout(&layouts_dir.join(name))?;
     }
     Ok(())
+}
+
+/// Retire one sidebar layout. Only a file nibble wrote (the marker is its
+/// first line) is changed: it is backed up to `<name>.kdl.nibble-bak` and
+/// replaced with zellij's stock bars rather than deleted, so a
+/// `default_layout` naming it still resolves. A layout the template was
+/// merged into is the user's: it is left alone, with a note. Re-running is a
+/// no-op.
+fn retire_sidebar_layout(path: &std::path::Path) -> Result<()> {
+    let body = match std::fs::read_to_string(path) {
+        Ok(body) => body,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("could not read {}", path.display())),
+    };
+    if body.starts_with(MANAGED_MARKER) {
+        let backup = path.with_extension("kdl.nibble-bak");
+        std::fs::write(&backup, &body)
+            .with_context(|| format!("could not back up {}", path.display()))?;
+        std::fs::write(path, stock_layout())
+            .with_context(|| format!("could not rewrite {}", path.display()))?;
+        println!(
+            "Replaced the nibble sidebar layout {} with zellij's stock bars (backup: {})",
+            path.display(),
+            backup.display()
+        );
+    } else if body.contains(MANAGED_MARKER) {
+        println!(
+            "{} has the nibble sidebar merged in: remove its `nibble status --watch` pane by hand",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+/// What a retired sidebar layout becomes: zellij's tab bar and status bar.
+fn stock_layout() -> String {
+    format!(
+        "// Was the nibble sidebar layout; now zellij's stock bars.\nlayout {{\n{}}}\n",
+        crate::mux::BARS_TAB_TEMPLATE
+    )
 }
 
 /// `nibble sidebar`: the always-on sidebar was replaced by the on-demand
@@ -1016,7 +1033,7 @@ mod tests {
             Some("permission prompt: rm -rf")
         );
         // blocked sorts first
-        assert_eq!(sidebar_state(&t), SidebarState::Blocked);
+        assert_eq!(attention_state(&t), AttentionState::Blocked);
     }
 
     #[test]
@@ -1042,21 +1059,21 @@ mod tests {
         apply_status_transition(&mut stale, "running", None);
         stale.updated_at = chrono::Utc::now() - chrono::Duration::seconds(STALE_RUNNING_SECS + 60);
         assert_eq!(
-            sidebar_state(&stale),
-            SidebarState::Idle,
+            attention_state(&stale),
+            AttentionState::Idle,
             "silent running row demotes to idle"
         );
 
         let mut fresh = task();
         apply_status_transition(&mut fresh, "running", None);
-        assert_eq!(sidebar_state(&fresh), SidebarState::Running);
+        assert_eq!(attention_state(&fresh), AttentionState::Running);
 
         // Blocked never demotes — a live blocked agent is silent by nature.
         let mut blocked = task();
         apply_status_transition(&mut blocked, "blocked", Some("approve bash"));
         blocked.updated_at =
             chrono::Utc::now() - chrono::Duration::seconds(STALE_RUNNING_SECS + 60);
-        assert_eq!(sidebar_state(&blocked), SidebarState::Blocked);
+        assert_eq!(attention_state(&blocked), AttentionState::Blocked);
     }
 
     #[test]
@@ -1393,16 +1410,6 @@ mod tests {
     }
 
     #[test]
-    fn epoch_leaves_slack_for_agents_the_session_started_with() {
-        let created = chrono::DateTime::from_timestamp(1_700_000_100, 0).unwrap();
-        assert_eq!(
-            epoch_from(Some(created)),
-            chrono::DateTime::from_timestamp(1_700_000_095, 0)
-        );
-        assert_eq!(epoch_from(None), None, "unreadable listing: no epoch");
-    }
-
-    #[test]
     fn session_agents_leave_out_exited_tasks_of_restoring_panes() {
         let old = agent_in("old", 9, TaskStatus::Exited);
         let restoring = ZellijPane {
@@ -1451,6 +1458,40 @@ mod tests {
             cmd_sidebar(&db, false, false, true).is_ok(),
             "--close is a no-op"
         );
+    }
+
+    #[test]
+    fn retiring_a_sidebar_layout_keeps_a_backup_and_a_valid_layout() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ours = tmp.path().join("nibble.kdl");
+        let theirs = tmp.path().join("default.kdl");
+        let written = "// managed by nibble — sidebar on every tab.\nlayout {}\n";
+        let merged = "layout {\n// managed by nibble — sidebar on every tab.\n}\n";
+        std::fs::write(&ours, written).unwrap();
+        std::fs::write(&theirs, merged).unwrap();
+
+        retire_sidebar_layout(&ours).unwrap();
+        retire_sidebar_layout(&theirs).unwrap();
+        retire_sidebar_layout(&tmp.path().join("missing.kdl")).unwrap();
+
+        let replaced = std::fs::read_to_string(&ours).unwrap();
+        assert!(replaced.contains("zellij:tab-bar"), "{replaced}");
+        assert!(!replaced.contains("--watch"));
+        let backup = tmp.path().join("nibble.kdl.nibble-bak");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), written);
+        assert_eq!(
+            std::fs::read_to_string(&theirs).unwrap(),
+            merged,
+            "user's own"
+        );
+
+        retire_sidebar_layout(&ours).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&ours).unwrap(),
+            replaced,
+            "idempotent"
+        );
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), written);
     }
 
     #[test]
@@ -1835,35 +1876,12 @@ fn terminal_pane_tab(panes: &[ZellijPane], id: u32) -> Option<u32> {
 /// Set on the `nibble goto` that `nibble agents` leaves behind when it exits.
 const GOTO_DETACHED_ENV: &str = "NIBBLE_GOTO_DETACHED";
 
-/// Slack on the session's creation time, which zellij reports as an age
-/// truncated to whole seconds: an agent the session started with registers
-/// within a second or two of it.
-const EPOCH_SLACK_SECS: i64 = 5;
-
 /// The zellij session this process runs in.
 pub(crate) fn current_session() -> Result<String> {
     std::env::var("ZELLIJ_SESSION_NAME")
         .ok()
         .filter(|s| !s.is_empty())
         .context("not inside a zellij session")
-}
-
-/// When `session` was created, less [`EPOCH_SLACK_SECS`]: tasks registered
-/// before it belong to an earlier session of the same name, whose pane ids
-/// this one reuses. `None` when zellij's listing can't be read.
-fn session_epoch(session: &str) -> Option<chrono::DateTime<chrono::Utc>> {
-    epoch_from(
-        crate::mux::zellij_session_state(session)
-            .ok()
-            .and_then(|(_, created)| created),
-    )
-}
-
-/// [`session_epoch`] from the creation time zellij reported, if any.
-fn epoch_from(
-    created: Option<chrono::DateTime<chrono::Utc>>,
-) -> Option<chrono::DateTime<chrono::Utc>> {
-    created.map(|c| c - chrono::Duration::seconds(EPOCH_SLACK_SECS))
 }
 
 /// The agents whose panes are live in `session`, most urgent first and in
@@ -1884,7 +1902,7 @@ fn session_agents(
             .map(|(p, t)| (p.clone(), t.clone()))
             .collect();
     // Stable: pane_agents already returns tab order.
-    rows.sort_by_key(|(_, t)| sidebar_state(t));
+    rows.sort_by_key(|(_, t)| attention_state(t));
     rows
 }
 
@@ -1895,7 +1913,13 @@ fn focus_task_pane(db: &Database, session: &str, task: &Task) -> Result<()> {
     }
     let panes = zellij_panes()?;
     let tasks = db.list_tasks()?;
-    let rows = session_agents(&panes, &tasks, session, session_epoch(session), &pid_alive);
+    let rows = session_agents(
+        &panes,
+        &tasks,
+        session,
+        crate::mux::session_epoch(session),
+        &pid_alive,
+    );
     let id = pane_for_task(&rows, &task.task_id).with_context(|| {
         format!(
             "no live pane for agent {} in this session",
@@ -1953,7 +1977,8 @@ enum PickerKey {
     Nothing,
 }
 
-/// Read the keys pressed in the agents view since the last frame; the first
+/// Read the keys pressed in `nibble agents` or `status --watch` since the
+/// last frame; the first
 /// one counts. `q`, Esc, Ctrl-C or Ctrl-D close it, a row key picks that
 /// row. A lone Esc is a key press, while Esc followed by more bytes is an
 /// escape sequence (arrow keys), ignored.
@@ -2005,7 +2030,7 @@ pub(crate) fn cmd_agents(db: &Database) -> Result<()> {
         "`nibble agents` lists the agents of the zellij session it runs in \
          (Alt a); outside zellij, use `nibble status`",
     )?;
-    let epoch = session_epoch(&session);
+    let epoch = crate::mux::session_epoch(&session);
     let raw = RawMode::enable();
     use std::io::{IsTerminal, Write};
     let color = std::io::stdout().is_terminal();

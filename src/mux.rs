@@ -234,7 +234,7 @@ enum OpenPlan {
 
 /// Zellij's view of a session name.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum ZellijState {
+enum ZellijState {
     Live,
     Dead,
     Missing,
@@ -396,7 +396,7 @@ fn mux_dir() -> Result<PathBuf> {
 
 /// Zellij's state of session `name`, and when it was created (when zellij
 /// lists it with an age nibble can read).
-pub(crate) fn zellij_session_state(name: &str) -> Result<(ZellijState, Option<DateTime<Utc>>)> {
+fn zellij_session_state(name: &str) -> Result<(ZellijState, Option<DateTime<Utc>>)> {
     // Bounded: the watcher calls this on every sample.
     let out = crate::status::output_within(
         Command::new("zellij").args(["list-sessions", "--no-formatting"]),
@@ -409,6 +409,24 @@ pub(crate) fn zellij_session_state(name: &str) -> Result<(ZellijState, Option<Da
         name,
         Utc::now(),
     ))
+}
+
+/// Slack on a session's creation time, which zellij reports as an age
+/// truncated to whole seconds: an agent the session started with registers
+/// within a second or two of it.
+const EPOCH_SLACK_SECS: i64 = 5;
+
+/// The earliest a task can have registered and still belong to the running
+/// session `name`, for [`pane_agents`]: tasks registered before it belong to
+/// an earlier session of the same name, whose pane ids this one reuses.
+/// `None` when zellij's listing can't be read.
+pub(crate) fn session_epoch(name: &str) -> Option<DateTime<Utc>> {
+    epoch_from(zellij_session_state(name).ok().and_then(|(_, c)| c))
+}
+
+/// [`session_epoch`] from the creation time zellij reported, if any.
+fn epoch_from(created: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+    created.map(|c| c - chrono::Duration::seconds(EPOCH_SLACK_SECS))
 }
 
 /// Find `name` in `zellij list-sessions --no-formatting` output, e.g.
@@ -481,7 +499,7 @@ fn is_new_incarnation(manifest: &Manifest, created: Option<DateTime<Utc>>) -> bo
 // ── Layout ─────────────────────────────────────────────────────────────────
 
 /// Tab template for rebuilt sessions: zellij's stock tab bar and status bar.
-const BARS_TAB_TEMPLATE: &str = "    default_tab_template {
+pub(crate) const BARS_TAB_TEMPLATE: &str = "    default_tab_template {
         pane size=1 borderless=true {
             plugin location=\"zellij:tab-bar\"
         }
@@ -1448,6 +1466,16 @@ mod tests {
 
     fn agent_ids<'a>(rows: &[(&ZellijPane, &'a Task)]) -> Vec<&'a str> {
         rows.iter().map(|(_, t)| t.task_id.as_str()).collect()
+    }
+
+    #[test]
+    fn epoch_leaves_slack_for_agents_the_session_started_with() {
+        let created = DateTime::from_timestamp(1_700_000_100, 0).unwrap();
+        assert_eq!(
+            epoch_from(Some(created)),
+            DateTime::from_timestamp(1_700_000_095, 0)
+        );
+        assert_eq!(epoch_from(None), None, "unreadable listing: no epoch");
     }
 
     #[test]
