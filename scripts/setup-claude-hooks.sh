@@ -152,14 +152,16 @@ if [ -f "$CLAUDE_SETTINGS_FILE" ]; then
     # add the current nibble hooks after them, so upgrades never leave stale
     # commands and never take a user's hooks away.
     echo "Merging hooks into existing settings..."
-    jq --argjson new "$HOOKS_JSON" '
+    # Slurped, so a file with no JSON in it (empty) starts from {}.
+    jq -s --argjson new "$HOOKS_JSON" '
       def nibbles: (.command? // "") | tostring | test("AGENT_TASK_ID|nibble rc ");
       def arr: if type == "array" then . else [] end;
       # Entries of a shape nibble does not know are kept as they are.
       def keep: if type == "object" and (.hooks | type) == "array"
                 then (.hooks |= map(select(nibbles | not))) | select(.hooks != [])
                 else . end;
-      (.hooks | if type == "object" then . else {} end
+      (.[0] // {})
+      | (.hooks | if type == "object" then . else {} end
         | with_entries(.value |= (if type == "array" then map(keep) else . end))
         | with_entries(select(.value != []))) as $kept
       | . * ($new | del(.hooks))

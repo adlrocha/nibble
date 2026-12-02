@@ -67,6 +67,17 @@ else
     fail "unknown hook shapes: $(head -c 300 "$ODD/.claude/settings.json")"
 fi
 
+# An empty settings file gets the hooks too.
+EMPTY="$WORK/empty"
+mkdir -p "$EMPTY/.claude"
+: > "$EMPTY/.claude/settings.json"
+if HOME="$EMPTY" bash "$ROOT/scripts/setup-claude-hooks.sh" >/dev/null 2>&1 \
+    && [ "$(jq '.hooks.PreToolUse | length' "$EMPTY/.claude/settings.json")" = 1 ]; then
+    pass "an empty settings file gets the hooks"
+else
+    fail "empty settings: '$(head -c 300 "$EMPTY/.claude/settings.json")'"
+fi
+
 # nibble's hooks, with the user's own entries taken out.
 nibble_hooks() { jq -S '.hooks | map_values(map(.hooks |= map(select(.command | startswith("my-") | not)) | select(.hooks != [])) | map(del(.matcher | nulls)))' "$1"; }
 

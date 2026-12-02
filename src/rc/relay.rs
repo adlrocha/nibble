@@ -138,6 +138,15 @@ pub(super) fn prompt_key(task: &Task) -> Option<String> {
     Some(format!("{reason} @{at} #{by}"))
 }
 
+/// Whether prompt `key` is among those `posted`. A link saved before keys
+/// named the agent holds `reason @at`: the same prompt without ` #agent`.
+fn was_posted(posted: &[String], key: &str) -> bool {
+    let legacy = key.rsplit_once(" #").map(|(k, _)| k);
+    posted
+        .iter()
+        .any(|p| p == key || Some(p.as_str()) == legacy)
+}
+
 /// The task's state as the relay sees it.
 pub(super) fn observe(task: &Task) -> Watch {
     // The reported status as is: the sidebar's "stale running looks idle"
@@ -261,7 +270,7 @@ fn next_step(
         }
         // A prompt not yet posted in this blocked spell is posted: a
         // different one, but not one shown again once a newer one cleared.
-        Watch::Blocked if !posted.iter().any(|p| Some(p) == shown.as_ref()) => {
+        Watch::Blocked if !shown.as_deref().is_some_and(|s| was_posted(&posted, s)) => {
             effects.extend([Effect::Blocked, Effect::Status(status_of(Watch::Blocked))]);
             posted.extend(shown.clone());
             Step {
@@ -819,6 +828,22 @@ mod tests {
         let s = next_step(&l, Watch::Blocked, Some("B"), &transcript::Turn::default);
         assert!(s.effects.is_empty());
         assert_eq!(s.posted_prompts, vec!["B".to_string()]);
+        // ... also from before keys named the agent.
+        l.blocked_reason = Some("Q @1000".into());
+        let s = next_step(
+            &l,
+            Watch::Blocked,
+            Some("Q @1000 #main"),
+            &transcript::Turn::default,
+        );
+        assert!(s.effects.is_empty());
+        let s = next_step(
+            &l,
+            Watch::Blocked,
+            Some("Q @2000 #main"),
+            &transcript::Turn::default,
+        );
+        assert_eq!(s.effects[0], Effect::Blocked);
     }
 
     #[test]

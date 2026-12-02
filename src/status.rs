@@ -174,7 +174,9 @@ pub(crate) fn apply_attributed_transition(
         None if state == "released" => return Ok(false),
         None => {
             clear_blocks(task);
-            apply_status_transition(task, state, message);
+            if !apply_status_transition(task, state, message) {
+                anyhow::bail!("Invalid status state: '{state}'");
+            }
             return Ok(true);
         }
     };
