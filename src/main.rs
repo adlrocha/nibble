@@ -156,109 +156,87 @@ fn main() -> Result<()> {
                 task_id,
                 session_id,
             } => {
-                let mut task = db.ensure_task_or_create(&task_id)?;
-                let ctx = task.context.get_or_insert_default();
-                // Route to the agent-specific field.
-                // All sandbox tasks write claude_session_id when the ID is a UUID.
-                // ses_ prefix (legacy) is ignored.
-                match task.agent_type {
-                    AgentType::ClaudeCode
-                    | AgentType::Hermes
-                    | AgentType::Pi
-                    | AgentType::Omp
-                    | AgentType::Unknown(_) => {
-                        if session_id.starts_with("ses_") {
-                            // Legacy session ID (ses_ prefix) — ignore
-                        } else {
-                            ctx.claude_session_id = Some(session_id);
+                status::update_row(&db, &task_id, |task| {
+                    let ctx = task.context.get_or_insert_default();
+                    // Route to the agent-specific field.
+                    // All sandbox tasks write claude_session_id when the ID is a UUID.
+                    // ses_ prefix (legacy) is ignored.
+                    match task.agent_type {
+                        AgentType::ClaudeCode
+                        | AgentType::Hermes
+                        | AgentType::Pi
+                        | AgentType::Omp
+                        | AgentType::Unknown(_) => {
+                            if session_id.starts_with("ses_") {
+                                // Legacy session ID (ses_ prefix) — ignore
+                            } else {
+                                ctx.claude_session_id = Some(session_id);
+                            }
                         }
                     }
-                }
-                db.update_task(&task)?;
+                    true
+                })?;
             }
             ReportAction::SessionPath { task_id, path } => {
-                let mut task = db.ensure_task_or_create(&task_id)?;
-                let ctx = task.context.get_or_insert_default();
-                // Authoritative mapping written by the agent extension at session
-                // start; the attach flow reads the same key.
-                ctx.extra.insert(
-                    "pi_session_path".to_string(),
-                    serde_json::Value::String(path),
-                );
-                db.update_task(&task)?;
+                status::update_row(&db, &task_id, |task| {
+                    let ctx = task.context.get_or_insert_default();
+                    // Authoritative mapping written by the agent extension at session
+                    // start; the attach flow reads the same key.
+                    ctx.extra.insert(
+                        "pi_session_path".to_string(),
+                        serde_json::Value::String(path),
+                    );
+                    true
+                })?;
             }
             ReportAction::PaneId {
                 task_id,
                 pane_id,
                 pid,
             } => {
-                let mut task = db.ensure_task_or_create(&task_id)?;
-                let ctx = task.context.get_or_insert_default();
-                // Pane of the running agent — written by the pi/omp
-                // extension (ZELLIJ_PANE_ID) so `nibble agents` jumps and
-                // `nibble goto` can focus bare-launched sessions too.
-                // Pane ids are per session: record which one too, so
-                // `nibble mux` can map this pane back to the agent.
-                let (_, env_session) = models::zellij_env();
-                models::stamp_zellij(&mut ctx.extra, Some(pane_id), env_session.as_deref());
-                // The agent's own pid: graceful sessions report exited on
-                // shutdown, but a killed one never gets the chance — the
-                // pid lets collect_status_tasks reconcile it away even if
-                // its zellij pane stays open.
-                if let Some(pid) = pid {
-                    task.pid = Some(pid);
-                }
-                db.update_task(&task)?;
+                status::update_row(&db, &task_id, |task| {
+                    let ctx = task.context.get_or_insert_default();
+                    // Pane of the running agent — written by the pi/omp
+                    // extension (ZELLIJ_PANE_ID) so `nibble agents` jumps and
+                    // `nibble goto` can focus bare-launched sessions too.
+                    // Pane ids are per session: record which one too, so
+                    // `nibble mux` can map this pane back to the agent.
+                    let (_, env_session) = models::zellij_env();
+                    models::stamp_zellij(&mut ctx.extra, Some(pane_id), env_session.as_deref());
+                    // The agent's own pid: graceful sessions report exited on
+                    // shutdown, but a killed one never gets the chance — the
+                    // pid lets collect_status_tasks reconcile it away even if
+                    // its zellij pane stays open.
+                    if let Some(pid) = pid {
+                        task.pid = Some(pid);
+                    }
+                    true
+                })?;
             }
             ReportAction::Topic {
                 task_id,
                 text,
                 replace,
             } => {
-                let mut task = db.ensure_task_or_create(&task_id)?;
-                if status::apply_topic(&mut task, &text, replace) {
-                    db.update_task(&task)?;
-                }
+                status::update_row(&db, &task_id, |task| {
+                    status::apply_topic(task, &text, replace)
+                })?;
             }
             ReportAction::Status {
                 task_id,
                 state,
                 message,
+                by,
             } => {
-                // Hooks/extensions report in agent vocabulary (`working`,
-                // `idle`); normalise before the transition — this CLI path
-                // is what hooks call, and apply_status_transition only
-                // speaks running|blocked|completed|exited. Genuinely
-                // invalid states remain a loud error.
-                let state = match state.as_str() {
-                    "working" => "running".to_string(),
-                    "idle" => "completed".to_string(),
-                    _ => state,
-                };
-                // Self-heal: an unknown task is auto-registered so the
-                // agent stays visible even if its `report start` was lost
-                // to a transient failure (INV-3). `exited` is the
-                // exception — reporting the death of an unknown task must
-                // not create a row.
-                let mut task = match db.get_task_by_id(&task_id)? {
-                    Some(t) => t,
-                    None if state == "exited" => {
-                        eprintln!(
-                            "report status: unknown task {} (exited — ignored)",
-                            &task_id[..8.min(task_id.len())]
-                        );
-                        return Ok(());
-                    }
-                    None => db.ensure_task_or_create(&task_id)?,
-                };
-                if status::apply_status_transition(&mut task, &state, message.as_deref()) {
-                    db.update_task(&task)?;
-                } else {
-                    anyhow::bail!(
-                        "Invalid status state: '{state}' \
-                         (expected running|blocked|completed|exited)"
-                    );
-                }
+                status::apply_report(
+                    &db,
+                    &task_id,
+                    status::StatusReport {
+                        state: &state,
+                        reason: message.as_deref(),
+                        by: by.as_deref(),
+                    },
+                )?;
             }
         },
         Commands::Memory { action } => {

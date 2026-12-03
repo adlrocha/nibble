@@ -11,8 +11,12 @@ or start a new one from your phone.
   - what the agent writes during a turn comes back as it goes: each text it
     moves on from (to run a tool, say) as a small grey note, and the turn's
     final reply as a normal message, so the answer stands out;
-  - a permission prompt is posted as a note (reply with a number to pick a
-    menu option, or answer at the terminal);
+  - a Claude Code permission dialog is posted as a note (reply with a
+    number to pick a menu option, or answer at the terminal); a pi/omp
+    approval, a question (`AskUserQuestion`)
+    or a plan waiting for approval is posted as a note that says so and asks
+    you to answer at the terminal, since its text and choices are not
+    relayed;
   - Slack's stop button interrupts the turn (Escape in the pane).
 - **`/nibble`** in Slack opens a form: host or sandbox, agent (Claude Code
   or pi), repo or directory, and the first message. omp is not offered:
@@ -56,7 +60,7 @@ zellij pane (claude | pi | omp, host or sandbox)
 
 - One daemon (`nibble-rc.service`) holds the Slack connection. It watches the
   task status agents already report: working → the thread shows Slack's
-  "processing" state; a permission prompt → a note; a finished turn → the
+  "processing" state; a permission prompt, question or plan → a note; a finished turn → the
   reply. Texts come from the agent's transcript, which is read again
   whenever it grows during a turn.
 - `/nibble-rc` never talks to Slack itself. It leaves a request in nibble's

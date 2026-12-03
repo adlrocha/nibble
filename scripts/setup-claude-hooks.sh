@@ -33,45 +33,110 @@ mkdir -p "$CLAUDE_SETTINGS_DIR"
 # (ensure_task_or_create: agent type from NIBBLE_AGENT_TYPE, title/cwd from
 # the reporting process), so the derived row appears with no wrapper involved.
 
+# Every hook but RC_CMD starts with this: read the payload, send stderr to
+# ~/.nibble/logs/hooks.log, and derive SID (Claude's session), AID (the
+# subagent the hook fired in, empty on the main thread), BY (the agent the
+# hook reports for: AID, or `main`) and TID (the task).
+HOOK_PRELUDE='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; AID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); AID=$(printf "%s" "$INPUT" | jq -r ".agent_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; BY="${AID:-main}"; '
+
 # SessionStart — registers the task at launch so unwrapped sessions are
 # visible before the first prompt (wrapped sessions keep their wrapper UUID).
 # After /clear the conversation starts over, so the sidebar topic is reset.
-SESSIONSTART_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; SRC=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); SRC=$(printf "%s" "$INPUT" | jq -r ".source // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" running || true; [ -n "$SID" ] && nibble report session-id "$TID" "$SID" || true; [ "$SRC" = "clear" ] && nibble report topic "$TID" "" --replace || true; fi'
+SESSIONSTART_CMD="$HOOK_PRELUDE"'SRC=""; if command -v jq >/dev/null 2>&1; then SRC=$(printf "%s" "$INPUT" | jq -r ".source // empty"); fi; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" running || true; [ -n "$SID" ] && nibble report session-id "$TID" "$SID" || true; [ "$SRC" = "clear" ] && nibble report topic "$TID" "" --replace || true; fi'
 
 # UserPromptSubmit — turn started: status → working, capture the user
 # message into memory, and report the first substantive prompt as the
 # task's sidebar topic. `/nibble-rc` prompts are skipped: RC_CMD blocks
 # them, so no turn starts.
-USERPROMPT_CMD='INPUT=$(cat); case "$(printf "%s" "$INPUT" | jq -r ".prompt // empty" 2>/dev/null | sed -n "1s/^[[:space:]]*//p")" in /nibble-rc|/nibble-rc[[:space:]]*) exit 0 ;; esac; mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" working || true; if command -v jq >/dev/null 2>&1; then MSG=$(printf "%s" "$INPUT" | jq -r ".prompt // .message // empty"); [ -n "$MSG" ] && nibble report topic "$TID" "$MSG" || true; [ -n "$MSG" ] && nibble memory capture "$TID" "user" "$MSG" || true; fi; fi'
+USERPROMPT_CMD="$HOOK_PRELUDE"'case "$(printf "%s" "$INPUT" | jq -r ".prompt // empty" 2>/dev/null | sed -n "1s/^[[:space:]]*//p")" in /nibble-rc|/nibble-rc[[:space:]]*) exit 0 ;; esac; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" working || true; if command -v jq >/dev/null 2>&1; then MSG=$(printf "%s" "$INPUT" | jq -r ".prompt // .message // empty"); [ -n "$MSG" ] && nibble report topic "$TID" "$MSG" || true; [ -n "$MSG" ] && nibble memory capture "$TID" "user" "$MSG" || true; fi; fi'
 
 # UserPromptSubmit (second hook) — `/nibble-rc [stop]` sends this session
 # to Slack or takes it back via the nibble rc daemon, and blocks the prompt
 # so it never reaches the model. Any other prompt passes through untouched.
 RC_CMD='mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; export NIBBLE_AGENT_TYPE=claude; exec nibble rc claude-hook'
 
+# PreToolUse — about to run a tool. AskUserQuestion and ExitPlanMode wait on
+# you (a question, a plan to approve), and no other hook fires until you
+# answer: status → blocked. Any other tool: status → working, which also
+# clears a blocked row left by a denied permission once Claude moves on.
+# Runs before PermissionRequest, so a permission dialog still shows blocked.
+#
+# Subagents' tool calls fire the tool hooks too, carrying `agent_id`. Every
+# tool hook reports `--by` the agent it fired in (`main` without one): a
+# block is cleared only by the agent that raised it, so a background
+# subagent's work can't hide a question the main conversation waits on, and
+# a subagent's own answered question clears when that subagent goes on.
+PRETOOL_CMD="$HOOK_PRELUDE"'TOOL=""; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); fi; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; case "$TOOL" in AskUserQuestion) nibble report status "$TID" blocked --message "Question for you" --by "$BY" || true ;; ExitPlanMode) nibble report status "$TID" blocked --message "Plan ready for review" --by "$BY" || true ;; *) nibble report status "$TID" working --by "$BY" || true ;; esac; fi'
+
 # PostToolUse — agent active mid-turn: status → working + capture tool calls.
-POSTTOOL_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" working || true; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); TOOL_INPUT=$(printf "%s" "$INPUT" | jq -c ".tool_input // {}" | cut -c1-4096); TOOL_OUTPUT=$(printf "%s" "$INPUT" | jq -r ".tool_output // \"\"" | cut -c1-4096); [ -n "$TOOL" ] && nibble memory capture "$TID" "tool" "" --tool-name "$TOOL" --tool-input "$TOOL_INPUT" --tool-output "$TOOL_OUTPUT" || true; fi; fi'
+POSTTOOL_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" working --by "$BY" || true; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); TOOL_INPUT=$(printf "%s" "$INPUT" | jq -c ".tool_input // {}" | cut -c1-4096); TOOL_OUTPUT=$(printf "%s" "$INPUT" | jq -r ".tool_output // \"\"" | cut -c1-4096); [ -n "$TOOL" ] && nibble memory capture "$TID" "tool" "" --tool-name "$TOOL" --tool-input "$TOOL_INPUT" --tool-output "$TOOL_OUTPUT" || true; fi; fi'
+
+# PostToolUseFailure — a tool failed (after an approved permission too):
+# status → working, so the row doesn't stay blocked while Claude carries on.
+POSTTOOLFAIL_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" working --by "$BY" || true; fi'
 
 # PermissionRequest — a permission dialog is pending: status → blocked.
 # Synchronous: fires exactly when Claude starts waiting for the decision, and
-# the next PostToolUse (working) clears it once approved.
-PERMISSIONREQ_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; MSG="Permission required"; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); [ -n "$TOOL" ] && MSG="Permission required: $TOOL"; fi; nibble report status "$TID" blocked --message "$MSG" || true; fi'
+# the next PostToolUse (working) clears it once approved. AskUserQuestion and
+# ExitPlanMode are left to PreToolUse, whose message says what is waiting.
+PERMISSIONREQ_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; MSG="Permission required"; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); [ -n "$TOOL" ] && MSG="Permission required: $TOOL"; fi; case "$TOOL" in AskUserQuestion|ExitPlanMode) ;; *) nibble report status "$TID" blocked --message "$MSG" --by "$BY" || true ;; esac; fi'
+
+# SubagentStop — a subagent finished. A subagent whose tool was denied gets
+# no PostToolUse, so the block it raised would outlive it: `released --by`
+# clears that block, and only that one. Never blocks the subagent (no
+# output, exit 0).
+SUBAGENTSTOP_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ] && [ -n "$AID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" released --by "$AID" >/dev/null || true; fi; exit 0'
 
 # Stop — turn ended, waiting for input: status → idle, capture session_id +
 # last assistant message, trigger async session summarization.
-STOP_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; [ -n "$SID" ] && nibble report session-id "$TID" "$SID" || true; if command -v jq >/dev/null 2>&1; then MSG=$(printf "%s" "$INPUT" | jq -r ".last_assistant_message // \"(no message)\""); else MSG="(install jq to see last message)"; fi; nibble report status "$TID" idle || true; nibble memory capture "$TID" "assistant" "$MSG" || true; nibble memory summarize "$TID" >/dev/null 2>&1 & fi'
+STOP_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; [ -n "$SID" ] && nibble report session-id "$TID" "$SID" || true; if command -v jq >/dev/null 2>&1; then MSG=$(printf "%s" "$INPUT" | jq -r ".last_assistant_message // \"(no message)\""); else MSG="(install jq to see last message)"; fi; nibble report status "$TID" idle || true; nibble memory capture "$TID" "assistant" "$MSG" || true; nibble memory summarize "$TID" >/dev/null 2>&1 & fi'
 
 # StopFailure — turn ended on an API error: status → idle so the row doesn't
 # linger as working (the 30-min stale demotion would catch it, this is faster).
-STOPFAILURE_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" idle || true; fi'
+STOPFAILURE_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" idle || true; fi'
 
 # SessionEnd — marks the task exited so the status sidebar drops it.
-SESSIONEND_CMD='INPUT=$(cat); mkdir -p "$HOME/.nibble/logs" 2>/dev/null; exec 2>>"$HOME/.nibble/logs/hooks.log" || true; SID=""; if command -v jq >/dev/null 2>&1; then SID=$(printf "%s" "$INPUT" | jq -r ".sessionId // .session_id // empty"); fi; TID="${AGENT_TASK_ID:-claude-$SID}"; if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" exited || true; fi'
+SESSIONEND_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; nibble report status "$TID" exited || true; fi'
 
 # Session retention — Claude Code purges local transcripts older than
 # `cleanupPeriodDays` (default: 30 days). Nibble never deletes session data,
 # so pin this to ~100 years to keep every session forever.
 CLEANUP_PERIOD_DAYS=36500
+
+# The settings nibble writes, built once for both the merge and the new-file
+# path below.
+command -v jq >/dev/null 2>&1 || {
+    echo "WARNING: jq not installed. Install jq, then re-run this script."
+    exit 1
+}
+HOOKS_JSON=$(jq -n \
+    --arg sessionstart "$SESSIONSTART_CMD" \
+    --arg userprompt "$USERPROMPT_CMD" \
+    --arg rc "$RC_CMD" \
+    --arg pretool "$PRETOOL_CMD" \
+    --arg posttool "$POSTTOOL_CMD" \
+    --arg posttoolfail "$POSTTOOLFAIL_CMD" \
+    --arg permissionreq "$PERMISSIONREQ_CMD" \
+    --arg subagentstop "$SUBAGENTSTOP_CMD" \
+    --arg stop   "$STOP_CMD" \
+    --arg stopfailure "$STOPFAILURE_CMD" \
+    --arg sessionend "$SESSIONEND_CMD" \
+    --argjson cleanup "$CLEANUP_PERIOD_DAYS" \
+    '{
+      cleanupPeriodDays: $cleanup,
+      hooks: {
+        SessionStart:      [{hooks: [{type:"command", command:$sessionstart, timeout:5}]}],
+        UserPromptSubmit:  [{hooks: [{type:"command", command:$userprompt, timeout:5}, {type:"command", command:$rc, timeout:30}]}],
+        PreToolUse:        [{hooks: [{type:"command", command:$pretool, timeout:5}]}],
+        PostToolUse:       [{hooks: [{type:"command", command:$posttool, timeout:5}]}],
+        PostToolUseFailure: [{hooks: [{type:"command", command:$posttoolfail, timeout:5}]}],
+        PermissionRequest: [{hooks: [{type:"command", command:$permissionreq, timeout:5}]}],
+        SubagentStop:      [{hooks: [{type:"command", command:$subagentstop, timeout:5}]}],
+        Stop:              [{hooks: [{type:"command", command:$stop, timeout:30}]}],
+        StopFailure:       [{hooks: [{type:"command", command:$stopfailure, timeout:5}]}],
+        SessionEnd:        [{hooks: [{type:"command", command:$sessionend, timeout:5}]}]
+      }
+    }')
 
 # Check if settings.json exists
 if [ -f "$CLAUDE_SETTINGS_FILE" ]; then
@@ -82,79 +147,31 @@ if [ -f "$CLAUDE_SETTINGS_FILE" ]; then
     cp "$CLAUDE_SETTINGS_FILE" "$BACKUP_FILE"
     echo "Backed up existing settings to: $BACKUP_FILE"
 
-    # Try to merge hooks into existing settings using jq if available
-    if command -v jq &> /dev/null; then
-        # Remove any existing nibble hooks first so we always write the
-        # latest version (avoids stale hook commands after an upgrade).
-        if grep -q "AGENT_TASK_ID" "$CLAUDE_SETTINGS_FILE" 2>/dev/null; then
-            jq 'del(.hooks)' "$CLAUDE_SETTINGS_FILE" > "$CLAUDE_SETTINGS_FILE.tmp" \
-                && mv "$CLAUDE_SETTINGS_FILE.tmp" "$CLAUDE_SETTINGS_FILE"
-            echo "Removed stale hooks — will write latest version"
-        fi
-        echo "Merging hooks into existing settings..."
-        HOOKS_JSON=$(jq -n \
-            --arg sessionstart "$SESSIONSTART_CMD" \
-            --arg userprompt "$USERPROMPT_CMD" \
-            --arg rc "$RC_CMD" \
-            --arg posttool "$POSTTOOL_CMD" \
-            --arg permissionreq "$PERMISSIONREQ_CMD" \
-            --arg stop   "$STOP_CMD" \
-            --arg stopfailure "$STOPFAILURE_CMD" \
-            --arg sessionend "$SESSIONEND_CMD" \
-            --argjson cleanup "$CLEANUP_PERIOD_DAYS" \
-            '{
-              cleanupPeriodDays: $cleanup,
-              hooks: {
-                SessionStart:      [{hooks: [{type:"command", command:$sessionstart, timeout:5}]}],
-                UserPromptSubmit:  [{hooks: [{type:"command", command:$userprompt, timeout:5}, {type:"command", command:$rc, timeout:30}]}],
-                PostToolUse:       [{hooks: [{type:"command", command:$posttool, timeout:5}]}],
-                PermissionRequest: [{hooks: [{type:"command", command:$permissionreq, timeout:5}]}],
-                Stop:              [{hooks: [{type:"command", command:$stop, timeout:30}]}],
-                StopFailure:       [{hooks: [{type:"command", command:$stopfailure, timeout:5}]}],
-                SessionEnd:        [{hooks: [{type:"command", command:$sessionend, timeout:5}]}]
-              }
-            }')
-
-        # Merge using jq
-        jq -s '.[0] * .[1]' "$CLAUDE_SETTINGS_FILE" <(echo "$HOOKS_JSON") > "$CLAUDE_SETTINGS_FILE.tmp"
-        mv "$CLAUDE_SETTINGS_FILE.tmp" "$CLAUDE_SETTINGS_FILE"
-    else
-        echo ""
-        echo "WARNING: jq not installed. Cannot merge with existing settings."
-        echo "Please manually add the hooks to: $CLAUDE_SETTINGS_FILE"
-        echo ""
-        echo "See README.md for the hooks configuration to add."
-        exit 1
-    fi
+    # Drop nibble's own hook entries (any version: every nibble hook command
+    # mentions AGENT_TASK_ID or `nibble rc`), keep the user's own ones, and
+    # add the current nibble hooks after them, so upgrades never leave stale
+    # commands and never take a user's hooks away.
+    echo "Merging hooks into existing settings..."
+    # Slurped, so a file with no JSON in it (empty) starts from {}.
+    jq -s --argjson new "$HOOKS_JSON" '
+      def nibbles: (.command? // "") | tostring | test("AGENT_TASK_ID|nibble rc ");
+      def arr: if type == "array" then . else [] end;
+      # Entries of a shape nibble does not know are kept as they are.
+      def keep: if type == "object" and (.hooks | type) == "array"
+                then (.hooks |= map(select(nibbles | not))) | select(.hooks != [])
+                else . end;
+      (.[0] // {})
+      | (.hooks | if type == "object" then . else {} end
+        | with_entries(.value |= (if type == "array" then map(keep) else . end))
+        | with_entries(select(.value != []))) as $kept
+      | . * ($new | del(.hooks))
+      | .hooks = reduce ($new.hooks | to_entries[]) as $e
+          ($kept; .[$e.key] = ((.[$e.key] | arr) + $e.value))
+    ' "$CLAUDE_SETTINGS_FILE" > "$CLAUDE_SETTINGS_FILE.tmp"
+    mv "$CLAUDE_SETTINGS_FILE.tmp" "$CLAUDE_SETTINGS_FILE"
 else
     echo "Creating new settings file..."
-
-    if ! command -v jq &> /dev/null; then
-        echo "WARNING: jq not installed. Install jq for full hook functionality."
-    fi
-
-    jq -n \
-        --arg sessionstart "$SESSIONSTART_CMD" \
-        --arg userprompt "$USERPROMPT_CMD" \
-        --arg rc "$RC_CMD" \
-        --arg posttool "$POSTTOOL_CMD" \
-        --arg permissionreq "$PERMISSIONREQ_CMD" \
-        --arg stop   "$STOP_CMD" \
-        --arg stopfailure "$STOPFAILURE_CMD" \
-        --arg sessionend "$SESSIONEND_CMD" \
-        --argjson cleanup "$CLEANUP_PERIOD_DAYS" \
-        '{
-          cleanupPeriodDays: $cleanup,
-          hooks: {
-            SessionStart:      [{hooks: [{type:"command", command:$sessionstart, timeout:5}]}],
-            UserPromptSubmit:  [{hooks: [{type:"command", command:$userprompt, timeout:5}, {type:"command", command:$rc, timeout:30}]}],
-            PostToolUse:       [{hooks: [{type:"command", command:$posttool, timeout:5}]}],
-            PermissionRequest: [{hooks: [{type:"command", command:$permissionreq, timeout:5}]}],
-            Stop:              [{hooks: [{type:"command", command:$stop, timeout:30}]}],
-            StopFailure:       [{hooks: [{type:"command", command:$stopfailure, timeout:5}]}],
-            SessionEnd:        [{hooks: [{type:"command", command:$sessionend, timeout:5}]}]
-          }
-        }' > "$CLAUDE_SETTINGS_FILE"
+    echo "$HOOKS_JSON" > "$CLAUDE_SETTINGS_FILE"
 fi
 
 echo ""
@@ -164,8 +181,12 @@ echo "  - SessionStart:      registers the task at launch (wrapper UUID or"
 echo "                      derived claude-<session_id> for unwrapped sessions)"
 echo "  - UserPromptSubmit:  status → working (turn started) + user capture;"
 echo "                      /nibble-rc sends the session to Slack (no model turn)"
+echo "  - PreToolUse:        status → blocked (question or plan waiting on you)"
+echo "                      or working (any other tool)"
 echo "  - PostToolUse:       status → working (agent active) + tool capture"
+echo "  - PostToolUseFailure: status → working (tool failed, turn goes on)"
 echo "  - PermissionRequest: status → blocked (permission dialog pending)"
+echo "  - SubagentStop:      releases a block the finished subagent raised"
 echo "  - Stop:              status → idle + session_id + summarize"
 echo "  - StopFailure:       status → idle (turn ended on an API error)"
 echo "  - SessionEnd:        status → exited"

@@ -464,15 +464,26 @@ pub enum ReportAction {
     /// Transition a task's live status (called by agent hooks/extensions)
     ///
     /// States: running (actively generating), blocked (needs user input —
-    /// permission prompt, question), completed (turn done, idle), exited.
+    /// permission prompt, question), completed (turn done, idle), exited,
+    /// released (with --by: a subagent ended). With --by, each agent's block
+    /// is kept apart (see --by).
     Status {
         /// Task ID
         task_id: String,
-        /// New state: running | blocked | completed | exited
+        /// New state: running | blocked | completed | exited, or released
+        /// (with --by: clear the block that agent raised, if it still stands)
         state: String,
         /// Short context for blocked (e.g. the permission prompt summary)
         #[arg(short, long)]
         message: Option<String>,
+        /// Which agent of the session reports (`main`, or a subagent id).
+        /// Another agent's `running` report leaves a block raised with --by
+        /// in place, so one agent's activity can't hide what another is
+        /// waiting on. That agent's next `running` (or `released`) report
+        /// clears it; reports without --by apply as before and clear every
+        /// block. `released` needs --by: without it, nothing changes.
+        #[arg(long)]
+        by: Option<String>,
     },
 
     /// Record what a task is about, shown as its topic line in `nibble agents` / `nibble status`

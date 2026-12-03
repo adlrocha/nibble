@@ -33,6 +33,9 @@ jobs:
       - name: Installer tests (one-command install)
         run: tests/install_test.sh
 
+      - name: Claude Code hook tests
+        run: tests/claude_hooks_test.sh
+
       # The one-command install (`curl … | bash`), fetching this commit: it
       # clones into ~/.local/share/nibble/src and runs that checkout's
       # install.sh, so the whole installer runs too.

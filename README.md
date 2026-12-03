@@ -35,7 +35,7 @@ What it aims for:
 | 15 | **Inject** | ops | `nibble inject <id> <msg>` — send a message directly into any sandbox agent's session |
 | 16 | **Web session inspector** | dx | `nibble web` — dark-mode browser UI (port 7878) for browsing/searching pi sessions, usage dashboard, conversation viewer; runs as `nibble-web.service`, Tailscale-reachable with token auth. See [docs/web.md](docs/web.md) |
 | 17 | **omp (oh-my-pi) support** | core | `--pi` runs upstream pi, `--omp` runs omp. Tasks are stored as `omp` or `pi`, not collapsed. Sandboxes mount both `~/.pi` and `~/.omp`; sessions are format-compatible and cross-resumable. `scripts/migrate-pi-to-omp.sh` migrates host config |
-| 18 | **Agent status panel** | core | `nibble status` live table fed by `nibble report status` hooks; traffic-light marks (`!` needs input, `●` working, `●` ready) with a width-aware legend, plus a dim per-agent topic line — the session's first prompt (`nibble report topic`, sent by the Claude UserPromptSubmit hook and the pi/omp `input` event; reset on `/clear`), falling back to the agent's zellij pane title when it says more than the repo name; `nibble agents` (zellij `Alt a`, floating) lists the agents whose panes are live in the current zellij session, and drops a row once its pane closes or returns to a shell; `1`-`9` then `a`-`z` (skipping `q`, which closes it) or `nibble goto` jumps focus to an agent's pane. Claude hooks (SessionStart → running, UserPromptSubmit/PostToolUse → working, PermissionRequest → blocked, Stop → idle, SessionEnd → exited) and the pi/omp extension (agent_start/settled/shutdown) report transitions. Every sandbox attach (including `--btw`) is its own tracked window task — concurrent windows on one sandbox never share or flap a row; the sandbox row mirrors the container. Status reports for unregistered IDs self-heal a placeholder row, so a lost `report start` can't make a session invisible. Launches without a wrapper (`claude -p`/`omp -p` in scripts, bare or `nibble sandbox bash` shells) are tracked too via a stable `claude-<session_id>` / `omp-<session_id>` task ID derived from the agent's own session — every session, host or sandbox, gets a row |
+| 18 | **Agent status panel** | core | `nibble status` live table fed by `nibble report status` hooks; traffic-light marks (`!` needs input, `●` working, `●` ready) with a width-aware legend, plus a dim per-agent topic line — the session's first prompt (`nibble report topic`, sent by the Claude UserPromptSubmit hook and the pi/omp `input` event; reset on `/clear`), falling back to the agent's zellij pane title when it says more than the repo name; `nibble agents` (zellij `Alt a`, floating) lists the agents whose panes are live in the current zellij session, and drops a row once its pane closes or returns to a shell; `1`-`9` then `a`-`z` (skipping `q`, which closes it) or `nibble goto` jumps focus to an agent's pane. Claude hooks (SessionStart → running, UserPromptSubmit/PreToolUse/PostToolUse/PostToolUseFailure → working, PreToolUse of AskUserQuestion/ExitPlanMode and PermissionRequest → blocked, SubagentStop → releases that subagent's block, Stop → idle, SessionEnd → exited; another agent's `working` never clears a block the main conversation or a subagent raised, while any report without `--by` (Stop, a new prompt, SessionEnd, …) clears every block) and the pi/omp extension (agent_start/settled/shutdown) report transitions. Every sandbox attach (including `--btw`) is its own tracked window task — concurrent windows on one sandbox never share or flap a row; the sandbox row mirrors the container. Status reports for unregistered IDs self-heal a placeholder row, so a lost `report start` can't make a session invisible. Launches without a wrapper (`claude -p`/`omp -p` in scripts, bare or `nibble sandbox bash` shells) are tracked too via a stable `claude-<session_id>` / `omp-<session_id>` task ID derived from the agent's own session — every session, host or sandbox, gets a row |
 | 19 | **Session recovery** | core | Eager task→session mapping via extension-reported `session-path`; interactive picker when attach finds multiple sessions for a repo; `session list` shows task links; runbook in [docs/session-recovery.md](docs/session-recovery.md) |
 | 20 | **Quota auto-continue** | ops | `nibble quota-watch` daemon detects subscription quota errors in claude/pi/omp transcripts, parks the task with a reset-time reason, and continues it automatically once the quota renews (zellij keystroke for live host panes, headless resume turn otherwise, sandbox containers restarted if down); `nibble-quota-watch.service`. See [docs/quota-watch.md](docs/quota-watch.md) |
 | 21 | **AI subscription dashboard** | dx | `nibble-agent-usage` writes Z.AI / Kimi / Grok quota records (limits, resets, plan, token burn from `token_usage`) into Omarchy's agents bar panel every 10 min; user-owned panel clone adds an Auth button per subscription and shrinks the provider chips. See [docs/agent-subscriptions.md](docs/agent-subscriptions.md) |
@@ -430,9 +430,19 @@ nibble prune
 ```
 
 Status transitions are reported by the Claude Code hooks (UserPromptSubmit /
-PostToolUse → running, PermissionRequest → blocked with the pending tool,
-Stop → idle, SessionEnd → exited) and by the pi/omp extension events
+PreToolUse / PostToolUse / PostToolUseFailure → running, except PreToolUse of
+AskUserQuestion → blocked "Question for you" and of ExitPlanMode → blocked
+"Plan ready for review"; PermissionRequest → blocked with the pending tool;
+SubagentStop → releases a block that subagent raised; Stop → idle;
+SessionEnd → exited) and by the pi/omp extension events
 (agent_start → running, agent_settled → completed, session_shutdown → exited).
+Each tool hook says which agent it fired in (`--by main` or the subagent's
+id); any report without `--by` (`SessionStart`, a new prompt, `Stop`,
+`StopFailure`, `SessionEnd`, quota-watch) is for the whole session and
+clears every block. Every agent's block is kept apart, and the row is blocked
+while any one stands; otherwise it shows the main conversation's state, so a
+subagent can neither hide a question the main conversation waits on nor make
+an idle session look busy.
 A blocked agent shows 🔴 with its attention reason at the top of the table —
 that's your "look at me now" signal when steering several agents at once.
 
@@ -657,6 +667,7 @@ environment if your system Python is externally managed.
 ```bash
 cargo test               # unit and integration tests
 tests/install_test.sh    # install.sh / uninstall.sh end-to-end (no real install)
+tests/claude_hooks_test.sh  # Claude Code hooks report the right status (needs jq)
 pytest -q tests/skills_sync_test.py  # skill sync and PR tests
 scripts/skills-lock.sh --check      # skill manifest drift
 cargo build         # dev build

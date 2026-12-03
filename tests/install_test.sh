@@ -260,7 +260,21 @@ touch "$WORK/home/.cache/nibble/session-search.json"
 for dir in "$WORK/home/.claude/skills" "$WORK/home/.nibble/skills" "$WORK/home/.pi/agent/skills"; do
     mkdir -p "$dir/inference-optimisation" "$dir/skill-distill" "$dir/third-party"
 done
+# Claude Code hooks, round trip: the installer adds nibble's entries next to
+# the user's own, and the uninstaller takes away exactly nibble's.
+cat > "$WORK/home/.claude/settings.json" <<'JSON'
+{"theme":"dark","hooks":{
+  "Stop":[{"hooks":[{"type":"command","command":"my-stop-sound"}]}],
+  "PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"my-guard"}]}]}}
+JSON
+HOME="$WORK/home" bash "$ROOT/scripts/setup-claude-hooks.sh" >/dev/null \
+    || fail "setup-claude-hooks.sh before uninstall"
+jq -e '[.hooks[][].hooks[].command | select(test("nibble rc "))] | length == 1' \
+    "$WORK/home/.claude/settings.json" >/dev/null || fail "no rc hook installed to remove"
 uninstall || fail "uninstall: $(cat "$WORK/out")"
+[ "$(jq -c '[.theme, [.hooks[][].hooks[].command], (.hooks | keys)]' "$WORK/home/.claude/settings.json")" \
+    = '["dark",["my-stop-sound","my-guard"],["PreToolUse","Stop"]]' ] \
+    || fail "uninstall hooks: $(cat "$WORK/home/.claude/settings.json")"
 for dir in "$WORK/home/.claude/skills" "$WORK/home/.nibble/skills" "$WORK/home/.pi/agent/skills"; do
     [ ! -e "$dir/inference-optimisation" ] || fail "uninstall left inference-optimisation in $dir"
     [ ! -e "$dir/skill-distill" ] || fail "uninstall left skill-distill in $dir"
