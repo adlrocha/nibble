@@ -961,15 +961,6 @@ step "Installing Claude Code hooks"
 
 mkdir -p "$HOME/.claude"
 
-# Pre-remove any existing nibble hooks so setup-claude-hooks.sh always
-# writes the latest version.
-if grep -q "AGENT_TASK_ID" "$CLAUDE_SETTINGS" 2>/dev/null; then
-    if command -v jq >/dev/null 2>&1; then
-        jq 'del(.hooks)' "$CLAUDE_SETTINGS" > "$CLAUDE_SETTINGS.tmp" \
-            && mv "$CLAUDE_SETTINGS.tmp" "$CLAUDE_SETTINGS"
-    fi
-fi
-
 # Prune the discontinued Baselight MCP entry left behind by older installs.
 if [ -f "$CLAUDE_SETTINGS" ] && command -v jq >/dev/null 2>&1 \
     && jq -e '.mcpServers.baselight' "$CLAUDE_SETTINGS" >/dev/null 2>&1; then
@@ -979,6 +970,17 @@ if [ -f "$CLAUDE_SETTINGS" ] && command -v jq >/dev/null 2>&1 \
 fi
 
 bash "$REPO_DIR/scripts/setup-claude-hooks.sh"
+
+# A running sandbox keeps the nibble binary it started with (mounted as a
+# file), while its Claude sessions read the hooks just written; an older
+# binary rejects their arguments, so that sandbox's status stops updating.
+if command -v podman >/dev/null 2>&1; then
+    RUNNING_SANDBOXES=$(podman ps --filter name=nibble- --format '{{.Names}}' 2>/dev/null || true)
+    if [ -n "$RUNNING_SANDBOXES" ]; then
+        warn "Restart these running sandboxes so they use the new nibble binary:"
+        printf '    %s\n' $RUNNING_SANDBOXES
+    fi
+fi
 
 # Slash commands nibble provides inside Claude Code (/nibble-rc).
 mkdir -p "$HOME/.claude/commands"

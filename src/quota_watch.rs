@@ -494,7 +494,15 @@ impl Watcher {
                     pending.attempts
                 );
                 self.remove_pending(&db, &tid);
-                let _ = crate::status::apply_report(&db, &tid, "blocked", Some(&reason));
+                let _ = crate::status::apply_report(
+                    &db,
+                    &tid,
+                    crate::status::StatusReport {
+                        state: "blocked",
+                        reason: Some(&reason),
+                        by: None,
+                    },
+                );
                 eprintln!("[quota-watch] {} {reason}", short(&tid));
                 continue;
             }
@@ -621,7 +629,15 @@ impl Watcher {
             None => {
                 self.remove_pending(&db, &task_id);
                 // Unblock; the agent's own hooks take over status tracking.
-                let _ = crate::status::apply_report(&db, &task_id, "running", None);
+                let _ = crate::status::apply_report(
+                    &db,
+                    &task_id,
+                    crate::status::StatusReport {
+                        state: "running",
+                        reason: None,
+                        by: None,
+                    },
+                );
             }
         }
     }
@@ -636,8 +652,16 @@ impl Watcher {
     ) -> Result<()> {
         db.kv_set(&pending_key(tid), &serde_json::to_string(pending)?)?;
         self.pendings.insert(tid.to_string(), pending.clone());
-        crate::status::apply_report(db, tid, state, Some(reason))
-            .context("updating task status")?;
+        crate::status::apply_report(
+            db,
+            tid,
+            crate::status::StatusReport {
+                state,
+                reason: Some(reason),
+                by: None,
+            },
+        )
+        .context("updating task status")?;
         Ok(())
     }
 
