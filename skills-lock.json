@@ -25,6 +25,14 @@
       "license": "MIT",
       "computedHash": "6932c1dc8b2c588f0303333b0772d5d0c062d86180a46e26a040eb0899cb548c"
     },
+    "nibble-browser": {
+      "source": "vendored:local",
+      "sourceType": "local",
+      "skillPath": "skills/nibble-browser/SKILL.md",
+      "version": "unpinned",
+      "license": "proprietary",
+      "computedHash": "a4bef5835162eeca615c0c8f4d57b085709528f855a8a91854e3c8df9138c463"
+    },
     "nibble-memory": {
       "source": "vendored:local",
       "sourceType": "local",
