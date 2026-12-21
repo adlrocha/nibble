@@ -94,29 +94,41 @@ wait 2–4 seconds after a click or navigation before reading.
 
 ## App playbooks
 
-Before exploring a named app from scratch, read `references/apps/<app>.md` (lower
-app slug; for example `references/apps/tuta.md`). If a playbook exists, follow
-its recipe but re-check its anchors against the live DOM before acting. If none
+Check for a playbook before exploring a named app from scratch, in this order:
+
+1. `~/.nibble/browser-playbooks/<app>.md` — agent-distilled playbooks. This
+   directory survives `./install.sh`, is shared by Claude Code, Pi and sandboxes,
+   and is where distilled recipes accumulate.
+2. `references/apps/<app>.md` relative to this skill directory — bundled recipes
+   shipped by `./install.sh` (for example `references/apps/tuta.md`).
+
+Use the lowercase app slug as the filename. If a playbook exists, follow its
+recipe but re-check its anchors against the live DOM before acting. If neither
 exists, explore from scratch, then distill what worked.
 
 Distillation rules:
 
 - After the first successful session on an app, write a draft playbook at
-  `references/apps/<app>.md` from `references/apps/_TEMPLATE.md` with
-  `verified: 1`. Keep only the stable recipe: entry URL, login/session
-  precondition, DOM anchors/selectors, extraction snippet and pitfalls.
-- On the next session that follows the recipe successfully, bump `verified: 2`
-  and refine any changed anchor. If the recipe fails, fix it and lower the count
-  until re-proven.
+  `~/.nibble/browser-playbooks/<app>.md` (create the directory if needed) from
+  `references/apps/_TEMPLATE.md` with `verified: 1`. Keep only the stable recipe:
+  entry URL, login/session precondition, DOM anchors/selectors, extraction
+  snippet and pitfalls.
+- On the next session that follows the recipe successfully, bump `verified` to 2
+  in that runtime file and refine any changed anchor. If the recipe fails, fix it
+  and lower the count until re-proven.
 - Never cache volatile values (counts, timestamps, message bodies, tokens,
   credentials, personal data) or selectors tied to a single mail/item; reference
   structural anchors instead.
 - Treat `verified: 1` as a hint to confirm against the live page; trust a recipe
   once `verified` is 2 or higher.
-- Add the app to the index below when its playbook is created.
+- Do not edit the installed skill directory: `install.sh` replaces it on every
+  install. When a runtime recipe proves stable and should ship to every agent,
+  copy it into `skills/nibble-browser/references/apps/<app>.md` in the
+  authoritative nibble checkout and open a PR.
+- Add the app to the bundled index below when you promote a recipe into the repo.
 
-| App | Playbook | Notes |
-|-----|----------|-------|
+| Bundled app | Playbook | Notes |
+|-------------|----------|-------|
 | Tuta webmail | `references/apps/tuta.md` | `app.tuta.com` login; inbox rows and shadow-DOM mail body |
 
 ## Typical Flow
@@ -150,5 +162,5 @@ browser navigate 1 'https://github.com/pulls'
   If it times out, Chromium may have crashed — check with `browser tabs`.
 - `browser page` / `browser eval` will fail if the tab ID is wrong. Always run
   `browser tabs` first to verify IDs.
-- If `websocat` install fails (no internet, wrong arch), `eval`/`click`/`navigate`
-  won't work. Read-only operations (`tabs`, `page`) still need `websocat`.
+- If `websocat` install fails (no internet, wrong arch), `page`/`eval`/`click`/`navigate`
+  won't work. `tabs` uses only `curl`.

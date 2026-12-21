@@ -35,7 +35,7 @@ skill for the commit/PR workflow.
 | `inference-optimisation` | Measure and improve local LLM serving performance. |
 | `skill-distill` | Turn a successful agent session into a reusable skill for another model. |
 | `nibble-memory` | Cross-session memory capture/search (pairs with the nibble-memory extension). |
-| `nibble-browser` | Drive the user's Chromium browser (never Brave) with CDP; app playbooks in `references/apps/` capture distilled recipes such as Tuta mail. |
+| `nibble-browser` | Drive the user's Chromium browser (never Brave) with CDP; bundled app playbooks in `references/apps/` and agent-distilled recipes in `~/.nibble/browser-playbooks/` capture patterns such as Tuta mail. |
 | `nibble-pr-review` | Track and review GitHub PRs where you're a reviewer. |
 | `nibble-sdlc` | Take a spec to a reviewed PR with nibble-review. |
 | `omarchy-migration` | Arch/Omarchy migration guidance. |

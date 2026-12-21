@@ -66,13 +66,25 @@ cdp_ws() {
     local params="${3:-}"
     require_websocat
     [ -n "$params" ] || params='{}'
-    local payload
+    local payload response
     if ! payload=$(jq -nc --arg method "$method" --argjson params "$params" \
         '{id:1, method:$method, params:$params}' 2>/dev/null); then
         echo "error: invalid CDP params for ${method}" >&2
         return 1
     fi
-    printf '%s\n' "$payload" | websocat --no-line -n1 "$ws_url" 2>/dev/null
+    if ! response=$(printf '%s\n' "$payload" | websocat --no-line -n1 "$ws_url" 2>/dev/null); then
+        echo "error: websocat failed for ${method}" >&2
+        return 1
+    fi
+    if [ -z "$response" ]; then
+        echo "error: no CDP response for ${method}" >&2
+        return 1
+    fi
+    if ! printf '%s' "$response" | jq -e . >/dev/null 2>&1; then
+        echo "error: invalid CDP response for ${method}" >&2
+        return 1
+    fi
+    printf '%s\n' "$response"
 }
 
 # Visible text from <body> plus every shadow root. Web apps such as Tuta render
@@ -102,6 +114,23 @@ PAGE_TEXT_JS='(() => {
   walk(document.body);
   return chunks.filter((c) => c.trim()).map((c) => c.trim()).join("\\n\\n").trim();
 })()'
+
+# Run Runtime.evaluate and print its value. Prints an error line and returns
+# non-zero for a protocol error or a JavaScript exception.
+# Usage: cdp_eval <wsUrl> <expression> [fallback]
+cdp_eval() {
+    local ws_url="$1"
+    local expr="$2"
+    local fallback="${3:-null}"
+    local params result
+    params=$(jq -nc --arg expr "$expr" '{expression:$expr,returnByValue:true}')
+    result=$(cdp_ws "$ws_url" "Runtime.evaluate" "$params") || return 1
+    if ! echo "$result" | jq -e '(.error == null) and (.result.exceptionDetails == null)' >/dev/null; then
+        echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "error: \(.result.exceptionDetails.exception.description // .result.exceptionDetails.text // "exception")" end' >&2
+        return 1
+    fi
+    echo "$result" | jq -r --arg fallback "$fallback" '( .result.result // {} ) | if has("value") then .value elif (.description) then .description else $fallback end'
+}
 
 # Resolve a tab id (numeric index from `browser tabs` or raw CDP targetId).
 # Returns the webSocketDebuggerUrl for that tab.
@@ -175,14 +204,7 @@ cmd_page() {
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
     local ws_url
     ws_url=$(resolve_tab_ws "$id")
-    local params result
-    params=$(jq -nc --arg expr "$PAGE_TEXT_JS" '{expression:$expr,returnByValue:true}')
-    result=$(cdp_ws "$ws_url" "Runtime.evaluate" "$params")
-    if ! echo "$result" | jq -e '(.error == null) and (.result.exceptionDetails == null)' >/dev/null; then
-        echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "error: \(.result.exceptionDetails.text // "exception")" end' >&2
-        return 1
-    fi
-    echo "$result" | jq -r '.result.result.value // "empty"'
+    cdp_eval "$ws_url" "$PAGE_TEXT_JS" "empty"
 }
 
 cmd_eval() {
@@ -192,14 +214,7 @@ cmd_eval() {
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
     local ws_url
     ws_url=$(resolve_tab_ws "$id")
-    local params result
-    params=$(jq -nc --arg expr "$js" '{expression:$expr,returnByValue:true}')
-    result=$(cdp_ws "$ws_url" "Runtime.evaluate" "$params")
-    if ! echo "$result" | jq -e '(.error == null) and (.result.exceptionDetails == null)' >/dev/null; then
-        echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "error: \(.result.exceptionDetails.text // "exception")" end' >&2
-        return 1
-    fi
-    echo "$result" | jq -r 'if (.result.result | has("value")) then .result.result.value else (.result.result.description // "null") end'
+    cdp_eval "$ws_url" "$js"
 }
 
 cmd_click() {
@@ -207,14 +222,10 @@ cmd_click() {
     local selector="${2:-}"
     [ -n "$id" ] && [ -n "$selector" ] || die "Usage: browser click <tab-id> <css-selector>"
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
-    local ws_url
+    local ws_url js
     ws_url=$(resolve_tab_ws "$id")
-    local js params result
     js="document.querySelector($(jq -nc --arg s "$selector" '$s')).click()"
-    params=$(jq -nc --arg expr "$js" '{expression:$expr,returnByValue:true}')
-    result=$(cdp_ws "$ws_url" "Runtime.evaluate" "$params")
-    if ! echo "$result" | jq -e '(.error == null) and (.result.exceptionDetails == null)' >/dev/null; then
-        echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "error: \(.result.exceptionDetails.text // "exception")" end' >&2
+    if ! cdp_eval "$ws_url" "$js" >/dev/null; then
         return 1
     fi
     echo "clicked"

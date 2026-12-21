@@ -61,7 +61,10 @@ case "$method" in
     Runtime.evaluate)
         expr="$(printf '%s' "$payload" | jq -r '.params.expression')"
         case "$expr" in
-            *throw-error*) jq -nc '{id:1,result:{result:{type:"object"},exceptionDetails:{text:"Uncaught"}}}' ;;
+            *throw-error*) jq -nc '{id:1,result:{result:{type:"object"},exceptionDetails:{text:"Uncaught",exception:{description:"ReferenceError: foo is not defined"}}}}' ;;
+            *proto-error*) jq -nc '{id:1,error:{code:-32000,message:"Cannot find context"}}' ;;
+            *empty-response*) true ;;
+            *empty-result*) jq -nc '{id:1,result:{}}' ;;
             *shadowRoot*) jq -nc --arg v $'Example page\n\nMAIL BODY' '{id:1,result:{result:{type:"string",value:$v}}}' ;;
             *document.title*) jq -nc '{id:1,result:{result:{type:"string",value:"Example page"}}}' ;;
             *click*) jq -nc '{id:1,result:{result:{type:"undefined"}}}' ;;
@@ -70,11 +73,14 @@ case "$method" in
         ;;
     Page.navigate)
         url="$(printf '%s' "$payload" | jq -r '.params.url')"
-        if [ "$url" = "https://broken.invalid" ]; then
-            jq -nc '{id:1,result:{frameId:"F1",errorText:"net::ERR_NAME_NOT_RESOLVED"}}'
-        else
-            jq -nc '{id:1,result:{frameId:"F1"}}'
-        fi
+        case "$url" in
+            https://broken.invalid)
+                jq -nc '{id:1,result:{frameId:"F1",errorText:"net::ERR_NAME_NOT_RESOLVED"}}' ;;
+            https://proto-error.invalid)
+                jq -nc '{id:1,error:{code:-32000,message:"Cannot find frame"}}' ;;
+            *)
+                jq -nc '{id:1,result:{frameId:"F1"}}' ;;
+        esac
         ;;
     *) jq -nc '{id:1,error:{code:-32601,message:"unknown method"}}' ;;
 esac
@@ -119,7 +125,14 @@ set -e
 [ "$status" -ne 0 ] || fail "navigate failure exited 0"
 printf '%s\n' "$out" | grep -q 'navigate failed: net::ERR_NAME_NOT_RESOLVED' \
     || fail "navigate failure message: '$out'"
-pass "navigate reports frame and DNS failure"
+set +e
+out="$(run_browser navigate 1 'https://proto-error.invalid' 2>&1)"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "navigate protocol error exited 0"
+printf '%s\n' "$out" | grep -q 'error: Cannot find frame' \
+    || fail "navigate protocol error message: '$out'"
+pass "navigate reports frame, DNS failure and protocol error"
 
 # page asks for shadow-root text as well as body text.
 out="$(run_browser page 1)"
@@ -129,14 +142,34 @@ jq -e '.params.expression | contains("shadowRoot") and contains("document.body.i
     || fail "page payload missing shadow-root traversal"
 pass "page includes shadow-root text"
 
-# Runtime.evaluate exceptions are errors, not silent nulls.
+# Runtime.evaluate exceptions and protocol errors are errors, not silent nulls.
 set +e
 out="$(run_browser eval 1 'throw-error' 2>&1)"
 status=$?
 set -e
 [ "$status" -ne 0 ] || fail "eval exception exited 0"
-printf '%s\n' "$out" | grep -q 'error: Uncaught' || fail "eval exception message: '$out'"
-pass "eval exception exits non-zero"
+printf '%s\n' "$out" | grep -q 'error: ReferenceError: foo is not defined' \
+    || fail "eval exception message: '$out'"
+set +e
+out="$(run_browser eval 1 'proto-error' 2>&1)"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "eval protocol error exited 0"
+printf '%s\n' "$out" | grep -q 'error: Cannot find context' \
+    || fail "eval protocol error message: '$out'"
+set +e
+out="$(run_browser eval 1 'empty-response' 2>&1)"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "empty CDP response exited 0"
+printf '%s\n' "$out" | grep -q 'error: no CDP response for Runtime.evaluate' \
+    || fail "empty CDP response message: '$out'"
+pass "eval exception, protocol error and empty response exit non-zero"
+
+# A result object without a value falls back instead of failing jq.
+out="$(run_browser eval 1 'empty-result')"
+[ "$out" = "null" ] || fail "empty result returned '$out'"
+pass "eval missing result falls back"
 
 # Unknown tab ids fail before sending any CDP command.
 rm -f "$PAYLOAD"
