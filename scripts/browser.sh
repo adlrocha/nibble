@@ -58,15 +58,50 @@ require_websocat() {
 
 # Send a CDP command over WebSocket and return the result.
 # Usage: cdp_ws <wsUrl> <json-method> [<json-params>]
+# params must be compact JSON: CDP parses a single message, and a pretty-printed
+# payload makes websocat send only its first line.
 cdp_ws() {
     local ws_url="$1"
     local method="$2"
-    local params="${3:-{}}"
+    local params="${3:-}"
     require_websocat
+    [ -n "$params" ] || params='{}'
     local payload
-    payload=$(printf '{"id":1,"method":"%s","params":%s}' "$method" "$params")
-    echo "$payload" | websocat --no-line -n1 "$ws_url" 2>/dev/null
+    if ! payload=$(jq -nc --arg method "$method" --argjson params "$params" \
+        '{id:1, method:$method, params:$params}' 2>/dev/null); then
+        echo "error: invalid CDP params for ${method}" >&2
+        return 1
+    fi
+    printf '%s\n' "$payload" | websocat --no-line -n1 "$ws_url" 2>/dev/null
 }
+
+# Visible text from <body> plus every shadow root. Web apps such as Tuta render
+# mail bodies inside a shadow DOM that document.body.innerText omits.
+PAGE_TEXT_JS='(() => {
+  const chunks = [document.body.innerText || document.body.textContent || ""];
+  const textOf = (root) => {
+    const parts = [];
+    const visit = (node) => {
+      if (node.nodeType === 3) { parts.push(node.textContent); return; }
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName.toLowerCase();
+      if (tag === "style" || tag === "script" || tag === "noscript") return;
+      if (typeof node.innerText === "string" && node.innerText.trim()) { parts.push(node.innerText); return; }
+      for (const child of node.childNodes) visit(child);
+    };
+    for (const child of root.childNodes) visit(child);
+    return parts.join("\\n").trim();
+  };
+  const walk = (root) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (!el.shadowRoot) continue;
+      chunks.push(textOf(el.shadowRoot));
+      walk(el.shadowRoot);
+    }
+  };
+  walk(document.body);
+  return chunks.filter((c) => c.trim()).map((c) => c.trim()).join("\\n\\n").trim();
+})()'
 
 # Resolve a tab id (numeric index from `browser tabs` or raw CDP targetId).
 # Returns the webSocketDebuggerUrl for that tab.
@@ -140,10 +175,14 @@ cmd_page() {
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
     local ws_url
     ws_url=$(resolve_tab_ws "$id")
-    local result
-    result=$(cdp_ws "$ws_url" "Runtime.evaluate" \
-        '{"expression":"document.body.innerText","returnByValue":true}')
-    echo "$result" | jq -r '.result.value // .error.message // "empty"'
+    local params result
+    params=$(jq -nc --arg expr "$PAGE_TEXT_JS" '{expression:$expr,returnByValue:true}')
+    result=$(cdp_ws "$ws_url" "Runtime.evaluate" "$params")
+    if ! echo "$result" | jq -e '(.error == null) and (.result.exceptionDetails == null)' >/dev/null; then
+        echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "error: \(.result.exceptionDetails.text // "exception")" end' >&2
+        return 1
+    fi
+    echo "$result" | jq -r '.result.result.value // "empty"'
 }
 
 cmd_eval() {
@@ -153,10 +192,14 @@ cmd_eval() {
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
     local ws_url
     ws_url=$(resolve_tab_ws "$id")
-    local result
-    result=$(cdp_ws "$ws_url" "Runtime.evaluate" \
-        "$(jq -n --arg expr "$js" '{"expression":$expr,"returnByValue":true}')")
-    echo "$result" | jq -r '.result.value // .result // .error.message // "null"'
+    local params result
+    params=$(jq -nc --arg expr "$js" '{expression:$expr,returnByValue:true}')
+    result=$(cdp_ws "$ws_url" "Runtime.evaluate" "$params")
+    if ! echo "$result" | jq -e '(.error == null) and (.result.exceptionDetails == null)' >/dev/null; then
+        echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "error: \(.result.exceptionDetails.text // "exception")" end' >&2
+        return 1
+    fi
+    echo "$result" | jq -r 'if (.result.result | has("value")) then .result.result.value else (.result.result.description // "null") end'
 }
 
 cmd_click() {
@@ -166,12 +209,15 @@ cmd_click() {
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
     local ws_url
     ws_url=$(resolve_tab_ws "$id")
-    local js
-    js="document.querySelector($(jq -n --arg s "$selector" '$s')).click()"
-    local result
-    result=$(cdp_ws "$ws_url" "Runtime.evaluate" \
-        "$(jq -n --arg expr "$js" '{"expression":$expr,"returnByValue":true}')")
-    echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "clicked" end'
+    local js params result
+    js="document.querySelector($(jq -nc --arg s "$selector" '$s')).click()"
+    params=$(jq -nc --arg expr "$js" '{expression:$expr,returnByValue:true}')
+    result=$(cdp_ws "$ws_url" "Runtime.evaluate" "$params")
+    if ! echo "$result" | jq -e '(.error == null) and (.result.exceptionDetails == null)' >/dev/null; then
+        echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "error: \(.result.exceptionDetails.text // "exception")" end' >&2
+        return 1
+    fi
+    echo "clicked"
 }
 
 cmd_navigate() {
@@ -181,9 +227,13 @@ cmd_navigate() {
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
     local ws_url
     ws_url=$(resolve_tab_ws "$id")
-    cdp_ws "$ws_url" "Page.navigate" \
-        "$(jq -n --arg url "$url" '{"url":$url}')" \
-        | jq -r '"navigated to \(.result.frameId // "unknown frame")"'
+    local params result
+    params=$(jq -nc --arg url "$url" '{url:$url}')
+    result=$(cdp_ws "$ws_url" "Page.navigate" "$params")
+    echo "$result" | jq -r 'if .error then "error: \(.error.message)" elif (.result.errorText) then "navigate failed: \(.result.errorText)" else "navigated to \(.result.frameId // "unknown frame")" end'
+    if echo "$result" | jq -e '.error or .result.errorText' >/dev/null; then
+        return 1
+    fi
 }
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────

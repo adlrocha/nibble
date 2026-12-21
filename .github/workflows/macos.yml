@@ -33,6 +33,9 @@ jobs:
       - name: Installer tests (one-command install)
         run: tests/install_test.sh
 
+      - name: Browser CDP command tests
+        run: tests/browser_test.sh
+
       - name: Claude Code hook tests
         run: tests/claude_hooks_test.sh
 
