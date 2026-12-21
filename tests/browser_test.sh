@@ -64,6 +64,7 @@ case "$method" in
             *ws-fail*) exit 1 ;;
             *bad-json*) echo 'not json' ;;
             *throw-error*) jq -nc '{id:1,result:{result:{type:"object"},exceptionDetails:{text:"Uncaught",exception:{description:"ReferenceError: foo is not defined"}}}}' ;;
+            *proto-error-no-message*) jq -nc '{id:1,error:{code:-32000}}' ;;
             *proto-error*) jq -nc '{id:1,error:{code:-32000,message:"Cannot find context"}}' ;;
             *empty-response*) true ;;
             *empty-result*) jq -nc '{id:1,result:{}}' ;;
@@ -161,6 +162,13 @@ set -e
 [ "$status" -ne 0 ] || fail "eval protocol error exited 0"
 printf '%s\n' "$out" | grep -q 'error: Cannot find context' \
     || fail "eval protocol error message: '$out'"
+set +e
+out="$(run_browser eval 1 'proto-error-no-message' 2>&1)"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "eval bare protocol error exited 0"
+printf '%s\n' "$out" | grep -q 'error: {"code":-32000}' \
+    || fail "eval bare protocol error message: '$out'"
 set +e
 out="$(run_browser eval 1 'empty-response' 2>&1)"
 status=$?

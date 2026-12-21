@@ -126,7 +126,7 @@ cdp_eval() {
     params=$(jq -nc --arg expr "$expr" '{expression:$expr,returnByValue:true}')
     result=$(cdp_ws "$ws_url" "Runtime.evaluate" "$params") || return 1
     if ! echo "$result" | jq -e '(.error == null) and (.result.exceptionDetails == null)' >/dev/null; then
-        echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "error: \(.result.exceptionDetails.exception.description // .result.exceptionDetails.text // "exception")" end' >&2
+        echo "$result" | jq -r 'if .error then "error: \(.error.message // (.error | tostring))" else "error: \(.result.exceptionDetails.exception.description // .result.exceptionDetails.text // "exception")" end' >&2
         return 1
     fi
     echo "$result" | jq -r --arg fallback "$fallback" '( .result.result // {} ) | if has("value") then .value elif (.description) then .description else $fallback end'
@@ -242,7 +242,7 @@ cmd_navigate() {
     params=$(jq -nc --arg url "$url" '{url:$url}')
     result=$(cdp_ws "$ws_url" "Page.navigate" "$params") || return 1
     if echo "$result" | jq -e '.error or .result.errorText' >/dev/null; then
-        echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "navigate failed: \(.result.errorText)" end' >&2
+        echo "$result" | jq -r 'if .error then "error: \(.error.message // (.error | tostring))" else "navigate failed: \(.result.errorText)" end' >&2
         return 1
     fi
     echo "$result" | jq -r '"navigated to \(.result.frameId // "unknown frame")"'
