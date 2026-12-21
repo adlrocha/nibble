@@ -61,6 +61,8 @@ case "$method" in
     Runtime.evaluate)
         expr="$(printf '%s' "$payload" | jq -r '.params.expression')"
         case "$expr" in
+            *ws-fail*) exit 1 ;;
+            *bad-json*) echo 'not json' ;;
             *throw-error*) jq -nc '{id:1,result:{result:{type:"object"},exceptionDetails:{text:"Uncaught",exception:{description:"ReferenceError: foo is not defined"}}}}' ;;
             *proto-error*) jq -nc '{id:1,error:{code:-32000,message:"Cannot find context"}}' ;;
             *empty-response*) true ;;
@@ -119,28 +121,30 @@ expect_one_line_payload
 jq -e '.method == "Page.navigate" and .params.url == "https://example.com"' "$PAYLOAD" >/dev/null \
     || fail "navigate payload malformed"
 set +e
-out="$(run_browser navigate 1 'https://broken.invalid' 2>&1)"
+out="$(run_browser navigate 1 'https://broken.invalid' 2>"$WORK/stderr.txt")"
 status=$?
 set -e
 [ "$status" -ne 0 ] || fail "navigate failure exited 0"
-printf '%s\n' "$out" | grep -q 'navigate failed: net::ERR_NAME_NOT_RESOLVED' \
-    || fail "navigate failure message: '$out'"
+[ -z "$out" ] || fail "navigate failure wrote stdout: '$out'"
+grep -q 'navigate failed: net::ERR_NAME_NOT_RESOLVED' "$WORK/stderr.txt" \
+    || fail "navigate failure message: $(cat "$WORK/stderr.txt")"
 set +e
-out="$(run_browser navigate 1 'https://proto-error.invalid' 2>&1)"
+out="$(run_browser navigate 1 'https://proto-error.invalid' 2>"$WORK/stderr.txt")"
 status=$?
 set -e
 [ "$status" -ne 0 ] || fail "navigate protocol error exited 0"
-printf '%s\n' "$out" | grep -q 'error: Cannot find frame' \
-    || fail "navigate protocol error message: '$out'"
-pass "navigate reports frame, DNS failure and protocol error"
+[ -z "$out" ] || fail "navigate protocol error wrote stdout: '$out'"
+grep -q 'error: Cannot find frame' "$WORK/stderr.txt" \
+    || fail "navigate protocol error message: $(cat "$WORK/stderr.txt")"
+pass "navigate reports frame, DNS and protocol errors on stderr"
 
 # page asks for shadow-root text as well as body text.
 out="$(run_browser page 1)"
 [ "$out" = $'Example page\n\nMAIL BODY' ] || fail "page returned '$out'"
 expect_one_line_payload
-jq -e '.params.expression | contains("shadowRoot") and contains("document.body.innerText")' "$PAYLOAD" >/dev/null \
-    || fail "page payload missing shadow-root traversal"
-pass "page includes shadow-root text"
+jq -e '.params.expression | contains("shadowRoot") and contains("document.body.innerText") and (contains("\\\\n") | not)' "$PAYLOAD" >/dev/null \
+    || fail "page payload missing shadow-root traversal or escapes newlines"
+pass "page includes shadow-root text with real newline escapes"
 
 # Runtime.evaluate exceptions and protocol errors are errors, not silent nulls.
 set +e
@@ -164,7 +168,21 @@ set -e
 [ "$status" -ne 0 ] || fail "empty CDP response exited 0"
 printf '%s\n' "$out" | grep -q 'error: no CDP response for Runtime.evaluate' \
     || fail "empty CDP response message: '$out'"
-pass "eval exception, protocol error and empty response exit non-zero"
+set +e
+out="$(run_browser eval 1 'ws-fail' 2>&1)"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "websocat failure exited 0"
+printf '%s\n' "$out" | grep -q 'error: websocat failed for Runtime.evaluate' \
+    || fail "websocat failure message: '$out'"
+set +e
+out="$(run_browser eval 1 'bad-json' 2>&1)"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "invalid CDP response exited 0"
+printf '%s\n' "$out" | grep -q 'error: invalid CDP response for Runtime.evaluate' \
+    || fail "invalid CDP response message: '$out'"
+pass "eval exception, protocol error, empty/invalid response and websocat failure exit non-zero"
 
 # A result object without a value falls back instead of failing jq.
 out="$(run_browser eval 1 'empty-result')"

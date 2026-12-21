@@ -102,7 +102,7 @@ PAGE_TEXT_JS='(() => {
       for (const child of node.childNodes) visit(child);
     };
     for (const child of root.childNodes) visit(child);
-    return parts.join("\\n").trim();
+    return parts.join("\n").trim();
   };
   const walk = (root) => {
     for (const el of root.querySelectorAll("*")) {
@@ -112,7 +112,7 @@ PAGE_TEXT_JS='(() => {
     }
   };
   walk(document.body);
-  return chunks.filter((c) => c.trim()).map((c) => c.trim()).join("\\n\\n").trim();
+  return chunks.filter((c) => c.trim()).map((c) => c.trim()).join("\n\n").trim();
 })()'
 
 # Run Runtime.evaluate and print its value. Prints an error line and returns
@@ -240,11 +240,12 @@ cmd_navigate() {
     ws_url=$(resolve_tab_ws "$id")
     local params result
     params=$(jq -nc --arg url "$url" '{url:$url}')
-    result=$(cdp_ws "$ws_url" "Page.navigate" "$params")
-    echo "$result" | jq -r 'if .error then "error: \(.error.message)" elif (.result.errorText) then "navigate failed: \(.result.errorText)" else "navigated to \(.result.frameId // "unknown frame")" end'
+    result=$(cdp_ws "$ws_url" "Page.navigate" "$params") || return 1
     if echo "$result" | jq -e '.error or .result.errorText' >/dev/null; then
+        echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "navigate failed: \(.result.errorText)" end' >&2
         return 1
     fi
+    echo "$result" | jq -r '"navigated to \(.result.frameId // "unknown frame")"'
 }
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────
