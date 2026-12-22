@@ -238,16 +238,352 @@ printf 'reference\n' >"$WORK/skill-source/example/references/guide.md"
 )
 pass "install refreshes complete skill directories"
 
+# Retiring the nibble agents panel (what installs before the retirement left
+# on a machine) stops and removes its timers and binaries, removes the panel
+# clone and hands the bar back to the stock widget, and deletes nibble's own
+# records and cache entries while keeping what Omarchy's collectors own. The
+# function is shared by the install path and sourced-uninstall path. The
+# piped pre-upgrade fallback lives inline in uninstall.sh and is tested below.
+cp "$ROOT/scripts/retire-agents-panel.sh" "$WORK/retire-agents-panel.sh"
+grep -q '^retire_agents_panel() {' "$WORK/retire-agents-panel.sh" || fail "shared retire_agents_panel helper is missing"
+awk '/^install_retirement_helper\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$INSTALLER" >"$WORK/install-retirement-helper.sh"
+grep -q '^install_retirement_helper() {' "$WORK/install-retirement-helper.sh" || fail "install.sh shared-helper installer is missing"
+grep -Fq "cp \"\$REPO_DIR/scripts/retire-agents-panel.sh\" \"\$BIN_DIR/nibble-retire-agents-panel.sh\"" "$WORK/install-retirement-helper.sh" \
+    || fail "install.sh does not install the shared helper for piped uninstalls"
+grep -Fq "source \"\$REPO_DIR/scripts/retire-agents-panel.sh\"" "$INSTALLER" || fail "install.sh does not source the shared helper"
+grep -Fq "source \"\$RETIRE_HELPER\"" "$ROOT/uninstall.sh" || fail "uninstall.sh does not source the shared helper"
+! grep -q -E 'scripts/agent-usage/|omarchy plugin clone|adlrocha\.agents/\*' "$INSTALLER" || fail "install.sh still installs the agents panel"
+
+# The whole PATH the function runs with: rm, and stubs that only record their
+# calls. Bare is a machine without systemd or the omarchy CLI, like macOS.
+AGENTS="$WORK/agents"
+for dir in "$AGENTS/stubs" "$AGENTS/bare"; do
+    mkdir -p "$dir"
+    ln -s "$(command -v rm)" "$dir/rm"
+done
+ln -s "$(command -v mv)" "$AGENTS/stubs/mv"
+ln -s "$(command -v cp)" "$AGENTS/stubs/cp"
+ln -s "$(command -v rmdir)" "$AGENTS/stubs/rmdir"
+mkdir -p "$AGENTS/cp-denied"
+cat >"$AGENTS/cp-denied/cp" <<'STUB'
+#!/bin/sh
+echo "cp: permission denied" >&2
+exit 1
+STUB
+chmod +x "$AGENTS/cp-denied/cp"
+# A copy to a read-only destination must be reported without aborting the
+# install; the checkout copy remains available for this run.
+cp_out=$(WORK="$WORK" ROOT="$ROOT" AGENTS="$AGENTS" bash -c '
+set -e
+warn() { echo "warn: $1"; }
+source "$WORK/install-retirement-helper.sh"
+REPO_DIR="$ROOT" BIN_DIR="$AGENTS/unwritable-bin" PATH="$AGENTS/cp-denied" install_retirement_helper
+source "$ROOT/scripts/retire-agents-panel.sh"
+declare -F retire_agents_panel >/dev/null
+') || fail "install helper copy failure aborted: $cp_out"
+grep -q '^warn: Could not install .*/nibble-retire-agents-panel.sh; piped uninstalls will use the compatibility cleanup$' <<<"$cp_out" \
+    || fail "install helper copy failure was not reported: $cp_out"
+pass "install.sh warns and continues when it cannot copy the shared helper"
+cat >"$AGENTS/stubs/systemctl" <<'STUB'
+#!/bin/sh
+# systemctl as the retirement uses it, logging its calls. SYSTEMCTL_STUB=fail:
+# no user session to reach.
+echo "$*" >>"$SYSTEMCTL_LOG"
+[ "${SYSTEMCTL_STUB:-}" != fail ] || exit 1
+STUB
+cat >"$AGENTS/stubs/omarchy" <<'STUB'
+#!/bin/sh
+# `omarchy plugin remove <id> --yes` as the real one answers once the clone is
+# gone. plain: not on bar; fail: no shell; leaves: reports success but leaves
+# the clone behind so the retirement's fallback can be checked.
+echo "$*" >>"$OMARCHY_LOG"
+[ "${OMARCHY_STUB:-restores}" != fail ] || { echo "omarchy-plugin-remove: no shell running" >&2; exit 1; }
+if [ "${OMARCHY_STUB:-restores}" = leaves ]; then
+    cp -R "$HOME/.config/omarchy/plugins/$3" "$HOME/.config/omarchy/plugins/.$3.bak" || exit 1
+    echo "Removed $3. Backup at: $HOME/.config/omarchy/plugins/.$3.bak"
+else
+    mv "$HOME/.config/omarchy/plugins/$3" "$HOME/.config/omarchy/plugins/.$3.bak" || exit 1
+    echo "Removed $3. Backup at: $HOME/.config/omarchy/plugins/.$3.bak"
+fi
+[ "${OMARCHY_STUB:-restores}" != restores ] || echo "Restored omarchy.agents."
+STUB
+chmod +x "$AGENTS/stubs/systemctl" "$AGENTS/stubs/omarchy"
+export SYSTEMCTL_LOG="$WORK/systemctl.log" OMARCHY_LOG="$WORK/omarchy.log"
+
+# A machine as installs before the retirement left it: Omarchy's own records
+# and cache entries sit next to nibble's.
+seed_agents_panel() {
+    local home="$1" name
+    mkdir -p "$home/.config/systemd/user" "$home/.local/bin" "$home/.config/omarchy/plugins/adlrocha.agents" \
+        "$home/.local/state/omarchy/agents/usage" "$home/.cache/omarchy/agent-usage" \
+        "$home/.local/state/nibble/market"
+    touch "$home/.local/state/nibble/market/market-history.jsonl"
+    for name in nibble-agent-usage nibble-market; do
+        touch "$home/.config/systemd/user/$name.service" "$home/.config/systemd/user/$name.timer" "$home/.local/bin/$name"
+    done
+    touch "$home/.local/bin/nibble-retire-agents-panel.sh"
+    touch "$home/.config/omarchy/plugins/adlrocha.agents/manifest.json"
+    for name in market budget claude codex kimi zai grok opencode; do
+        touch "$home/.local/state/omarchy/agents/usage/$name.json"
+    done
+    for name in kimi zai grok opencode; do touch "$home/.cache/omarchy/agent-usage/$name-limits.json"; done
+    touch "$home/.cache/omarchy/agent-usage/opencode-session-id" "$home/.cache/omarchy/agent-usage/market-prices.json" \
+        "$home/.cache/omarchy/agent-usage/kimi-limits-1e6f.json" "$home/.cache/omarchy/agent-usage/kimi-scan-387e.json" \
+        "$home/.cache/omarchy/agent-usage/zai-limits-1edcbe701e16ff27.json"
+}
+# Runs the extracted function with $1 as HOME and $2 as the whole PATH; $3 and
+# $4, when given, are XDG_STATE_HOME and XDG_CACHE_HOME. Without them the XDG
+# variables of the machine running the tests stay out, as uninstall() does.
+run_retire() {
+    (
+        unset XDG_STATE_HOME XDG_CACHE_HOME
+        [ -z "${3:-}" ] || export XDG_STATE_HOME="$3"
+        [ -z "${4:-}" ] || export XDG_CACHE_HOME="$4"
+        # Used indirectly by the sourced function.
+        # shellcheck disable=SC2329
+        ok() { echo "ok: $1"; }
+        # shellcheck disable=SC2329
+        warn() { echo "warn: $1"; }
+        # Generated from install.sh above.
+        # shellcheck disable=SC1091
+        source "$WORK/retire-agents-panel.sh"
+        HOME="$1" BIN_DIR="$1/.local/bin" SYSTEMD_DIR="$1/.config/systemd/user" PATH="$2" retire_agents_panel
+    )
+}
+
+# Omarchy's own records and cache entries, which must survive every run.
+OMARCHY_RECORDS=(claude codex kimi zai grok opencode)
+OMARCHY_CACHE=(kimi-limits-1e6f.json kimi-scan-387e.json zai-limits-1edcbe701e16ff27.json)
+# Everything nibble installed, which must be gone after every run.
+NIBBLE_LEFTOVERS=(.config/systemd/user/nibble-agent-usage.service .config/systemd/user/nibble-agent-usage.timer \
+    .config/systemd/user/nibble-market.service .config/systemd/user/nibble-market.timer \
+    .local/bin/nibble-agent-usage .local/bin/nibble-market .config/omarchy/plugins/adlrocha.agents \
+    .local/state/omarchy/agents/usage/market.json .local/state/omarchy/agents/usage/budget.json \
+    .local/state/nibble/market/market-history.jsonl \
+    .cache/omarchy/agent-usage/kimi-limits.json .cache/omarchy/agent-usage/zai-limits.json \
+    .cache/omarchy/agent-usage/grok-limits.json .cache/omarchy/agent-usage/opencode-limits.json \
+    .cache/omarchy/agent-usage/opencode-session-id .cache/omarchy/agent-usage/market-prices.json)
+
+: >"$WORK/systemctl.log"
+: >"$WORK/omarchy.log"
+HOME1="$AGENTS/home"
+seed_agents_panel "$HOME1"
+out=$(run_retire "$HOME1" "$AGENTS/stubs") || fail "retire: $out"
+[ -f "$HOME1/.local/bin/nibble-retire-agents-panel.sh" ] || fail "install retirement removed its shared helper"
+for path in "${NIBBLE_LEFTOVERS[@]}"; do
+    [ ! -e "$HOME1/$path" ] || fail "retire left $path"
+done
+for record in "${OMARCHY_RECORDS[@]}"; do
+    [ -e "$HOME1/.local/state/omarchy/agents/usage/$record.json" ] || fail "retire removed Omarchy's $record.json"
+done
+for file in "${OMARCHY_CACHE[@]}"; do
+    [ -e "$HOME1/.cache/omarchy/agent-usage/$file" ] || fail "retire removed Omarchy's $file"
+done
+[ "$(cat "$WORK/systemctl.log")" = "$(printf '%s\n' \
+    '--user disable --now nibble-agent-usage.timer' '--user stop nibble-agent-usage.service' \
+    '--user disable --now nibble-market.timer' '--user stop nibble-market.service' '--user daemon-reload')" ] \
+    || fail "systemctl calls: $(cat "$WORK/systemctl.log")"
+[ "$(cat "$WORK/omarchy.log")" = "plugin remove adlrocha.agents --yes" ] || fail "omarchy calls: $(cat "$WORK/omarchy.log")"
+grep -q 'stock omarchy.agents widget is back on the bar' <<<"$out" || fail "bar message: $out"
+[ ! -d "$HOME1/.local/state/nibble/market" ] || fail "retire left nibble's empty market state directory"
+[ ! -d "$HOME1/.local/state/nibble" ] || fail "retire left nibble's empty state directory"
+pass "retiring the agents panel removes what nibble installed and hands the bar back"
+
+out=$(run_retire "$HOME1" "$AGENTS/stubs") || fail "second retire: $out"
+[ -z "$out" ] || fail "a second run said: $out"
+[ "$(awk 'END { print NR }' "$WORK/systemctl.log")" = 5 ] || fail "a second run called systemctl again"
+[ "$(awk 'END { print NR }' "$WORK/omarchy.log")" = 1 ] || fail "a second run called omarchy again"
+mkdir -p "$AGENTS/clean"
+out=$(run_retire "$AGENTS/clean" "$AGENTS/stubs") || fail "clean retire: $out"
+[ -z "$out" ] || fail "a machine that never had it got: $out"
+for dir in .config .local .cache; do
+    [ ! -e "$AGENTS/clean/$dir" ] || fail "a clean machine gained $dir"
+done
+pass "a second run, or a machine that never had it, does nothing"
+
+HOME2="$AGENTS/home-no-shell"
+seed_agents_panel "$HOME2"
+out=$(OMARCHY_STUB=fail run_retire "$HOME2" "$AGENTS/stubs") || fail "retire without a shell: $out"
+[ -d "$HOME2/.config/omarchy/plugins/adlrocha.agents" ] || fail "a failed removal lost the clone"
+grep -q '^warn: Could not remove the adlrocha.agents panel clone: omarchy-plugin-remove: no shell running. Run: omarchy plugin remove adlrocha.agents --yes$' <<<"$out" \
+    || fail "warning: $out"
+[ ! -e "$HOME2/.local/state/omarchy/agents/usage/market.json" ] || fail "a failed removal stopped the rest"
+pass "a shell that cannot be reached keeps the clone, says how to remove it, and the rest still goes"
+
+HOME3="$AGENTS/home-off-bar"
+seed_agents_panel "$HOME3"
+out=$(OMARCHY_STUB=plain run_retire "$HOME3" "$AGENTS/stubs") || fail "retire off the bar: $out"
+grep -q '^ok: Removed the adlrocha.agents panel clone$' <<<"$out" || fail "off-bar message: $out"
+! grep -q 'back on the bar' <<<"$out" || fail "claimed the bar changed: $out"
+[ ! -d "$HOME3/.config/omarchy/plugins/adlrocha.agents" ] || fail "off-bar removal left the clone"
+pass "a clone that was not on the bar is removed without claiming the bar changed"
+
+HOME3B="$AGENTS/home-cli-left-clone"
+seed_agents_panel "$HOME3B"
+out=$(OMARCHY_STUB=leaves run_retire "$HOME3B" "$AGENTS/stubs") || fail "retire with a surviving clone: $out"
+[ ! -d "$HOME3B/.config/omarchy/plugins/adlrocha.agents" ] || fail "successful CLI removal left the clone"
+[ -d "$HOME3B/.config/omarchy/plugins/.adlrocha.agents.bak" ] || fail "fallback removed or lost the CLI's backup"
+grep -q '^ok: Removed leftover ' <<<"$out" || fail "fallback did not report the leftover clone: $out"
+pass "a successful omarchy removal that leaves the clone behind is cleaned up without removing its backup"
+
+HOME4="$AGENTS/home-bare"
+seed_agents_panel "$HOME4"
+out=$(run_retire "$HOME4" "$AGENTS/bare") || fail "retire without systemd or omarchy: $out"
+for path in .config/systemd/user/nibble-agent-usage.timer .config/systemd/user/nibble-market.service \
+    .local/bin/nibble-market .config/omarchy/plugins/adlrocha.agents .local/state/omarchy/agents/usage/market.json \
+    .cache/omarchy/agent-usage/kimi-limits.json; do
+    [ ! -e "$HOME4/$path" ] || fail "bare retire left $path"
+done
+grep -q "^ok: Removed $HOME4/.config/omarchy/plugins/adlrocha.agents$" <<<"$out" || fail "bare message: $out"
+pass "without systemd or the omarchy CLI the files still go"
+
+HOME5="$AGENTS/home-xdg"
+seed_agents_panel "$HOME5"
+rm "$HOME5/.config/systemd/user/nibble-agent-usage.service" "$HOME5/.config/systemd/user/nibble-agent-usage.timer" \
+    "$HOME5/.config/systemd/user/nibble-market.service"
+mkdir -p "$AGENTS/xdg-state/omarchy/agents/usage" "$AGENTS/xdg-cache/omarchy/agent-usage" \
+    "$AGENTS/xdg-state/nibble/market"
+touch "$AGENTS/xdg-state/omarchy/agents/usage/market.json" "$AGENTS/xdg-state/omarchy/agents/usage/kimi.json" \
+    "$AGENTS/xdg-cache/omarchy/agent-usage/kimi-limits.json" \
+    "$AGENTS/xdg-state/nibble/market/market-history.jsonl"
+: >"$WORK/systemctl.log"
+out=$(run_retire "$HOME5" "$AGENTS/stubs" "$AGENTS/xdg-state" "$AGENTS/xdg-cache") || fail "retire with XDG dirs: $out"
+[ ! -e "$AGENTS/xdg-state/omarchy/agents/usage/market.json" ] || fail "XDG market.json stayed"
+[ -e "$AGENTS/xdg-state/omarchy/agents/usage/kimi.json" ] || fail "XDG kimi.json went"
+[ ! -e "$AGENTS/xdg-cache/omarchy/agent-usage/kimi-limits.json" ] || fail "XDG cache stayed"
+[ ! -e "$AGENTS/xdg-state/nibble/market/market-history.jsonl" ] || fail "XDG market history stayed"
+[ -e "$HOME5/.local/state/omarchy/agents/usage/market.json" ] || fail "retire ignored XDG_STATE_HOME"
+[ -e "$HOME5/.local/state/nibble/market/market-history.jsonl" ] || fail "retire removed default market history while XDG_STATE_HOME was set"
+[ "$(cat "$WORK/systemctl.log")" = "$(printf '%s\n' \
+    '--user disable --now nibble-market.timer' '--user stop nibble-market.service' '--user daemon-reload')" ] \
+    || fail "lone timer systemctl calls: $(cat "$WORK/systemctl.log")"
+pass "records and cache follow the XDG dirs, and a lone timer file is enough"
+
+HOME6="$AGENTS/home-service-only"
+seed_agents_panel "$HOME6"
+rm "$HOME6/.config/systemd/user/nibble-agent-usage.timer"
+: >"$WORK/systemctl.log"
+out=$(run_retire "$HOME6" "$AGENTS/stubs") || fail "retire with a lone service file: $out"
+[ "$(cat "$WORK/systemctl.log")" = "$(printf '%s\n' '--user stop nibble-agent-usage.service' \
+    '--user disable --now nibble-market.timer' '--user stop nibble-market.service' '--user daemon-reload')" ] \
+    || fail "lone service systemctl calls: $(cat "$WORK/systemctl.log")"
+[ ! -e "$HOME6/.config/systemd/user/nibble-agent-usage.service" ] || fail "the lone service file stayed"
+pass "a lone service file is stopped and removed without disabling a timer that never existed"
+
+HOME7="$AGENTS/home-no-session"
+seed_agents_panel "$HOME7"
+: >"$WORK/systemctl.log"
+out=$(SYSTEMCTL_STUB=fail run_retire "$HOME7" "$AGENTS/stubs") || fail "retire without a systemd session: $out"
+[ "$(grep -c '^warn: ' <<<"$out")" = 2 ] || fail "expected the two timer warnings, got: $out"
+for name in nibble-agent-usage nibble-market; do
+    grep -q "^warn: Could not stop $name.timer. Run: systemctl --user disable --now $name.timer$" <<<"$out" || fail "timer warning: $out"
+done
+[ ! -e "$HOME7/.config/systemd/user/nibble-agent-usage.timer" ] || fail "a failed stop kept the unit file"
+pass "a timer systemd will not stop is reported with the command to run, and its files still go"
+
+# A directory that refuses writes keeps its files; the rest still goes.
+HOME8="$AGENTS/home-locked"
+seed_agents_panel "$HOME8"
+rm "$HOME8/.local/state/omarchy/agents/usage/budget.json"
+chmod a-w "$HOME8/.config/systemd/user" "$HOME8/.local/state/omarchy/agents/usage"
+out=$(
+    run_retire "$HOME8" "$AGENTS/stubs"
+    rc=$?
+    chmod u+w "$HOME8/.config/systemd/user" "$HOME8/.local/state/omarchy/agents/usage"
+    exit "$rc"
+) || fail "retire with locked directories: $out"
+[ -e "$HOME8/.config/systemd/user/nibble-agent-usage.service" ] || fail "a read-only directory lost its unit file"
+[ -e "$HOME8/.local/state/omarchy/agents/usage/market.json" ] || fail "a read-only directory lost its market record"
+[ "$(grep -c '^warn: Could not remove ' <<<"$out")" = 5 ] || fail "expected five removal warnings, got: $out"
+! grep -q '^ok: Removed the nibble-' <<<"$out" || fail "claimed a removal that failed: $out"
+! grep -q "^ok: Removed $HOME8/.local/state/omarchy/agents/usage/market.json$" <<<"$out" || fail "claimed the market record was removed: $out"
+[ ! -e "$HOME8/.local/bin/nibble-agent-usage" ] || fail "a failed removal stopped the rest"
+pass "an unremovable unit or record is reported, not claimed, and the install retirement carries on"
+
+# The retired feature is gone from the repository, and what belonged to
+# `nibble usage pricing` stayed.
+for path in scripts/agent-usage scripts/omarchy docs/agent-subscriptions.md docs/market.md; do
+    [ ! -e "$ROOT/$path" ] || fail "$path is still in the repository"
+done
+! grep -q -E 'nibble-agent-usage|nibble-market|AI subscription dashboard|Market token prices|docs/market\.md|agent-subscriptions' "$ROOT/README.md" \
+    || fail "README.md still lists the retired feature"
+awk '/^PRICING_DIR=/ { copying=1 } copying { print } copying && /^fi$/ { exit }' "$INSTALLER" >"$WORK/pricing-stub.sh"
+grep -q "^ *cat > \"\$PRICING_FILE\" << 'PRICING'$" "$WORK/pricing-stub.sh" || fail "the pricing stub is no longer seeded in install.sh"
+seed_pricing() (
+    # shellcheck disable=SC2329
+    ok() { :; }
+    # Generated from install.sh above.
+    # shellcheck disable=SC1091
+    source "$WORK/pricing-stub.sh"
+)
+mkdir -p "$AGENTS/pricing-home"
+out=$(HOME="$AGENTS/pricing-home" seed_pricing) || fail "pricing stub: $out"
+head -n 1 "$AGENTS/pricing-home/.nibble/pricing.toml" | grep -q 'nibble usage pricing overrides' || fail "pricing stub content"
+printf 'mine\n' >"$AGENTS/pricing-home/.nibble/pricing.toml"
+out=$(HOME="$AGENTS/pricing-home" seed_pricing) || fail "second pricing stub: $out"
+[ "$(cat "$AGENTS/pricing-home/.nibble/pricing.toml")" = mine ] || fail "the pricing stub overwrote the user's overrides"
+pass "the retired feature is gone from the repository and the pricing stub is still seeded"
+
 # uninstall.sh deletes the managed checkout and nothing else. It runs with a
 # throwaway HOME and stubs for the commands that reach system state.
 STUBS="$WORK/stubs"
 mkdir -p "$STUBS" "$WORK/home"
-for cmd in systemctl podman nibble; do printf '#!/bin/sh\nexit 0\n' >"$STUBS/$cmd" && chmod +x "$STUBS/$cmd"; done
-# Runs uninstall.sh ($1, default this repository's) like a user would.
+for cmd in podman nibble; do printf '#!/bin/sh\nexit 0\n' >"$STUBS/$cmd" && chmod +x "$STUBS/$cmd"; done
+# systemctl logs its calls, so the retirement's can be checked in order.
+cp "$AGENTS/stubs/systemctl" "$STUBS/systemctl"
+# omarchy too: `omarchy plugin remove` reaches the running shell over IPC
+# whatever HOME it is given, so the real one would change the real bar.
+cp "$AGENTS/stubs/omarchy" "$STUBS/omarchy"
+: >"$WORK/omarchy.log"
+# Runs uninstall.sh ($1, default this repository's) like a user would, with
+# UNINSTALL_PATH in place of the stubs plus the caller's PATH when it is set,
+# and UNINSTALL_XDG_STATE and UNINSTALL_XDG_CACHE as the XDG dirs when set.
 uninstall() {
-    env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME HOME="$WORK/home" PATH="$STUBS:$PATH" \
+    local env_args=(-u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME)
+    if [ -n "${UNINSTALL_XDG_STATE:-}" ]; then
+        env_args=("${env_args[@]}" XDG_STATE_HOME="$UNINSTALL_XDG_STATE" XDG_CACHE_HOME="$UNINSTALL_XDG_CACHE")
+    fi
+    env "${env_args[@]}" HOME="$WORK/home" PATH="${UNINSTALL_PATH:-$STUBS:$PATH}" \
         bash "${1:-$ROOT/uninstall.sh}" </dev/null >"$WORK/out" 2>&1
 }
+# The last run's output without its colors.
+plain() {
+    local esc
+    esc=$(printf '\033')
+    sed "s/${esc}\\[[0-9;]*m//g" "$WORK/out"
+}
+# A PATH with everything on the caller's under its own name except what
+# matches $2, for machines without some of the commands uninstall.sh calls.
+link_path_without() {
+    local target="$1" excluded="$2" dir exe name
+    mkdir -p "$target"
+    IFS=: read -r -a path_dirs <<<"$PATH"
+    for dir in "${path_dirs[@]}"; do
+        for exe in "$dir"/*; do
+            name="${exe##*/}"
+            [[ $name =~ $excluded ]] && continue
+            if [ -f "$exe" ] && [ -x "$exe" ] && [ ! -e "$target/$name" ]; then
+                ln -s "$exe" "$target/$name"
+            fi
+        done
+    done
+    return 0
+}
+# Without the omarchy CLI, with systemd, podman and nibble stubbed; and
+# without systemd too, as on a Mac.
+NO_OMARCHY="$WORK/path-no-omarchy"
+link_path_without "$NO_OMARCHY" '^(omarchy|systemctl|podman|nibble)'
+for cmd in systemctl podman nibble; do cp "$STUBS/$cmd" "$NO_OMARCHY/"; done
+NO_SYSTEMD="$WORK/path-no-systemd"
+link_path_without "$NO_SYSTEMD" '^(omarchy|systemctl|podman|nibble)'
+for cmd in podman nibble; do cp "$STUBS/$cmd" "$NO_SYSTEMD/"; done
+# Both paths are checked before anything runs on them.
+[ "$(PATH="$STUBS:$PATH" command -v omarchy)" = "$STUBS/omarchy" ] || fail "the stubbed PATH does not shadow omarchy"
+for dir in "$NO_OMARCHY" "$NO_SYSTEMD"; do
+    PATH="$dir" command -v omarchy >/dev/null && fail "$dir still finds omarchy"
+    PATH="$dir" command -v rm >/dev/null || fail "$dir lost rm"
+done
+PATH="$NO_SYSTEMD" command -v systemctl >/dev/null && fail "$NO_SYSTEMD still finds systemctl"
 [ -f "$NIBBLE_SRC_DIR/.git/nibble-installer-managed" ] || fail "no managed checkout to uninstall"
 # What `nibble cron` leaves behind goes too.
 mkdir -p "$WORK/home/.config/nibble" "$WORK/home/.local/state/nibble/cron"
@@ -260,6 +596,9 @@ touch "$WORK/home/.cache/nibble/session-search.json"
 for dir in "$WORK/home/.claude/skills" "$WORK/home/.nibble/skills" "$WORK/home/.pi/agent/skills"; do
     mkdir -p "$dir/inference-optimisation" "$dir/skill-distill" "$dir/third-party"
 done
+# So does the retired agents panel integration, except what Omarchy's own
+# collectors own.
+seed_agents_panel "$WORK/home"
 # Claude Code hooks, round trip: the installer adds nibble's entries next to
 # the user's own, and the uninstaller takes away exactly nibble's.
 cat > "$WORK/home/.claude/settings.json" <<'JSON'
@@ -271,6 +610,7 @@ HOME="$WORK/home" bash "$ROOT/scripts/setup-claude-hooks.sh" >/dev/null \
     || fail "setup-claude-hooks.sh before uninstall"
 jq -e '[.hooks[][].hooks[].command | select(test("nibble rc "))] | length == 1' \
     "$WORK/home/.claude/settings.json" >/dev/null || fail "no rc hook installed to remove"
+: >"$WORK/systemctl.log"
 uninstall || fail "uninstall: $(cat "$WORK/out")"
 [ "$(jq -c '[.theme, [.hooks[][].hooks[].command], (.hooks | keys)]' "$WORK/home/.claude/settings.json")" \
     = '["dark",["my-stop-sound","my-guard"],["PreToolUse","Stop"]]' ] \
@@ -285,6 +625,24 @@ done
 [ ! -e "$WORK/home/.cache/nibble/session-search.json" ] || fail "uninstall left the session search cache"
 [ ! -e "$WORK/home/.config/nibble" ] || fail "uninstall left cron's secrets: $(ls -A "$WORK/home/.config/nibble")"
 [ ! -e "$WORK/home/.local/state/nibble" ] || fail "uninstall left cron's state"
+for path in "${NIBBLE_LEFTOVERS[@]}"; do
+    [ ! -e "$WORK/home/$path" ] || fail "uninstall left $path"
+done
+[ ! -e "$WORK/home/.local/bin/nibble-retire-agents-panel.sh" ] || fail "uninstall left the shared retirement helper"
+for record in "${OMARCHY_RECORDS[@]}"; do
+    [ -e "$WORK/home/.local/state/omarchy/agents/usage/$record.json" ] || fail "uninstall removed Omarchy's $record.json"
+done
+for file in "${OMARCHY_CACHE[@]}"; do
+    [ -e "$WORK/home/.cache/omarchy/agent-usage/$file" ] || fail "uninstall removed Omarchy's $file"
+done
+# The retirement is the last thing in uninstall.sh to talk to systemd.
+[ "$(tail -n 5 "$WORK/systemctl.log")" = "$(printf '%s\n' \
+    '--user disable --now nibble-agent-usage.timer' '--user stop nibble-agent-usage.service' \
+    '--user disable --now nibble-market.timer' '--user stop nibble-market.service' '--user daemon-reload')" ] \
+    || fail "uninstall systemctl calls: $(tail -n 8 "$WORK/systemctl.log")"
+[ -d "$WORK/home/.config/omarchy/plugins/.adlrocha.agents.bak" ] || fail "uninstall did not go through omarchy plugin remove"
+[ "$(cat "$WORK/omarchy.log")" = "plugin remove adlrocha.agents --yes" ] || fail "omarchy calls: $(cat "$WORK/omarchy.log")"
+grep -q 'stock omarchy.agents widget is back on the bar' "$WORK/out" || fail "bar message: $(cat "$WORK/out")"
 [ ! -e "$NIBBLE_SRC_DIR" ] || fail "uninstall left the managed checkout"
 [ ! -e "$(dirname "$NIBBLE_SRC_DIR")" ] || fail "uninstall left the empty parent directory"
 grep -q "$ROOT/install.sh" "$WORK/out" || fail "a clone's reinstall hint: $(cat "$WORK/out")"
@@ -295,6 +653,162 @@ uninstall || fail "uninstall with a clone: $(cat "$WORK/out")"
 [ -f "$NIBBLE_SRC_DIR/Cargo.toml" ] || fail "uninstall deleted a clone it didn't create"
 grep -q "not created by install.sh" "$WORK/out" || fail "keep message: $(cat "$WORK/out")"
 pass "uninstall.sh removes the managed checkout and keeps any other"
+
+# Without the omarchy CLI there is no bar to restore: the clone simply goes.
+: >"$WORK/omarchy.log"
+rm -rf "$WORK/home/.config/omarchy"
+seed_agents_panel "$WORK/home"
+UNINSTALL_PATH="$NO_OMARCHY" uninstall || fail "uninstall without the omarchy CLI: $(cat "$WORK/out")"
+[ ! -s "$WORK/omarchy.log" ] || fail "uninstall reached omarchy without it on the PATH"
+[ ! -d "$WORK/home/.config/omarchy/plugins/adlrocha.agents" ] || fail "uninstall without omarchy left the panel clone"
+[ ! -d "$WORK/home/.config/omarchy/plugins/.adlrocha.agents.bak" ] || fail "uninstall without omarchy went through omarchy"
+grep -qF "Removed $WORK/home/.config/omarchy/plugins/adlrocha.agents" "$WORK/out" || fail "message: $(cat "$WORK/out")"
+pass "uninstall.sh removes the panel clone itself when the omarchy CLI is not there"
+
+# With the CLI there but no shell to reach, the clone stays and the message
+# says what to run; the rest still goes.
+rm -rf "$WORK/home/.config/omarchy"
+seed_agents_panel "$WORK/home"
+OMARCHY_STUB=fail uninstall || fail "uninstall without a shell: $(cat "$WORK/out")"
+out=$(plain)
+[ -d "$WORK/home/.config/omarchy/plugins/adlrocha.agents" ] || fail "a failed removal lost the clone"
+grep -q 'Could not remove the adlrocha.agents panel clone: omarchy-plugin-remove: no shell running. Run: omarchy plugin remove adlrocha.agents --yes' <<<"$out" \
+    || fail "warning: $out"
+[ ! -e "$WORK/home/.local/bin/nibble-market" ] || fail "a failed removal stopped the rest"
+pass "uninstall.sh keeps the clone when the shell cannot be reached and says what to run"
+
+# A clone that was not on the bar goes without claiming the bar changed.
+rm -rf "$WORK/home/.config/omarchy"
+seed_agents_panel "$WORK/home"
+OMARCHY_STUB=plain uninstall || fail "uninstall off the bar: $(cat "$WORK/out")"
+out=$(plain)
+grep -q 'Removed the adlrocha.agents panel clone$' <<<"$out" || fail "off-bar message: $out"
+! grep -q 'back on the bar' <<<"$out" || fail "claimed the bar changed: $out"
+[ ! -d "$WORK/home/.config/omarchy/plugins/adlrocha.agents" ] || fail "off-bar removal left the clone"
+pass "uninstall.sh removes a clone that was not on the bar without claiming the bar changed"
+
+# If Omarchy reports success but leaves the clone live, remove only that live
+# copy and keep the hidden backup it created.
+rm -rf "$WORK/home/.config/omarchy"
+seed_agents_panel "$WORK/home"
+OMARCHY_STUB=leaves uninstall || fail "uninstall with a surviving clone: $(cat "$WORK/out")"
+out=$(plain)
+[ ! -d "$WORK/home/.config/omarchy/plugins/adlrocha.agents" ] || fail "successful CLI removal left the clone"
+[ -d "$WORK/home/.config/omarchy/plugins/.adlrocha.agents.bak" ] || fail "fallback removed or lost the CLI's backup"
+grep -q 'Removed leftover ' <<<"$out" || fail "fallback did not report the leftover clone: $out"
+pass "uninstall.sh removes a clone left behind after successful omarchy removal"
+
+# Records and cache follow the XDG dirs, and the default places are left.
+rm -rf "$WORK/home/.config/omarchy"
+seed_agents_panel "$WORK/home"
+mkdir -p "$WORK/xdg-state/omarchy/agents/usage" "$WORK/xdg-cache/omarchy/agent-usage" \
+    "$WORK/xdg-state/nibble/market"
+touch "$WORK/xdg-state/omarchy/agents/usage/market.json" "$WORK/xdg-state/omarchy/agents/usage/kimi.json" \
+    "$WORK/xdg-cache/omarchy/agent-usage/kimi-limits.json" \
+    "$WORK/xdg-state/nibble/market/market-history.jsonl"
+UNINSTALL_XDG_STATE="$WORK/xdg-state" UNINSTALL_XDG_CACHE="$WORK/xdg-cache" uninstall || fail "uninstall with XDG dirs: $(cat "$WORK/out")"
+out=$(plain)
+[ ! -e "$WORK/xdg-state/omarchy/agents/usage/market.json" ] || fail "XDG market.json stayed"
+[ -e "$WORK/xdg-state/omarchy/agents/usage/kimi.json" ] || fail "XDG kimi.json went"
+[ ! -e "$WORK/xdg-cache/omarchy/agent-usage/kimi-limits.json" ] || fail "XDG cache stayed"
+[ ! -e "$WORK/xdg-state/nibble/market/market-history.jsonl" ] || fail "XDG market history stayed"
+[ -e "$WORK/home/.local/state/omarchy/agents/usage/market.json" ] || fail "uninstall ignored XDG_STATE_HOME"
+[ -e "$WORK/home/.local/state/nibble/market/market-history.jsonl" ] || fail "uninstall removed default market history while XDG_STATE_HOME was set"
+pass "uninstall.sh follows the XDG dirs for records and cache"
+
+# A lone service file is stopped without disabling a timer that never
+# existed, and with everything already gone a later run says nothing about it.
+rm -rf "$WORK/home/.config/omarchy" "$WORK/home/.config/systemd" "$WORK/home/.local/bin" \
+    "$WORK/home/.local/state/omarchy" "$WORK/home/.cache/omarchy"
+seed_agents_panel "$WORK/home"
+rm "$WORK/home/.config/systemd/user/nibble-agent-usage.timer" "$WORK/home/.config/systemd/user/nibble-market.timer" \
+    "$WORK/home/.config/systemd/user/nibble-market.service"
+: >"$WORK/systemctl.log"
+uninstall || fail "uninstall with a lone service file: $(cat "$WORK/out")"
+out=$(plain)
+[ "$(tail -n 2 "$WORK/systemctl.log")" = "$(printf '%s\n' '--user stop nibble-agent-usage.service' '--user daemon-reload')" ] \
+    || fail "lone service systemctl calls: $(tail -n 5 "$WORK/systemctl.log")"
+! grep -q -E 'nibble-(agent-usage|market)\.timer' "$WORK/systemctl.log" || fail "a timer that never existed was disabled: $(cat "$WORK/systemctl.log")"
+[ ! -e "$WORK/home/.config/systemd/user/nibble-agent-usage.service" ] || fail "the lone service file stayed"
+: >"$WORK/systemctl.log"
+uninstall || fail "second uninstall: $(cat "$WORK/out")"
+out=$(plain)
+! grep -q -E 'adlrocha\.agents|nibble-agent-usage|nibble-market' <<<"$out" || fail "a second run said: $out"
+! grep -q -E 'nibble-agent-usage|nibble-market' "$WORK/systemctl.log" || fail "a second run called systemd again"
+pass "uninstall.sh stops a lone service file as is, and a second run leaves the retired panel alone"
+
+# The failure paths too: a directory that refuses writes keeps its files and
+# they are reported while the uninstall carries on, as in the installer.
+rm -rf "$WORK/home/.config/omarchy" "$WORK/home/.config/systemd"
+seed_agents_panel "$WORK/home"
+chmod a-w "$WORK/home/.config/systemd/user"
+status=0
+uninstall || status=$?
+chmod u+w "$WORK/home/.config/systemd/user"
+[ "$status" = 0 ] || fail "a locked directory aborted the uninstall: $(cat "$WORK/out")"
+out=$(plain)
+[ -e "$WORK/home/.config/systemd/user/nibble-agent-usage.service" ] || fail "a read-only directory lost its unit file"
+[ "$(grep -c "Could not remove $WORK/home/.config/systemd/user/" <<<"$out")" = 4 ] || fail "expected four removal warnings, got: $out"
+! grep -q 'Removed the nibble-' <<<"$out" || fail "claimed a removal that failed: $out"
+[ ! -e "$WORK/home/.local/bin/nibble-agent-usage" ] || fail "a failed removal stopped the rest"
+pass "uninstall.sh reports a leftover it cannot remove and carries on"
+
+# A guarded record removal must also be non-fatal under uninstall's set -e.
+rm -rf "$WORK/home/.config/omarchy" "$WORK/home/.config/systemd" \
+    "$WORK/home/.local/state/omarchy/agents/usage"
+seed_agents_panel "$WORK/home"
+rm "$WORK/home/.local/state/omarchy/agents/usage/budget.json"
+chmod a-w "$WORK/home/.local/state/omarchy/agents/usage"
+status=0
+uninstall || status=$?
+chmod u+w "$WORK/home/.local/state/omarchy/agents/usage"
+[ "$status" = 0 ] || fail "a read-only usage directory aborted uninstall: $(cat "$WORK/out")"
+out=$(plain)
+[ -e "$WORK/home/.local/state/omarchy/agents/usage/market.json" ] || fail "a read-only directory lost its market record"
+grep -q "Could not remove $WORK/home/.local/state/omarchy/agents/usage/market.json" <<<"$out" \
+    || fail "uninstall did not report the guarded record removal: $out"
+! grep -q "Removed $WORK/home/.local/state/omarchy/agents/usage/market.json" <<<"$out" \
+    || fail "uninstall claimed the guarded record was removed: $out"
+[ ! -e "$WORK/home/.local/bin/nibble-agent-usage" ] || fail "a guarded record failure stopped the rest"
+pass "uninstall.sh reports a guarded record it cannot remove and continues"
+
+# The installed helper itself is also a guarded retirement artifact. If its
+# directory is read-only, the uninstaller should report it and still proceed.
+rm -rf "$WORK/home/.config/omarchy" "$WORK/home/.config/systemd" "$WORK/home/.local/bin"
+seed_agents_panel "$WORK/home"
+chmod a-w "$WORK/home/.local/bin"
+status=0
+uninstall || status=$?
+chmod u+w "$WORK/home/.local/bin"
+[ "$status" = 0 ] || fail "a read-only bin directory aborted uninstall: $(cat "$WORK/out")"
+out=$(plain)
+[ -e "$WORK/home/.local/bin/nibble-retire-agents-panel.sh" ] || fail "the read-only directory lost the helper"
+grep -q "Could not remove $WORK/home/.local/bin/nibble-retire-agents-panel.sh" <<<"$out" \
+    || fail "uninstall did not report the guarded helper removal: $out"
+! grep -q "Removed $WORK/home/.local/bin/nibble-retire-agents-panel.sh" <<<"$out" \
+    || fail "uninstall claimed the guarded helper was removed: $out"
+grep -q 'Removing Claude Code hooks' <<<"$out" || fail "uninstall stopped after the guarded helper removal"
+pass "uninstall.sh reports a guarded helper it cannot remove and continues"
+
+# A timer systemd will not stop is reported with the command to run.
+rm -rf "$WORK/home/.config/omarchy" "$WORK/home/.config/systemd"
+seed_agents_panel "$WORK/home"
+SYSTEMCTL_STUB=fail uninstall || fail "uninstall without a systemd session: $(cat "$WORK/out")"
+out=$(plain)
+[ "$(grep -c 'Could not stop nibble-' <<<"$out")" = 2 ] || fail "expected the two timer warnings, got: $out"
+[ ! -e "$WORK/home/.config/systemd/user/nibble-agent-usage.timer" ] || fail "a failed stop kept the unit file"
+pass "uninstall.sh reports a timer systemd will not stop, and its files still go"
+
+# Without systemd at all, as on a Mac, the unit files simply go.
+rm -rf "$WORK/home/.config/omarchy" "$WORK/home/.config/systemd"
+seed_agents_panel "$WORK/home"
+UNINSTALL_PATH="$NO_SYSTEMD" uninstall || fail "uninstall without systemd or omarchy: $(cat "$WORK/out")"
+out=$(plain)
+for path in "${NIBBLE_LEFTOVERS[@]}"; do
+    [ ! -e "$WORK/home/$path" ] || fail "uninstall without systemd left $path"
+done
+! grep -q 'Could not stop' <<<"$out" || fail "warned about a timer with no systemd to stop: $out"
+pass "uninstall.sh removes the unit files without systemd, without a word about timers"
 
 # New bundled skill names are discovered even when uninstall is symlinked.
 mkdir -p "$WORK/skill-checkout/skills/future-skill" "$WORK/home/.claude/skills/future-skill"
@@ -320,14 +834,60 @@ pass "uninstall treats discovered skill names literally"
 # A piped uninstaller must not treat the caller's project as its own checkout.
 mkdir -p "$WORK/foreign/skills/third-party" "$WORK/home/.claude/skills/third-party" "$WORK/home/.pi/agent/skills/third-party"
 printf '%s\n' '---' >"$WORK/foreign/skills/third-party/SKILL.md"
+cp "$ROOT/scripts/retire-agents-panel.sh" "$WORK/home/.local/bin/nibble-retire-agents-panel.sh"
 (cd "$WORK/foreign" && env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
     HOME="$WORK/home" PATH="$STUBS:$PATH" NIBBLE_SRC_DIR="$WORK/no-checkout" \
     bash -s -- --keep-config <"$ROOT/uninstall.sh" >"$WORK/out" 2>&1) \
     || fail "piped uninstall: $(cat "$WORK/out")"
 [ -d "$WORK/home/.claude/skills/third-party" ] || fail "piped uninstall deleted a Claude skill from the caller's project"
 [ -d "$WORK/home/.pi/agent/skills/third-party" ] || fail "piped uninstall deleted a Pi skill from the caller's project"
+[ ! -e "$WORK/home/.local/bin/nibble-retire-agents-panel.sh" ] || fail "piped uninstall did not run the installed shared helper"
 grep -q 'raw.githubusercontent.com/adlrocha/nibble/main/install.sh | bash' "$WORK/out" || fail "piped uninstall reinstall hint"
 pass "piped uninstall leaves caller project skills alone"
+
+# A piped uninstaller on an older install may have no shared helper in its
+# checkout or bin dir. It still has to retire the panel integration.
+seed_agents_panel "$WORK/home"
+rm "$WORK/home/.local/bin/nibble-retire-agents-panel.sh"
+: >"$WORK/systemctl.log"
+: >"$WORK/omarchy.log"
+(cd "$WORK/foreign" && env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
+    HOME="$WORK/home" PATH="$STUBS:$PATH" NIBBLE_SRC_DIR="$WORK/no-checkout" \
+    bash -s -- --keep-config <"$ROOT/uninstall.sh" >"$WORK/out" 2>&1) \
+    || fail "piped legacy uninstall: $(cat "$WORK/out")"
+for path in "${NIBBLE_LEFTOVERS[@]}"; do
+    [ ! -e "$WORK/home/$path" ] || fail "piped legacy uninstall left $path"
+done
+for record in "${OMARCHY_RECORDS[@]}"; do
+    [ -e "$WORK/home/.local/state/omarchy/agents/usage/$record.json" ] \
+        || fail "piped legacy uninstall removed Omarchy's $record.json"
+done
+for file in "${OMARCHY_CACHE[@]}"; do
+    [ -e "$WORK/home/.cache/omarchy/agent-usage/$file" ] \
+        || fail "piped legacy uninstall removed Omarchy's $file"
+done
+[ "$(cat "$WORK/omarchy.log")" = "plugin remove adlrocha.agents --yes" ] || fail "legacy omarchy calls: $(cat "$WORK/omarchy.log")"
+pass "a piped uninstaller without the shared helper retires a pre-upgrade integration"
+
+# The same legacy fallback must continue if one of its record files is not
+# removable; the warning is not an abort under uninstall.sh's set -e.
+rm -rf "$WORK/home/.config/omarchy" "$WORK/home/.config/systemd" \
+    "$WORK/home/.local/state/omarchy/agents/usage"
+seed_agents_panel "$WORK/home"
+rm "$WORK/home/.local/bin/nibble-retire-agents-panel.sh" "$WORK/home/.local/state/omarchy/agents/usage/budget.json"
+chmod a-w "$WORK/home/.local/state/omarchy/agents/usage"
+status=0
+(cd "$WORK/foreign" && env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
+    HOME="$WORK/home" PATH="$STUBS:$PATH" NIBBLE_SRC_DIR="$WORK/no-checkout" \
+    bash -s -- --keep-config <"$ROOT/uninstall.sh" >"$WORK/out" 2>&1) || status=$?
+chmod u+w "$WORK/home/.local/state/omarchy/agents/usage"
+[ "$status" = 0 ] || fail "piped legacy cleanup aborted on a locked record: $(cat "$WORK/out")"
+out=$(plain)
+[ -e "$WORK/home/.local/state/omarchy/agents/usage/market.json" ] || fail "piped fallback lost the locked market record"
+grep -q "Could not remove $WORK/home/.local/state/omarchy/agents/usage/market.json" <<<"$out" \
+    || fail "piped fallback did not warn about the locked market record: $out"
+[ ! -e "$WORK/home/.local/bin/nibble-agent-usage" ] || fail "piped fallback stopped after the locked record"
+pass "the no-helper piped fallback warns on a locked record and keeps cleaning"
 
 # A checkout installed to a custom NIBBLE_SRC_DIR is removed by its own
 # uninstall.sh without setting the variable again.
