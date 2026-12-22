@@ -34,7 +34,11 @@ PAYLOAD="$WORK/payload.json"
 export FIXTURE PAYLOAD
 
 cat >"$FIXTURE" <<'EOF'
-[{"id":"TAB1","title":"Example","url":"https://example.com/","type":"page","webSocketDebuggerUrl":"ws://localhost:9222/devtools/page/TAB1"}]
+[
+  {"id":"TAB1","title":"Example","url":"https://example.com/","type":"page","webSocketDebuggerUrl":"ws://localhost:9222/devtools/page/TAB1"},
+  {"id":"TAB2","title":"","url":"https://empty.example/","type":"page","webSocketDebuggerUrl":"ws://localhost:9222/devtools/page/TAB2"},
+  {"id":"TAB3","url":"https://missing.example/","type":"page","webSocketDebuggerUrl":"ws://localhost:9222/devtools/page/TAB3"}
+]
 EOF
 
 cat >"$BIN/curl" <<'EOF'
@@ -139,6 +143,12 @@ printf '%s\n' "$out" | awk 'NR==1 { exit ($1=="NUM" && $2=="ID" && $3=="TITLE" &
     || fail "tabs header malformed: '$out'"
 printf '%s\n' "$out" | awk 'NR==2 { exit ($1=="1" && $2=="TAB1" && $3=="Example" && $4=="https://example.com/") ? 0 : 1 }' \
     || fail "tabs row malformed: '$out'"
+got="$(printf '%s\n' "$out" | awk 'NR==3')"
+expected="$(printf '%-3s  %-4s  %-7s  %s' 2 TAB2 '' 'https://empty.example/')"
+[ "$got" = "$expected" ] || fail "empty title shifted URL: '$got'"
+got="$(printf '%s\n' "$out" | awk 'NR==4')"
+expected="$(printf '%-3s  %-4s  %-7s  %s' 3 TAB3 '' 'https://missing.example/')"
+[ "$got" = "$expected" ] || fail "missing title shifted URL: '$got'"
 EMPTY_FIXTURE="$WORK/empty.json"
 printf '[]\n' >"$EMPTY_FIXTURE"
 out="$(FIXTURE="$EMPTY_FIXTURE" PATH="$BIN:$TOOLS" /bin/bash "$SCRIPT" tabs)"
@@ -215,7 +225,7 @@ pass "navigate reports frame, DNS and protocol errors on stderr"
 out="$(run_browser page 1)"
 [ "$out" = $'Example page\n\nMAIL BODY' ] || fail "page returned '$out'"
 expect_one_line_payload
-jq -e '.params.expression | contains("shadowRoot") and contains("textOf(document.body)") and contains("\"style\"") and contains("checkVisibility") and contains("visibilityProperty") and (contains("document.body.textContent") | not) and (contains("document.body.innerText") | not) and (contains("\\\\n") | not)' "$PAYLOAD" >/dev/null \
+jq -e '.params.expression | contains("shadowRoot") and contains("textOf(document.body)") and contains("\"style\"") and contains("window.getComputedStyle(node)") and contains("display === \"none\"") and contains("visibility === \"hidden\"") and contains("visibility === \"collapse\"") and (contains("checkVisibility") | not) and (contains("document.body.textContent") | not) and (contains("document.body.innerText") | not) and (contains("\\\\n") | not)' "$PAYLOAD" >/dev/null \
     || fail "page payload missing shadow-root traversal, visibility filter or newline escapes"
 command -v node >/dev/null 2>&1 || fail "node is required to run the PAGE_TEXT_JS fixture test"
 page_expr="$(jq -r '.params.expression' "$PAYLOAD")"
@@ -249,7 +259,9 @@ const makeNode = (tag, opts = {}) => {
             if (!options || !options.checkVisibilityCSS || !options.visibilityProperty) {
                 throw new Error("checkVisibility options must check CSS visibility");
             }
+            // Chromium reports display: contents as not visible to checkVisibility().
             return node.style.display !== "none" &&
+                node.style.display !== "contents" &&
                 node.style.visibility !== "hidden" &&
                 node.style.visibility !== "collapse";
         };
@@ -271,6 +283,10 @@ const body = makeNode("body", {
     childNodes: [
         textNode("Body intro"),
         makeNode("h1", { innerText: "Heading" }),
+        makeNode("div", {
+            style: { display: "contents", visibility: "visible" },
+            childNodes: [makeNode("p", { innerText: "Contents text" })],
+        }),
         makeNode("div", { innerText: "", shadowRoot }),
         makeNode("div", {
             innerText: "Hidden CSS",
@@ -289,9 +305,9 @@ global.window = { getComputedStyle: (node) => node.style };
 process.stdout.write(eval(process.env.EXPR));
 NODE
 )"
-[ "$page_fixture" = $'Body intro\nHeading\n\nShadow body' ] \
+[ "$page_fixture" = $'Body intro\nHeading\nContents text\n\nShadow body' ] \
     || fail "PAGE_TEXT_JS fixture returned '$page_fixture'"
-pass "page extraction executes against a DOM fixture with shadow text and hidden/style skips"
+pass "page extraction executes against a DOM fixture with shadow text, display-contents and hidden/style skips"
 set +e
 out="$(run_browser_env STUB_PAGE_MODE proto page 1 2>"$WORK/stderr.txt")"
 status=$?
@@ -372,11 +388,11 @@ pass "eval missing result and description fall back"
 # Unknown tab ids fail before sending any CDP command.
 rm -f "$PAYLOAD"
 set +e
-out="$(run_browser eval 2 'document.title' 2>&1)"
+out="$(run_browser eval 4 'document.title' 2>&1)"
 status=$?
 set -e
 [ "$status" -ne 0 ] || fail "unknown tab exited 0"
-printf '%s\n' "$out" | grep -q "Tab '2' not found" || fail "unknown tab message: '$out'"
+printf '%s\n' "$out" | grep -q "Tab '4' not found" || fail "unknown tab message: '$out'"
 [ ! -f "$PAYLOAD" ] || fail "unknown tab still sent a CDP command"
 pass "unknown tab fails without CDP call"
 

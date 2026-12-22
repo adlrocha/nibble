@@ -154,7 +154,8 @@ browser tabs
 # 1    abc123    GitHub             https://github.com/...
 # 2    def456    My App — Dev       http://localhost:3000/...
 
-# 3. Check references/apps/<app>.md if the task names an app.
+# 3. If the task names an app, check ~/.nibble/browser-playbooks/<app>.md first,
+#    then references/apps/<app>.md.
 
 # 4. Read a page (includes shadow-root text such as mail bodies)
 browser page 2

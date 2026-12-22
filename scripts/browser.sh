@@ -100,12 +100,8 @@ PAGE_TEXT_JS='(() => {
       if (node.nodeType !== 1) return;
       const tag = node.tagName.toLowerCase();
       if (tag === "style" || tag === "script" || tag === "noscript") return;
-      const hidden = typeof node.checkVisibility === "function"
-        ? !node.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true })
-        : (window.getComputedStyle(node).display === "none" ||
-           window.getComputedStyle(node).visibility === "hidden" ||
-           window.getComputedStyle(node).visibility === "collapse");
-      if (hidden) return;
+      const style = window.getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return;
       if (typeof node.innerText === "string" && node.innerText.trim()) { parts.push(node.innerText); return; }
       for (const child of node.childNodes) visit(child);
     };
@@ -207,10 +203,10 @@ cmd_tabs() {
     local row num id title url
     while IFS= read -r row; do
         rows+=("$row")
-    done < <(echo "$tabs" | jq -r 'to_entries[] | [(.key + 1 | tostring), (.value.id // ""), (.value.title // ""), (.value.url // "")] | @tsv')
+    done < <(echo "$tabs" | jq -r 'to_entries[] | [(.key + 1 | tostring), (.value.id // ""), (.value.title // ""), (.value.url // "")] | join("\u001f")')
     local num_w=3 id_w=2 title_w=5 url_w=3
     for row in "${rows[@]}"; do
-        IFS=$'\t' read -r num id title url <<< "$row"
+        IFS=$'\037' read -r num id title url <<< "$row"
         [ "$num_w" -ge "${#num}" ] || num_w=${#num}
         [ "$id_w" -ge "${#id}" ] || id_w=${#id}
         [ "$title_w" -ge "${#title}" ] || title_w=${#title}
@@ -218,7 +214,7 @@ cmd_tabs() {
     done
     printf '%-*s  %-*s  %-*s  %-*s\n' "$num_w" NUM "$id_w" ID "$title_w" TITLE "$url_w" URL
     for row in "${rows[@]}"; do
-        IFS=$'\t' read -r num id title url <<< "$row"
+        IFS=$'\037' read -r num id title url <<< "$row"
         printf '%-*s  %-*s  %-*s  %s\n' "$num_w" "$num" "$id_w" "$id" "$title_w" "$title" "$url"
     done
 }
