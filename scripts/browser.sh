@@ -98,6 +98,10 @@ PAGE_TEXT_JS='(() => {
       if (node.nodeType !== 1) return;
       const tag = node.tagName.toLowerCase();
       if (tag === "style" || tag === "script" || tag === "noscript") return;
+      const hidden = typeof node.checkVisibility === "function"
+        ? !node.checkVisibility()
+        : (window.getComputedStyle(node).display === "none" || window.getComputedStyle(node).visibility === "hidden");
+      if (hidden) return;
       if (typeof node.innerText === "string" && node.innerText.trim()) { parts.push(node.innerText); return; }
       for (const child of node.childNodes) visit(child);
     };
@@ -194,8 +198,8 @@ cmd_tabs() {
         echo "No open tabs."
         return
     fi
-    echo "$tabs" | jq -r 'to_entries[] | "\(.key + 1)\t\(.value.id)\t\(.value.title)\t\(.value.url)"' \
-        | column -t -s $'\t' -N "NUM,ID,TITLE,URL"
+    { printf 'NUM\tID\tTITLE\tURL\n'; echo "$tabs" | jq -r 'to_entries[] | "\(.key + 1)\t\(.value.id)\t\(.value.title)\t\(.value.url)"'; } \
+        | column -t -s $'\t'
 }
 
 cmd_page() {

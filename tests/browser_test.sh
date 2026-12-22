@@ -63,13 +63,23 @@ case "$method" in
         case "$expr" in
             *ws-fail*) exit 1 ;;
             *bad-json*) echo 'not json' ;;
+            *throw-text*) jq -nc '{id:1,result:{result:{type:"object"},exceptionDetails:{text:"Uncaught"}}}' ;;
             *throw-error*) jq -nc '{id:1,result:{result:{type:"object"},exceptionDetails:{text:"Uncaught",exception:{description:"ReferenceError: foo is not defined"}}}}' ;;
             *proto-error-no-message*) jq -nc '{id:1,error:{code:-32000}}' ;;
             *proto-error*) jq -nc '{id:1,error:{code:-32000,message:"Cannot find context"}}' ;;
             *empty-response*) true ;;
             *empty-result*) jq -nc '{id:1,result:{}}' ;;
+            *function-result*) jq -nc '{id:1,result:{result:{type:"function",description:"function f(){}"}}}' ;;
+            *walk*)
+                case "${STUB_PAGE_MODE:-ok}" in
+                    proto) jq -nc '{id:1,error:{code:-32000,message:"Cannot eval page"}}' ;;
+                    exception) jq -nc '{id:1,result:{result:{type:"object"},exceptionDetails:{text:"Uncaught",exception:{description:"TypeError: page boom"}}}}' ;;
+                    *) jq -nc --arg v $'Example page\n\nMAIL BODY' '{id:1,result:{result:{type:"string",value:$v}}}' ;;
+                esac
+                ;;
             *shadowRoot*) jq -nc --arg v $'Example page\n\nMAIL BODY' '{id:1,result:{result:{type:"string",value:$v}}}' ;;
             *document.title*) jq -nc '{id:1,result:{result:{type:"string",value:"Example page"}}}' ;;
+            *click-missing*) jq -nc '{id:1,result:{result:{type:"object"},exceptionDetails:{text:"Uncaught",exception:{description:"TypeError: Cannot read properties of null (reading click)"}}}}' ;; 
             *click*) jq -nc '{id:1,result:{result:{type:"undefined"}}}' ;;
             *) jq -nc '{id:1,result:{result:{type:"undefined"}}}' ;;
         esac
@@ -81,6 +91,8 @@ case "$method" in
                 jq -nc '{id:1,result:{frameId:"F1",errorText:"net::ERR_NAME_NOT_RESOLVED"}}' ;;
             https://proto-error.invalid)
                 jq -nc '{id:1,error:{code:-32000,message:"Cannot find frame"}}' ;;
+            https://proto-error-no-message.invalid)
+                jq -nc '{id:1,error:{code:-32000}}' ;;
             *)
                 jq -nc '{id:1,result:{frameId:"F1"}}' ;;
         esac
@@ -90,14 +102,48 @@ esac
 EOF
 chmod +x "$BIN/websocat"
 
+cat >"$BIN/pkill" <<'EOF'
+#!/usr/bin/env bash
+exit "${PKILL_STATUS:-0}"
+EOF
+chmod +x "$BIN/pkill"
+
 run_browser() {
     PATH="$BIN:$PATH" bash "$SCRIPT" "$@"
+}
+
+run_browser_env() {
+    local key="$1" value="$2"
+    shift 2
+    env "$key=$value" PATH="$BIN:$PATH" bash "$SCRIPT" "$@"
 }
 
 expect_one_line_payload() {
     awk 'END { exit NR != 1 }' "$PAYLOAD" \
         || fail "CDP payload must be one compact JSON line"
 }
+
+# tabs prints the header and fixture row; an empty fixture reports no tabs.
+out="$(run_browser tabs)"
+printf '%s\n' "$out" | awk 'NR==1 { exit ($1=="NUM" && $2=="ID" && $3=="TITLE" && $4=="URL") ? 0 : 1 }' \
+    || fail "tabs header malformed: '$out'"
+printf '%s\n' "$out" | awk 'NR==2 { exit ($1=="1" && $2=="TAB1" && $3=="Example" && $4=="https://example.com/") ? 0 : 1 }' \
+    || fail "tabs row malformed: '$out'"
+EMPTY_FIXTURE="$WORK/empty.json"
+printf '[]\n' >"$EMPTY_FIXTURE"
+out="$(run_browser_env FIXTURE "$EMPTY_FIXTURE" tabs)"
+[ "$out" = "No open tabs." ] || fail "empty tabs returned '$out'"
+pass "tabs prints header, rows and empty state"
+
+# start is a no-op when CDP is reachable; stop reports both pkill outcomes.
+out="$(run_browser start)"
+[ "$out" = "Chromium debug session already running on port 9222." ] \
+    || fail "start returned '$out'"
+out="$(run_browser stop)"
+[ "$out" = "Chromium debug session stopped." ] || fail "stop returned '$out'"
+out="$(run_browser_env PKILL_STATUS 1 stop 2>&1)"
+[ "$out" = "No debug session found." ] || fail "stop miss returned '$out'"
+pass "start is a no-op and stop handles both pkill outcomes"
 
 # eval sends compact params and reads the nested CDP result value.
 out="$(run_browser eval 1 'document.title')"
@@ -113,7 +159,15 @@ out="$(run_browser click 1 'button[data-x]')"
 expect_one_line_payload
 jq -e '.params.expression == "document.querySelector(\"button[data-x]\").click()"' "$PAYLOAD" >/dev/null \
     || fail "click payload malformed"
-pass "click builds selector expression"
+set +e
+out="$(run_browser click 1 'click-missing' 2>"$WORK/stderr.txt")"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "click exception exited 0"
+[ -z "$out" ] || fail "click exception printed stdout: '$out'"
+grep -q 'TypeError: Cannot read properties of null (reading click)' "$WORK/stderr.txt" \
+    || fail "click exception message: $(cat "$WORK/stderr.txt")"
+pass "click builds selector expression and reports exceptions"
 
 # navigate reports the frame and propagates DNS failures as a non-zero exit.
 out="$(run_browser navigate 1 'https://example.com')"
@@ -137,15 +191,39 @@ set -e
 [ -z "$out" ] || fail "navigate protocol error wrote stdout: '$out'"
 grep -q 'error: Cannot find frame' "$WORK/stderr.txt" \
     || fail "navigate protocol error message: $(cat "$WORK/stderr.txt")"
+set +e
+out="$(run_browser navigate 1 'https://proto-error-no-message.invalid' 2>"$WORK/stderr.txt")"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "navigate bare protocol error exited 0"
+[ -z "$out" ] || fail "navigate bare protocol error wrote stdout: '$out'"
+grep -q 'error: {"code":-32000}' "$WORK/stderr.txt" \
+    || fail "navigate bare protocol error message: $(cat "$WORK/stderr.txt")"
 pass "navigate reports frame, DNS and protocol errors on stderr"
 
 # page asks for shadow-root text as well as body text.
 out="$(run_browser page 1)"
 [ "$out" = $'Example page\n\nMAIL BODY' ] || fail "page returned '$out'"
 expect_one_line_payload
-jq -e '.params.expression | contains("shadowRoot") and contains("document.body.innerText") and (contains("\\\\n") | not)' "$PAYLOAD" >/dev/null \
-    || fail "page payload missing shadow-root traversal or escapes newlines"
-pass "page includes shadow-root text with real newline escapes"
+jq -e '.params.expression | contains("shadowRoot") and contains("document.body.innerText") and contains("\"style\"") and contains("checkVisibility") and (contains("\\\\n") | not)' "$PAYLOAD" >/dev/null \
+    || fail "page payload missing shadow-root traversal, filter or newline escapes"
+set +e
+out="$(run_browser_env STUB_PAGE_MODE proto page 1 2>"$WORK/stderr.txt")"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "page protocol error exited 0"
+[ -z "$out" ] || fail "page protocol error wrote stdout: '$out'"
+grep -q 'error: Cannot eval page' "$WORK/stderr.txt" \
+    || fail "page protocol error message: $(cat "$WORK/stderr.txt")"
+set +e
+out="$(run_browser_env STUB_PAGE_MODE exception page 1 2>"$WORK/stderr.txt")"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "page exception exited 0"
+[ -z "$out" ] || fail "page exception wrote stdout: '$out'"
+grep -q 'error: TypeError: page boom' "$WORK/stderr.txt" \
+    || fail "page exception message: $(cat "$WORK/stderr.txt")"
+pass "page includes shadow-root text, skips hidden nodes and reports errors"
 
 # Runtime.evaluate exceptions and protocol errors are errors, not silent nulls.
 set +e
@@ -169,6 +247,13 @@ set -e
 [ "$status" -ne 0 ] || fail "eval bare protocol error exited 0"
 printf '%s\n' "$out" | grep -q 'error: {"code":-32000}' \
     || fail "eval bare protocol error message: '$out'"
+set +e
+out="$(run_browser eval 1 'throw-text' 2>&1)"
+status=$?
+set -e
+[ "$status" -ne 0 ] || fail "eval exception text fallback exited 0"
+printf '%s\n' "$out" | grep -q 'error: Uncaught' \
+    || fail "eval exception text fallback message: '$out'"
 set +e
 out="$(run_browser eval 1 'empty-response' 2>&1)"
 status=$?
@@ -195,7 +280,9 @@ pass "eval exception, protocol error, empty/invalid response and websocat failur
 # A result object without a value falls back instead of failing jq.
 out="$(run_browser eval 1 'empty-result')"
 [ "$out" = "null" ] || fail "empty result returned '$out'"
-pass "eval missing result falls back"
+out="$(run_browser eval 1 'function-result')"
+[ "$out" = "function f(){}" ] || fail "description fallback returned '$out'"
+pass "eval missing result and description fall back"
 
 # Unknown tab ids fail before sending any CDP command.
 rm -f "$PAYLOAD"
