@@ -320,12 +320,21 @@ pass "uninstall treats discovered skill names literally"
 # A piped uninstaller must not treat the caller's project as its own checkout.
 mkdir -p "$WORK/foreign/skills/third-party" "$WORK/home/.claude/skills/third-party" "$WORK/home/.pi/agent/skills/third-party"
 printf '%s\n' '---' >"$WORK/foreign/skills/third-party/SKILL.md"
+# A piped uninstall has no checkout to discover skills/*/, so it relies on
+# the fallback list; nibble-browser must be in it.
+for dir in "$WORK/home/.claude/skills" "$WORK/home/.nibble/skills" "$WORK/home/.pi/agent/skills"; do
+    mkdir -p "$dir/nibble-browser"
+    printf '%s\n' '---' >"$dir/nibble-browser/SKILL.md"
+done
 (cd "$WORK/foreign" && env -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME \
     HOME="$WORK/home" PATH="$STUBS:$PATH" NIBBLE_SRC_DIR="$WORK/no-checkout" \
     bash -s -- --keep-config <"$ROOT/uninstall.sh" >"$WORK/out" 2>&1) \
     || fail "piped uninstall: $(cat "$WORK/out")"
 [ -d "$WORK/home/.claude/skills/third-party" ] || fail "piped uninstall deleted a Claude skill from the caller's project"
 [ -d "$WORK/home/.pi/agent/skills/third-party" ] || fail "piped uninstall deleted a Pi skill from the caller's project"
+for dir in "$WORK/home/.claude/skills" "$WORK/home/.nibble/skills" "$WORK/home/.pi/agent/skills"; do
+    [ ! -e "$dir/nibble-browser" ] || fail "piped uninstall left nibble-browser in $dir"
+done
 grep -q 'raw.githubusercontent.com/adlrocha/nibble/main/install.sh | bash' "$WORK/out" || fail "piped uninstall reinstall hint"
 pass "piped uninstall leaves caller project skills alone"
 

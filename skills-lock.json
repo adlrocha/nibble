@@ -31,7 +31,7 @@
       "skillPath": "skills/nibble-browser/SKILL.md",
       "version": "unpinned",
       "license": "proprietary",
-      "computedHash": "8549ef8a4827da3033b76e150c52e65afeb8a0befc8b4b2aacc2566eb4350b7a"
+      "computedHash": "76887416a957efb31d22d7308ac023c76953185ab10f5635e61f020afc6e151e"
     },
     "nibble-memory": {
       "source": "vendored:local",

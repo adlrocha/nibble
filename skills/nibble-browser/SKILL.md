@@ -29,15 +29,19 @@ across all sandboxes. Brave is the user's personal browser — never touch it.
 
 ## Prerequisites
 
-The `browser` script must be installed:
+The `browser` script must be installed on the host by `./install.sh --browser`:
 ```bash
 ~/.local/bin/browser
 ```
 
 If missing, run `./install.sh --browser` from the nibble repo root on the host.
+Sandboxes receive the installed host script read-only at `/usr/local/bin/browser`,
+which is on `PATH`, so `browser ...` works there too once the host install is done.
 
-`curl` and `jq` are always available. `websocat` is auto-installed by the script
-on first WebSocket use.
+`curl` and `jq` are always available. On Linux, `websocat` is auto-installed by
+the script on first WebSocket use; the download only supports Linux musl builds.
+On macOS, install it yourself (for example `brew install websocat`). Sandboxes
+install the Linux musl build inside the container when `websocat` is missing.
 
 ## Starting Chromium
 

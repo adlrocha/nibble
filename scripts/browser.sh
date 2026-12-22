@@ -50,7 +50,10 @@ require_websocat() {
             aarch64) url="https://github.com/vi/websocat/releases/latest/download/websocat.aarch64-unknown-linux-musl" ;;
             *) die "No prebuilt websocat for $arch — install manually from https://github.com/vi/websocat/releases" ;;
         esac
-        curl -sL "$url" -o "$HOME/.local/bin/websocat"
+        mkdir -p "$HOME/.local/bin"
+        if ! curl -fsSL "$url" -o "$HOME/.local/bin/websocat"; then
+            die "Failed to download websocat for $arch — install it manually from https://github.com/vi/websocat/releases"
+        fi
         chmod +x "$HOME/.local/bin/websocat"
         echo "websocat installed to ~/.local/bin/websocat" >&2
     fi
@@ -90,7 +93,6 @@ cdp_ws() {
 # Visible text from <body> plus every shadow root. Web apps such as Tuta render
 # mail bodies inside a shadow DOM that document.body.innerText omits.
 PAGE_TEXT_JS='(() => {
-  const chunks = [document.body.innerText || document.body.textContent || ""];
   const textOf = (root) => {
     const parts = [];
     const visit = (node) => {
@@ -99,8 +101,10 @@ PAGE_TEXT_JS='(() => {
       const tag = node.tagName.toLowerCase();
       if (tag === "style" || tag === "script" || tag === "noscript") return;
       const hidden = typeof node.checkVisibility === "function"
-        ? !node.checkVisibility()
-        : (window.getComputedStyle(node).display === "none" || window.getComputedStyle(node).visibility === "hidden");
+        ? !node.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true })
+        : (window.getComputedStyle(node).display === "none" ||
+           window.getComputedStyle(node).visibility === "hidden" ||
+           window.getComputedStyle(node).visibility === "collapse");
       if (hidden) return;
       if (typeof node.innerText === "string" && node.innerText.trim()) { parts.push(node.innerText); return; }
       for (const child of node.childNodes) visit(child);
@@ -108,6 +112,7 @@ PAGE_TEXT_JS='(() => {
     for (const child of root.childNodes) visit(child);
     return parts.join("\n").trim();
   };
+  const chunks = [textOf(document.body)];
   const walk = (root) => {
     for (const el of root.querySelectorAll("*")) {
       if (!el.shadowRoot) continue;

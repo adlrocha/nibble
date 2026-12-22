@@ -205,8 +205,83 @@ pass "navigate reports frame, DNS and protocol errors on stderr"
 out="$(run_browser page 1)"
 [ "$out" = $'Example page\n\nMAIL BODY' ] || fail "page returned '$out'"
 expect_one_line_payload
-jq -e '.params.expression | contains("shadowRoot") and contains("document.body.innerText") and contains("\"style\"") and contains("checkVisibility") and (contains("\\\\n") | not)' "$PAYLOAD" >/dev/null \
-    || fail "page payload missing shadow-root traversal, filter or newline escapes"
+jq -e '.params.expression | contains("shadowRoot") and contains("textOf(document.body)") and contains("\"style\"") and contains("checkVisibility") and contains("visibilityProperty") and (contains("document.body.textContent") | not) and (contains("document.body.innerText") | not) and (contains("\\\\n") | not)' "$PAYLOAD" >/dev/null \
+    || fail "page payload missing shadow-root traversal, visibility filter or newline escapes"
+command -v node >/dev/null 2>&1 || fail "node is required to run the PAGE_TEXT_JS fixture test"
+page_expr="$(jq -r '.params.expression' "$PAYLOAD")"
+page_fixture="$(EXPR="$page_expr" node <<'NODE'
+const makeNode = (tag, opts = {}) => {
+    const node = {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        childNodes: opts.childNodes || [],
+        innerText: opts.innerText ?? "",
+        textContent: opts.textContent ?? "",
+        shadowRoot: opts.shadowRoot || null,
+        style: opts.style || { display: "block", visibility: "visible" },
+        querySelectorAll(selector) {
+            if (selector !== "*") throw new Error(`unexpected selector: ${selector}`);
+            const found = [];
+            const collect = (parent) => {
+                for (const child of parent.childNodes) {
+                    if (child.nodeType === 1) {
+                        found.push(child);
+                        collect(child);
+                    }
+                }
+            };
+            collect(this);
+            return found;
+        },
+    };
+    if (opts.checkVisibility !== false) {
+        node.checkVisibility = (options) => {
+            if (!options || !options.checkVisibilityCSS || !options.visibilityProperty) {
+                throw new Error("checkVisibility options must check CSS visibility");
+            }
+            return node.style.display !== "none" &&
+                node.style.visibility !== "hidden" &&
+                node.style.visibility !== "collapse";
+        };
+    }
+    return node;
+};
+const textNode = (value) => ({ nodeType: 3, textContent: value });
+const shadowRoot = makeNode("shadow-root", {
+    childNodes: [
+        makeNode("style", { childNodes: [textNode("div { color: red }")] }),
+        makeNode("div", { innerText: "Shadow body" }),
+        makeNode("div", {
+            innerText: "Hidden shadow",
+            style: { display: "block", visibility: "collapse" },
+        }),
+    ],
+});
+const body = makeNode("body", {
+    childNodes: [
+        textNode("Body intro"),
+        makeNode("h1", { innerText: "Heading" }),
+        makeNode("div", { innerText: "", shadowRoot }),
+        makeNode("div", {
+            innerText: "Hidden CSS",
+            style: { display: "block", visibility: "hidden" },
+        }),
+        makeNode("div", {
+            innerText: "Hidden display",
+            style: { display: "none", visibility: "visible" },
+            checkVisibility: false,
+        }),
+        makeNode("style", { childNodes: [textNode("body { color: red }")] }),
+    ],
+});
+global.document = { body };
+global.window = { getComputedStyle: (node) => node.style };
+process.stdout.write(eval(process.env.EXPR));
+NODE
+)"
+[ "$page_fixture" = $'Body intro\nHeading\n\nShadow body' ] \
+    || fail "PAGE_TEXT_JS fixture returned '$page_fixture'"
+pass "page extraction executes against a DOM fixture with shadow text and hidden/style skips"
 set +e
 out="$(run_browser_env STUB_PAGE_MODE proto page 1 2>"$WORK/stderr.txt")"
 status=$?
