@@ -50,7 +50,10 @@ require_websocat() {
             aarch64) url="https://github.com/vi/websocat/releases/latest/download/websocat.aarch64-unknown-linux-musl" ;;
             *) die "No prebuilt websocat for $arch — install manually from https://github.com/vi/websocat/releases" ;;
         esac
-        curl -sL "$url" -o "$HOME/.local/bin/websocat"
+        mkdir -p "$HOME/.local/bin"
+        if ! curl -fsSL "$url" -o "$HOME/.local/bin/websocat"; then
+            die "Failed to download websocat for $arch — install it manually from https://github.com/vi/websocat/releases"
+        fi
         chmod +x "$HOME/.local/bin/websocat"
         echo "websocat installed to ~/.local/bin/websocat" >&2
     fi
@@ -58,14 +61,103 @@ require_websocat() {
 
 # Send a CDP command over WebSocket and return the result.
 # Usage: cdp_ws <wsUrl> <json-method> [<json-params>]
+# params is JSON; this helper compacts the assembled payload into one line via
+# jq -nc, because websocat sends only the first line of a pretty-printed payload.
 cdp_ws() {
     local ws_url="$1"
     local method="$2"
-    local params="${3:-{}}"
+    local params="${3:-}"
     require_websocat
-    local payload
-    payload=$(printf '{"id":1,"method":"%s","params":%s}' "$method" "$params")
-    echo "$payload" | websocat --no-line -n1 "$ws_url" 2>/dev/null
+    [ -n "$params" ] || params='{}'
+    local payload response
+    if ! payload=$(jq -nc --arg method "$method" --argjson params "$params" \
+        '{id:1, method:$method, params:$params}' 2>/dev/null); then
+        echo "error: invalid CDP params for ${method}" >&2
+        return 1
+    fi
+    if ! response=$(printf '%s\n' "$payload" | websocat --no-line -n1 "$ws_url" 2>/dev/null); then
+        echo "error: websocat failed for ${method}" >&2
+        return 1
+    fi
+    if [ -z "$response" ]; then
+        echo "error: no CDP response for ${method}" >&2
+        return 1
+    fi
+    if ! printf '%s' "$response" | jq -e . >/dev/null 2>&1; then
+        echo "error: invalid CDP response for ${method}" >&2
+        return 1
+    fi
+    printf '%s\n' "$response"
+}
+
+# Visible text from <body> plus every shadow root. Web apps such as Tuta render
+# mail bodies inside a shadow DOM that document.body.innerText omits.
+PAGE_TEXT_JS='(() => {
+  const isVisibleElement = (node) => {
+    if (node.nodeType !== 1) return false;
+    const tag = node.tagName.toLowerCase();
+    if (tag === "style" || tag === "script" || tag === "noscript") return false;
+    const style = window.getComputedStyle(node);
+    return style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse";
+  };
+  const traverse = (root, onTextNode, onElement) => {
+    const visit = (node) => {
+      if (node.nodeType === 3) { onTextNode(node); return; }
+      if (!isVisibleElement(node)) return;
+      if (onElement(node) !== false) {
+        for (const child of node.childNodes) visit(child);
+      }
+    };
+    for (const child of root.childNodes) visit(child);
+  };
+  const textOf = (root) => {
+    const parts = [];
+    traverse(
+      root,
+      (node) => parts.push(node.textContent),
+      (node) => {
+        if (typeof node.innerText === "string" && node.innerText.trim()) {
+          parts.push(node.innerText);
+          return false;
+        }
+        return true;
+      }
+    );
+    return parts.join("\n").trim();
+  };
+  const chunks = [textOf(document.body)];
+  const walk = (root) => {
+    traverse(
+      root,
+      () => {},
+      (node) => {
+        if (node.shadowRoot) {
+          chunks.push(textOf(node.shadowRoot));
+          walk(node.shadowRoot);
+        }
+        return true;
+      }
+    );
+  };
+  walk(document.body);
+  return chunks.filter((c) => c.trim()).map((c) => c.trim()).join("\n\n").trim();
+})()'
+
+# Run Runtime.evaluate and print its value. Prints an error line and returns
+# non-zero for a protocol error or a JavaScript exception.
+# Usage: cdp_eval <wsUrl> <expression> [fallback]
+cdp_eval() {
+    local ws_url="$1"
+    local expr="$2"
+    local fallback="${3:-null}"
+    local params result
+    params=$(jq -nc --arg expr "$expr" '{expression:$expr,returnByValue:true}')
+    result=$(cdp_ws "$ws_url" "Runtime.evaluate" "$params") || return 1
+    if ! echo "$result" | jq -e '(.error == null) and (.result.exceptionDetails == null)' >/dev/null; then
+        echo "$result" | jq -r 'if .error then "error: \(.error.message // (.error | tostring))" else "error: \(.result.exceptionDetails.exception.description // .result.exceptionDetails.text // "exception")" end' >&2
+        return 1
+    fi
+    echo "$result" | jq -r --arg fallback "$fallback" '( .result.result // {} ) | if has("value") then .value elif (.description) then .description else $fallback end'
 }
 
 # Resolve a tab id (numeric index from `browser tabs` or raw CDP targetId).
@@ -130,8 +222,24 @@ cmd_tabs() {
         echo "No open tabs."
         return
     fi
-    echo "$tabs" | jq -r 'to_entries[] | "\(.key + 1)\t\(.value.id)\t\(.value.title)\t\(.value.url)"' \
-        | column -t -s $'\t' -N "NUM,ID,TITLE,URL"
+    local -a rows=()
+    local row num id title url
+    while IFS= read -r row; do
+        rows+=("$row")
+    done < <(echo "$tabs" | jq -r 'to_entries[] | [(.key + 1 | tostring), (.value.id // ""), (.value.title // ""), (.value.url // "")] | join("\u001f")')
+    local num_w=3 id_w=2 title_w=5 url_w=3
+    for row in "${rows[@]}"; do
+        IFS=$'\037' read -r num id title url <<< "$row"
+        [ "$num_w" -ge "${#num}" ] || num_w=${#num}
+        [ "$id_w" -ge "${#id}" ] || id_w=${#id}
+        [ "$title_w" -ge "${#title}" ] || title_w=${#title}
+        [ "$url_w" -ge "${#url}" ] || url_w=${#url}
+    done
+    printf '%-*s  %-*s  %-*s  %-*s\n' "$num_w" NUM "$id_w" ID "$title_w" TITLE "$url_w" URL
+    for row in "${rows[@]}"; do
+        IFS=$'\037' read -r num id title url <<< "$row"
+        printf '%-*s  %-*s  %-*s  %s\n' "$num_w" "$num" "$id_w" "$id" "$title_w" "$title" "$url"
+    done
 }
 
 cmd_page() {
@@ -140,10 +248,7 @@ cmd_page() {
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
     local ws_url
     ws_url=$(resolve_tab_ws "$id")
-    local result
-    result=$(cdp_ws "$ws_url" "Runtime.evaluate" \
-        '{"expression":"document.body.innerText","returnByValue":true}')
-    echo "$result" | jq -r '.result.value // .error.message // "empty"'
+    cdp_eval "$ws_url" "$PAGE_TEXT_JS" "empty"
 }
 
 cmd_eval() {
@@ -153,10 +258,7 @@ cmd_eval() {
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
     local ws_url
     ws_url=$(resolve_tab_ws "$id")
-    local result
-    result=$(cdp_ws "$ws_url" "Runtime.evaluate" \
-        "$(jq -n --arg expr "$js" '{"expression":$expr,"returnByValue":true}')")
-    echo "$result" | jq -r '.result.value // .result // .error.message // "null"'
+    cdp_eval "$ws_url" "$js"
 }
 
 cmd_click() {
@@ -164,14 +266,13 @@ cmd_click() {
     local selector="${2:-}"
     [ -n "$id" ] && [ -n "$selector" ] || die "Usage: browser click <tab-id> <css-selector>"
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
-    local ws_url
+    local ws_url js
     ws_url=$(resolve_tab_ws "$id")
-    local js
-    js="document.querySelector($(jq -n --arg s "$selector" '$s')).click()"
-    local result
-    result=$(cdp_ws "$ws_url" "Runtime.evaluate" \
-        "$(jq -n --arg expr "$js" '{"expression":$expr,"returnByValue":true}')")
-    echo "$result" | jq -r 'if .error then "error: \(.error.message)" else "clicked" end'
+    js="document.querySelector($(jq -nc --arg s "$selector" '$s')).click()"
+    if ! cdp_eval "$ws_url" "$js" >/dev/null; then
+        return 1
+    fi
+    echo "clicked"
 }
 
 cmd_navigate() {
@@ -181,9 +282,14 @@ cmd_navigate() {
     cdp_running || die "Chromium not running in debug mode. Run: browser start"
     local ws_url
     ws_url=$(resolve_tab_ws "$id")
-    cdp_ws "$ws_url" "Page.navigate" \
-        "$(jq -n --arg url "$url" '{"url":$url}')" \
-        | jq -r '"navigated to \(.result.frameId // "unknown frame")"'
+    local params result
+    params=$(jq -nc --arg url "$url" '{url:$url}')
+    result=$(cdp_ws "$ws_url" "Page.navigate" "$params") || return 1
+    if echo "$result" | jq -e '.error or .result.errorText' >/dev/null; then
+        echo "$result" | jq -r 'if .error then "error: \(.error.message // (.error | tostring))" else "navigate failed: \(.result.errorText)" end' >&2
+        return 1
+    fi
+    echo "$result" | jq -r '"navigated to \(.result.frameId // "unknown frame")"'
 }
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────

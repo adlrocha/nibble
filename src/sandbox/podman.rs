@@ -313,6 +313,19 @@ CMD ["bash"]
     }
 }
 
+/// Volume mounts that expose the host `browser` CDP script to sandboxes on PATH.
+fn browser_mount_args(home_dir: &Path) -> Vec<String> {
+    let browser_bin = home_dir.join(".local/bin/browser");
+    if browser_bin.exists() {
+        vec![
+            "-v".to_string(),
+            format!("{}:/usr/local/bin/browser:ro", browser_bin.display()),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
 impl PodmanSandbox {
     pub fn is_available(&self) -> Result<bool> {
         match Command::new("podman").arg("--version").output() {
@@ -482,6 +495,8 @@ impl PodmanSandbox {
             args.push("-v".to_string());
             args.push(format!("{}:/usr/local/bin/nibble:ro", nibble_bin.display()));
         }
+
+        args.extend(browser_mount_args(&home_dir));
 
         // Mount nibble config so in-container hooks can read settings (memory, etc.).
         let nibble_dir = home_dir.join(".nibble");
@@ -672,6 +687,25 @@ impl PodmanSandbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_browser_mount_args_mounts_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(browser_mount_args(dir.path()).is_empty());
+
+        let local_bin = dir.path().join(".local/bin");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let browser = local_bin.join("browser");
+        std::fs::write(&browser, "#!/bin/sh\n").unwrap();
+
+        assert_eq!(
+            browser_mount_args(dir.path()),
+            vec![
+                "-v".to_string(),
+                format!("{}:/usr/local/bin/browser:ro", browser.display()),
+            ]
+        );
+    }
 
     #[test]
     fn test_container_name_format() {

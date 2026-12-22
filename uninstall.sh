@@ -152,7 +152,7 @@ step "Removing nibble-installed skills"
 # Retain known names as a fallback if the source tree is unavailable, and
 # discover additional bundled skills from the checkout next to this script.
 NIBBLE_SKILLS="engineering git-commit-pr inference-optimisation nibble-memory nibble-pr-review \
-nibble-no-ai-slop nibble-sdlc omarchy-migration skill-distill"
+nibble-no-ai-slop nibble-browser nibble-sdlc omarchy-migration skill-distill"
 SELF="${BASH_SOURCE[0]:-}"
 SELF_DIR=""
 # A script read from stdin has no checkout; never use the caller's directory.

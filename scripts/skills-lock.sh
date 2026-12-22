@@ -75,7 +75,7 @@ build_skill_object() {
     sourceType="local"
     version="unpinned"
     case "$name" in
-      engineering|nibble-memory|nibble-pr-review|nibble-sdlc|omarchy-migration) license="proprietary" ;;
+      engineering|nibble-browser|nibble-memory|nibble-pr-review|nibble-sdlc|omarchy-migration) license="proprietary" ;;
       *) license="unknown" ;;
     esac
   fi
