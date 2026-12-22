@@ -3,8 +3,9 @@ name: nibble-browser
 description: Control the user's Chromium browser via CDP to read pages and mail
   (such as Tuta webmail), extract content from tabs, click elements, run
   JavaScript, and navigate. Use for browser tasks; check
-  references/apps/<app>.md for a distilled app playbook before exploring from
-  scratch. Always use Chromium (not Brave) for agent browser tasks.
+  ~/.nibble/browser-playbooks/<app>.md then references/apps/<app>.md for a
+  distilled app playbook before exploring from scratch. Always use Chromium
+  (not Brave) for agent browser tasks.
 ---
 
 # Browser Control Skill
@@ -45,8 +46,14 @@ install the Linux musl build inside the container when `websocat` is missing.
 
 ## Starting Chromium
 
-**Always run `browser start` before any other command.** It is a no-op if
-Chromium is already running in debug mode — safe to call every time.
+**Always run `browser start` before any other command.** On the host it launches
+Chromium in debug mode and is a no-op if Chromium is already running. In a
+sandbox `/usr/local/bin/browser` only reaches the host CDP port and cannot launch
+Chromium inside the container: Chromium must already be running on the host, so
+`browser start` succeeds as a no-op only once `localhost:9222` is reachable. If
+the host CDP port is not reachable from a sandbox, start Chromium on the host
+first (host terminal `chromium-debug`, or run `browser start` in a host agent
+session).
 
 ```bash
 browser start
@@ -167,4 +174,4 @@ browser navigate 1 'https://github.com/pulls'
 - `browser page` / `browser eval` will fail if the tab ID is wrong. Always run
   `browser tabs` first to verify IDs.
 - If `websocat` install fails (no internet, wrong arch), `page`/`eval`/`click`/`navigate`
-  won't work. `tabs` uses only `curl`.
+  won't work. `tabs` needs only `curl` and `jq`, not `websocat` (nor `column`).

@@ -22,6 +22,13 @@ pass() {
 
 BIN="$WORK/bin"
 mkdir -p "$BIN"
+# Minimal PATH that deliberately omits `column` (the sandbox image has no
+# bsdextrautils), proving tabs formatting depends only on curl, jq and bash.
+TOOLS="$WORK/no-column"
+mkdir -p "$TOOLS"
+for tool in bash jq cat env; do
+    ln -s "$(command -v "$tool")" "$TOOLS/$tool"
+done
 FIXTURE="$WORK/tabs.json"
 PAYLOAD="$WORK/payload.json"
 export FIXTURE PAYLOAD
@@ -123,17 +130,20 @@ expect_one_line_payload() {
         || fail "CDP payload must be one compact JSON line"
 }
 
-# tabs prints the header and fixture row; an empty fixture reports no tabs.
-out="$(run_browser tabs)"
+# tabs prints the header and fixture row without relying on column; an empty
+# fixture reports no tabs.
+! PATH="$BIN:$TOOLS" command -v column >/dev/null 2>&1 \
+    || fail "test PATH should hide column"
+out="$(PATH="$BIN:$TOOLS" /bin/bash "$SCRIPT" tabs)"
 printf '%s\n' "$out" | awk 'NR==1 { exit ($1=="NUM" && $2=="ID" && $3=="TITLE" && $4=="URL") ? 0 : 1 }' \
     || fail "tabs header malformed: '$out'"
 printf '%s\n' "$out" | awk 'NR==2 { exit ($1=="1" && $2=="TAB1" && $3=="Example" && $4=="https://example.com/") ? 0 : 1 }' \
     || fail "tabs row malformed: '$out'"
 EMPTY_FIXTURE="$WORK/empty.json"
 printf '[]\n' >"$EMPTY_FIXTURE"
-out="$(run_browser_env FIXTURE "$EMPTY_FIXTURE" tabs)"
+out="$(FIXTURE="$EMPTY_FIXTURE" PATH="$BIN:$TOOLS" /bin/bash "$SCRIPT" tabs)"
 [ "$out" = "No open tabs." ] || fail "empty tabs returned '$out'"
-pass "tabs prints header, rows and empty state"
+pass "tabs prints header, rows and empty state without column"
 
 # start is a no-op when CDP is reachable; stop reports both pkill outcomes.
 out="$(run_browser start)"

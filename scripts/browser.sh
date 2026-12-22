@@ -61,8 +61,8 @@ require_websocat() {
 
 # Send a CDP command over WebSocket and return the result.
 # Usage: cdp_ws <wsUrl> <json-method> [<json-params>]
-# params must be compact JSON: CDP parses a single message, and a pretty-printed
-# payload makes websocat send only its first line.
+# params is JSON; this helper compacts the assembled payload into one line via
+# jq -nc, because websocat sends only the first line of a pretty-printed payload.
 cdp_ws() {
     local ws_url="$1"
     local method="$2"
@@ -203,8 +203,24 @@ cmd_tabs() {
         echo "No open tabs."
         return
     fi
-    { printf 'NUM\tID\tTITLE\tURL\n'; echo "$tabs" | jq -r 'to_entries[] | "\(.key + 1)\t\(.value.id)\t\(.value.title)\t\(.value.url)"'; } \
-        | column -t -s $'\t'
+    local -a rows=()
+    local row num id title url
+    while IFS= read -r row; do
+        rows+=("$row")
+    done < <(echo "$tabs" | jq -r 'to_entries[] | [(.key + 1 | tostring), (.value.id // ""), (.value.title // ""), (.value.url // "")] | @tsv')
+    local num_w=3 id_w=2 title_w=5 url_w=3
+    for row in "${rows[@]}"; do
+        IFS=$'\t' read -r num id title url <<< "$row"
+        [ "$num_w" -ge "${#num}" ] || num_w=${#num}
+        [ "$id_w" -ge "${#id}" ] || id_w=${#id}
+        [ "$title_w" -ge "${#title}" ] || title_w=${#title}
+        [ "$url_w" -ge "${#url}" ] || url_w=${#url}
+    done
+    printf '%-*s  %-*s  %-*s  %-*s\n' "$num_w" NUM "$id_w" ID "$title_w" TITLE "$url_w" URL
+    for row in "${rows[@]}"; do
+        IFS=$'\t' read -r num id title url <<< "$row"
+        printf '%-*s  %-*s  %-*s  %s\n' "$num_w" "$num" "$id_w" "$id" "$title_w" "$title" "$url"
+    done
 }
 
 cmd_page() {
