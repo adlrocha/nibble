@@ -200,15 +200,119 @@ for ext_dir in "$HOME/.nibble/extensions" "$HOME/.pi/agent/extensions" "$HOME/.o
         fi
     done
 done
-# ── 8. Remove agent usage timer ──────────────────────────────────────────────
-step "Removing agent usage timer"
+# ── 8. Remove agents panel integration ───────────────────────────────────────
+# Until this version nibble fed Omarchy's agents bar panel from its own
+# collectors (nibble-agent-usage, nibble-market) and a clone of the panel
+# plugin. Omarchy's stock panel shows the same subscriptions, so the bar goes
+# back to it. Only nibble's own records go: Omarchy's collectors rewrite
+# claude.json, kimi.json and the rest themselves.
+step "Removing agents panel integration"
 
-systemctl --user disable --quiet nibble-agent-usage.timer 2>/dev/null || true
-rm -f "$HOME/.config/systemd/user/nibble-agent-usage.service" \
-      "$HOME/.config/systemd/user/nibble-agent-usage.timer" \
-      "$HOME/.local/bin/nibble-agent-usage" \
-      "$HOME"/.local/state/omarchy/agents/usage/{zai,kimi,grok}.json
-systemctl --user daemon-reload 2>/dev/null || true
+RETIRE_HELPER=""
+if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/scripts/retire-agents-panel.sh" ]; then
+    RETIRE_HELPER="$SELF_DIR/scripts/retire-agents-panel.sh"
+elif [ -f "$BIN_DIR/nibble-retire-agents-panel.sh" ]; then
+    RETIRE_HELPER="$BIN_DIR/nibble-retire-agents-panel.sh"
+else
+    RETIRE_SOURCE_DIR="${NIBBLE_SRC_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/nibble/src}"
+    if [ -f "$RETIRE_SOURCE_DIR/scripts/retire-agents-panel.sh" ]; then
+        RETIRE_HELPER="$RETIRE_SOURCE_DIR/scripts/retire-agents-panel.sh"
+    fi
+fi
+if [ -n "$RETIRE_HELPER" ]; then
+    # shellcheck disable=SC1090
+    source "$RETIRE_HELPER"
+    retire_agents_panel
+    if [ -f "$BIN_DIR/nibble-retire-agents-panel.sh" ]; then
+        if retire_agents_remove "$BIN_DIR/nibble-retire-agents-panel.sh"; then
+            ok "Removed $BIN_DIR/nibble-retire-agents-panel.sh"
+        fi
+    fi
+else
+    # A piped uninstaller may be running against a pre-upgrade install whose
+    # checkout and bin directory predate the shared helper. Keep a small
+    # compatibility path here so it still retires that install.
+    warn "Shared retirement helper missing; using the legacy cleanup path"
+    retire_agents_legacy_remove() {
+        local path failed=false
+        for path in "$@"; do
+            rm -f "$path" 2>/dev/null || { warn "Could not remove $path"; failed=true; }
+        done
+        [ "$failed" = false ]
+    }
+
+    LEGACY_UNIT_DIR="$SYSTEMD_DIR"
+    LEGACY_USAGE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/agents/usage"
+    LEGACY_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/agent-usage"
+    LEGACY_MARKET_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/nibble/market"
+    LEGACY_NIBBLE_STATE="${XDG_STATE_HOME:-$HOME/.local/state}/nibble"
+    legacy_units=false
+    for name in nibble-agent-usage nibble-market; do
+        if [ -e "$LEGACY_UNIT_DIR/$name.timer" ] || [ -e "$LEGACY_UNIT_DIR/$name.service" ]; then
+            if command -v systemctl >/dev/null 2>&1; then
+                if [ -e "$LEGACY_UNIT_DIR/$name.timer" ]; then
+                    systemctl --user disable --now "$name.timer" 2>/dev/null \
+                        || warn "Could not stop $name.timer. Run: systemctl --user disable --now $name.timer"
+                fi
+                systemctl --user stop "$name.service" 2>/dev/null || true
+            fi
+            retire_agents_legacy_remove "$LEGACY_UNIT_DIR/$name.service" "$LEGACY_UNIT_DIR/$name.timer" \
+                && ok "Removed the $name unit files"
+            legacy_units=true
+        fi
+        if [ -f "$BIN_DIR/$name" ]; then
+            if retire_agents_legacy_remove "$BIN_DIR/$name"; then
+                ok "Removed $BIN_DIR/$name"
+            fi
+        fi
+    done
+    if [ "$legacy_units" = true ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl --user daemon-reload 2>/dev/null || true
+    fi
+
+    LEGACY_PLUGIN="$HOME/.config/omarchy/plugins/adlrocha.agents"
+    if [ -d "$LEGACY_PLUGIN" ]; then
+        if command -v omarchy >/dev/null 2>&1; then
+            if output=$(omarchy plugin remove adlrocha.agents --yes 2>&1); then
+                case $output in
+                *"Restored omarchy.agents."*) ok "Removed the adlrocha.agents panel clone; the stock omarchy.agents widget is back on the bar" ;;
+                *) ok "Removed the adlrocha.agents panel clone" ;;
+                esac
+                if [ -e "$LEGACY_PLUGIN" ] || [ -L "$LEGACY_PLUGIN" ]; then
+                    if rm -rf "${LEGACY_PLUGIN:?}" 2>/dev/null; then
+                        ok "Removed leftover $LEGACY_PLUGIN"
+                    else
+                        warn "Could not remove leftover $LEGACY_PLUGIN"
+                    fi
+                fi
+            else
+                warn "Could not remove the adlrocha.agents panel clone: $output. Run: omarchy plugin remove adlrocha.agents --yes"
+            fi
+        elif rm -rf "${LEGACY_PLUGIN:?}" 2>/dev/null; then
+            ok "Removed $LEGACY_PLUGIN"
+        else
+            warn "Could not remove $LEGACY_PLUGIN"
+        fi
+    fi
+
+    for record in market budget; do
+        if [ -f "$LEGACY_USAGE_DIR/$record.json" ]; then
+            if retire_agents_legacy_remove "$LEGACY_USAGE_DIR/$record.json"; then
+                ok "Removed $LEGACY_USAGE_DIR/$record.json"
+            fi
+        fi
+    done
+    if [ -f "$LEGACY_MARKET_DIR/market-history.jsonl" ]; then
+        if retire_agents_legacy_remove "$LEGACY_MARKET_DIR/market-history.jsonl"; then
+            ok "Removed $LEGACY_MARKET_DIR/market-history.jsonl"
+        fi
+    fi
+    rmdir "$LEGACY_MARKET_DIR" 2>/dev/null || true
+    rmdir "$LEGACY_NIBBLE_STATE" 2>/dev/null || true
+    retire_agents_legacy_remove "$LEGACY_CACHE_DIR/kimi-limits.json" "$LEGACY_CACHE_DIR/zai-limits.json" \
+        "$LEGACY_CACHE_DIR/grok-limits.json" "$LEGACY_CACHE_DIR/opencode-limits.json" \
+        "$LEGACY_CACHE_DIR/opencode-session-id" "$LEGACY_CACHE_DIR/market-prices.json" || true
+fi
 
 # ── 9. Remove Claude Code hooks ──────────────────────────────────────────────
 step "Removing Claude Code hooks"

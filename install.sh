@@ -780,114 +780,30 @@ else
     warn "systemd user session not available. Run manually: nibble cron daemon"
 fi
 
-# ── 5f. Agent usage records (omarchy agents panel) ────────────────────────────
-# Writes Z.AI / Kimi / Grok subscription quota records into
-# ~/.local/state/omarchy/agents/usage/ every 10 minutes, where Omarchy's
-# omarchy.agents bar panel picks them up alongside Claude and Codex.
-step "Installing agent usage records timer"
-
-cp "$REPO_DIR/scripts/agent-usage/nibble-agent-usage" "$BIN_DIR/nibble-agent-usage"
-chmod +x "$BIN_DIR/nibble-agent-usage"
-ok "nibble-agent-usage"
-
-cat > "$SYSTEMD_DIR/nibble-agent-usage.service" << UNIT
-[Unit]
-Description=nibble agent usage records for the omarchy agents panel
-After=graphical-session.target
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/bin/nibble-agent-usage all --write
-UNIT
-
-cat > "$SYSTEMD_DIR/nibble-agent-usage.timer" << UNIT
-[Unit]
-Description=Refresh nibble agent usage records every 10 minutes
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=10min
-
-[Install]
-WantedBy=timers.target
-UNIT
-
-if systemctl --user daemon-reload 2>/dev/null; then
-    systemctl --user enable --now nibble-agent-usage.timer 2>/dev/null \
-        && ok "Agent usage timer enabled (every 10 min)" \
-        || warn "Could not enable nibble-agent-usage.timer. Enable manually: systemctl --user enable --now nibble-agent-usage.timer"
-else
-    warn "systemd user session not available. Run manually: nibble-agent-usage all --write"
-fi
-
-# ── 5g. Agents panel plugin (patched omarchy.agents clone) ───────────────────
-# The bar runs a user-owned clone of omarchy.agents with the Auth button,
-# chip sizing, nibble refresh hook, and the display-name strip. The patched
-# plugin is vendored in the repo so any Omarchy machine gets the same panel.
-step "Installing agents panel plugin"
-
-if command -v omarchy >/dev/null 2>&1; then
-    PLUGIN_DIR="$HOME/.config/omarchy/plugins/adlrocha.agents"
-    if [ ! -d "$PLUGIN_DIR" ]; then
-        omarchy plugin clone omarchy.agents >/dev/null 2>&1 \
-            && ok "Cloned omarchy.agents panel plugin" \
-            || warn "Could not clone omarchy.agents. Run manually: omarchy plugin clone omarchy.agents"
+# ── 5f. Retire the nibble agents panel (earlier installs) ─────────────────────
+# Earlier installs fed Omarchy's agents bar panel from nibble's own collectors
+# (nibble-agent-usage, nibble-market) through a clone of the panel plugin.
+# Omarchy 4.5+ ships collectors for the same subscriptions that write the same
+# records, so on every refresh the two writers overwrote each other's quota.
+# The stock omarchy.agents panel shows quota and token usage on its own; this
+# sources the shared cleanup so installs and uninstalls stay in step. The
+# installed copy lets a piped uninstaller use it later; a failed copy is only
+# a warning because this install can source the checkout copy directly.
+install_retirement_helper() {
+    if cp "$REPO_DIR/scripts/retire-agents-panel.sh" "$BIN_DIR/nibble-retire-agents-panel.sh" 2>/dev/null; then
+        return 0
     fi
-    if [ -d "$PLUGIN_DIR" ]; then
-        # The vendored copy is the source of truth; hand-edits in the live
-        # clone are overwritten here. Sync from the clone back into the repo
-        # instead if you changed something on a machine.
-        cp "$REPO_DIR"/scripts/omarchy/adlrocha.agents/*.qml "$PLUGIN_DIR"/
-        cp "$REPO_DIR"/scripts/omarchy/adlrocha.agents/manifest.json "$PLUGIN_DIR"/
-        mkdir -p "$PLUGIN_DIR/assets"
-        cp "$REPO_DIR"/scripts/omarchy/adlrocha.agents/assets/*.svg "$PLUGIN_DIR"/assets/
-        ok "Agents panel plugin synced (run omarchy-restart-shell to apply)"
-    fi
-else
-    warn "omarchy CLI not found. Panel plugin skipped; usage records still written."
-fi
+    warn "Could not install $BIN_DIR/nibble-retire-agents-panel.sh; piped uninstalls will use the compatibility cleanup"
+    return 0
+}
+install_retirement_helper
+# shellcheck disable=SC1091
+source "$REPO_DIR/scripts/retire-agents-panel.sh"
+retire_agents_panel
 
-# ── 5h. Market token-price record ────────────────────────────────────────────
-# One analysis card (Market): blended €/Mtok per model family across
-# models.dev + OpenRouter, the 30-day trend, and the last 30 days of tracked
-# usage priced at today's rates. Fully auto-fetched; no config file.
-step "Installing market record timer"
-
-cp "$REPO_DIR/scripts/agent-usage/nibble-market" "$BIN_DIR/nibble-market"
-chmod +x "$BIN_DIR/nibble-market"
-ok "nibble-market"
-
-cat > "$SYSTEMD_DIR/nibble-market.service" << UNIT
-[Unit]
-Description=nibble market token-price record for the omarchy agents panel
-After=graphical-session.target
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/bin/nibble-market --write
-UNIT
-
-cat > "$SYSTEMD_DIR/nibble-market.timer" << UNIT
-[Unit]
-Description=Refresh nibble market record every 10 minutes
-
-[Timer]
-OnBootSec=3min
-OnUnitActiveSec=10min
-
-[Install]
-WantedBy=timers.target
-UNIT
-
-if systemctl --user daemon-reload 2>/dev/null; then
-    systemctl --user enable --now nibble-market.timer 2>/dev/null \
-        && ok "Market timer enabled (every 10 min)" \
-        || warn "Could not enable nibble-market.timer. Enable manually: systemctl --user enable --now nibble-market.timer"
-else
-    warn "systemd user session not available. Run manually: nibble-market --write"
-fi
-
-# Seed the pricing override file if it doesn't exist.
+# ── 5g. Pricing override stub ─────────────────────────────────────────────────
+# `nibble usage pricing` reads overrides from ~/.nibble/pricing.toml; the
+# bundled table covers common Claude models.
 PRICING_DIR="$HOME/.nibble"
 PRICING_FILE="$PRICING_DIR/pricing.toml"
 if [ ! -f "$PRICING_FILE" ]; then
