@@ -93,37 +93,51 @@ cdp_ws() {
 # Visible text from <body> plus every shadow root. Web apps such as Tuta render
 # mail bodies inside a shadow DOM that document.body.innerText omits.
 PAGE_TEXT_JS='(() => {
-  const textOf = (root) => {
-    const parts = [];
+  const isVisibleElement = (node) => {
+    if (node.nodeType !== 1) return false;
+    const tag = node.tagName.toLowerCase();
+    if (tag === "style" || tag === "script" || tag === "noscript") return false;
+    const style = window.getComputedStyle(node);
+    return style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse";
+  };
+  const traverse = (root, onTextNode, onElement) => {
     const visit = (node) => {
-      if (node.nodeType === 3) { parts.push(node.textContent); return; }
-      if (node.nodeType !== 1) return;
-      const tag = node.tagName.toLowerCase();
-      if (tag === "style" || tag === "script" || tag === "noscript") return;
-      const style = window.getComputedStyle(node);
-      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return;
-      if (typeof node.innerText === "string" && node.innerText.trim()) { parts.push(node.innerText); return; }
-      for (const child of node.childNodes) visit(child);
+      if (node.nodeType === 3) { onTextNode(node); return; }
+      if (!isVisibleElement(node)) return;
+      if (onElement(node) !== false) {
+        for (const child of node.childNodes) visit(child);
+      }
     };
     for (const child of root.childNodes) visit(child);
+  };
+  const textOf = (root) => {
+    const parts = [];
+    traverse(
+      root,
+      (node) => parts.push(node.textContent),
+      (node) => {
+        if (typeof node.innerText === "string" && node.innerText.trim()) {
+          parts.push(node.innerText);
+          return false;
+        }
+        return true;
+      }
+    );
     return parts.join("\n").trim();
   };
   const chunks = [textOf(document.body)];
   const walk = (root) => {
-    const visit = (node) => {
-      if (node.nodeType === 3) return;
-      if (node.nodeType !== 1) return;
-      const tag = node.tagName.toLowerCase();
-      if (tag === "style" || tag === "script" || tag === "noscript") return;
-      const style = window.getComputedStyle(node);
-      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return;
-      if (node.shadowRoot) {
-        chunks.push(textOf(node.shadowRoot));
-        walk(node.shadowRoot);
+    traverse(
+      root,
+      () => {},
+      (node) => {
+        if (node.shadowRoot) {
+          chunks.push(textOf(node.shadowRoot));
+          walk(node.shadowRoot);
+        }
+        return true;
       }
-      for (const child of node.childNodes) visit(child);
-    };
-    for (const child of root.childNodes) visit(child);
+    );
   };
   walk(document.body);
   return chunks.filter((c) => c.trim()).map((c) => c.trim()).join("\n\n").trim();

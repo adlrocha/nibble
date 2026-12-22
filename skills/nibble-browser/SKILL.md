@@ -61,7 +61,8 @@ browser start
 
 If Chromium is not installed:
 ```bash
-sudo apt-get install -y chromium   # or chromium-browser on some distros
+sudo apt-get install -y chromium   # Linux (Debian/Ubuntu); chromium-browser on some distros
+brew install --cask chromium      # macOS; then run Chromium.app or link its binary as chromium on PATH
 ```
 
 The user can also launch it manually from their host terminal using the alias

@@ -228,44 +228,15 @@ expect_one_line_payload
 command -v node >/dev/null 2>&1 || fail "node is required to run the PAGE_TEXT_JS fixture test"
 page_expr="$(jq -r '.params.expression' "$PAYLOAD")"
 page_fixture="$(EXPR="$page_expr" node <<'NODE'
-const makeNode = (tag, opts = {}) => {
-    const node = {
-        nodeType: 1,
-        tagName: tag.toUpperCase(),
-        childNodes: opts.childNodes || [],
-        innerText: opts.innerText ?? "",
-        textContent: opts.textContent ?? "",
-        shadowRoot: opts.shadowRoot || null,
-        style: opts.style || { display: "block", visibility: "visible" },
-        querySelectorAll(selector) {
-            if (selector !== "*") throw new Error(`unexpected selector: ${selector}`);
-            const found = [];
-            const collect = (parent) => {
-                for (const child of parent.childNodes) {
-                    if (child.nodeType === 1) {
-                        found.push(child);
-                        collect(child);
-                    }
-                }
-            };
-            collect(this);
-            return found;
-        },
-    };
-    if (opts.checkVisibility !== false) {
-        node.checkVisibility = (options) => {
-            if (!options || !options.checkVisibilityCSS || !options.visibilityProperty) {
-                throw new Error("checkVisibility options must check CSS visibility");
-            }
-            // Chromium reports display: contents as not visible to checkVisibility().
-            return node.style.display !== "none" &&
-                node.style.display !== "contents" &&
-                node.style.visibility !== "hidden" &&
-                node.style.visibility !== "collapse";
-        };
-    }
-    return node;
-};
+const makeNode = (tag, opts = {}) => ({
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    childNodes: opts.childNodes || [],
+    innerText: opts.innerText ?? "",
+    textContent: opts.textContent ?? "",
+    shadowRoot: opts.shadowRoot || null,
+    style: opts.style || { display: "block", visibility: "visible" },
+});
 const textNode = (value) => ({ nodeType: 3, textContent: value });
 const shadowRoot = makeNode("shadow-root", {
     childNodes: [
@@ -293,7 +264,6 @@ const body = makeNode("body", {
         makeNode("div", {
             innerText: "Hidden display",
             style: { display: "none", visibility: "visible" },
-            checkVisibility: false,
         }),
         makeNode("div", {
             style: { display: "none", visibility: "visible" },
