@@ -668,6 +668,7 @@ environment if your system Python is externally managed.
 cargo test               # unit and integration tests
 tests/install_test.sh    # install.sh / uninstall.sh end-to-end (no real install)
 tests/claude_hooks_test.sh  # Claude Code hooks report the right status (needs jq)
+tests/browser_test.sh    # browser CDP script and PAGE_TEXT_JS fixture (needs node)
 pytest -q tests/skills_sync_test.py  # skill sync and PR tests
 scripts/skills-lock.sh --check      # skill manifest drift
 cargo build         # dev build

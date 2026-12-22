@@ -225,8 +225,6 @@ pass "navigate reports frame, DNS and protocol errors on stderr"
 out="$(run_browser page 1)"
 [ "$out" = $'Example page\n\nMAIL BODY' ] || fail "page returned '$out'"
 expect_one_line_payload
-jq -e '.params.expression | contains("shadowRoot") and contains("textOf(document.body)") and contains("\"style\"") and contains("window.getComputedStyle(node)") and contains("display === \"none\"") and contains("visibility === \"hidden\"") and contains("visibility === \"collapse\"") and (contains("checkVisibility") | not) and (contains("document.body.textContent") | not) and (contains("document.body.innerText") | not) and (contains("\\\\n") | not)' "$PAYLOAD" >/dev/null \
-    || fail "page payload missing shadow-root traversal, visibility filter or newline escapes"
 command -v node >/dev/null 2>&1 || fail "node is required to run the PAGE_TEXT_JS fixture test"
 page_expr="$(jq -r '.params.expression' "$PAYLOAD")"
 page_fixture="$(EXPR="$page_expr" node <<'NODE'
@@ -296,6 +294,22 @@ const body = makeNode("body", {
             innerText: "Hidden display",
             style: { display: "none", visibility: "visible" },
             checkVisibility: false,
+        }),
+        makeNode("div", {
+            style: { display: "none", visibility: "visible" },
+            childNodes: [
+                makeNode("div", {
+                    shadowRoot: makeNode("shadow-root", {
+                        childNodes: [makeNode("div", { innerText: "Hidden shadow ancestor" })],
+                    }),
+                }),
+            ],
+        }),
+        makeNode("div", {
+            style: { display: "none", visibility: "visible" },
+            shadowRoot: makeNode("shadow-root", {
+                childNodes: [makeNode("div", { innerText: "Hidden shadow host" })],
+            }),
         }),
         makeNode("style", { childNodes: [textNode("body { color: red }")] }),
     ],

@@ -110,11 +110,20 @@ PAGE_TEXT_JS='(() => {
   };
   const chunks = [textOf(document.body)];
   const walk = (root) => {
-    for (const el of root.querySelectorAll("*")) {
-      if (!el.shadowRoot) continue;
-      chunks.push(textOf(el.shadowRoot));
-      walk(el.shadowRoot);
-    }
+    const visit = (node) => {
+      if (node.nodeType === 3) return;
+      if (node.nodeType !== 1) return;
+      const tag = node.tagName.toLowerCase();
+      if (tag === "style" || tag === "script" || tag === "noscript") return;
+      const style = window.getComputedStyle(node);
+      if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return;
+      if (node.shadowRoot) {
+        chunks.push(textOf(node.shadowRoot));
+        walk(node.shadowRoot);
+      }
+      for (const child of node.childNodes) visit(child);
+    };
+    for (const child of root.childNodes) visit(child);
   };
   walk(document.body);
   return chunks.filter((c) => c.trim()).map((c) => c.trim()).join("\n\n").trim();
