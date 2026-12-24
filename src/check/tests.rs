@@ -464,3 +464,10 @@ fn bad_settings_are_refused_with_the_reason() {
         assert!(error.contains(message), "{text}: {error}");
     }
 }
+
+#[test]
+fn step_names_that_differ_only_by_case_are_refused() {
+    let steps = "[[check.step]]\nname = \"Test\"\nrun = \"true\"\n[[check.step]]\nname = \"test\"\nrun = \"true\"\n";
+    let error = config::parse(steps).unwrap_err().to_string();
+    assert!(error.contains("share the log of `test`"), "{error}");
+}

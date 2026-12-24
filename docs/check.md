@@ -70,4 +70,5 @@ Each finished review is a full one with no memory of earlier rounds, so a findin
 ## Requirements
 
 - An authenticated `gh`, to find the repository and read the issues the description closes.
+- Node.js and npm, to build the pinned reviewer the first time and run it. nibble-review's `package.json` says which Node.js version it needs.
 - `OPENCODE_API_KEY`. The reviewer gets that key, your `gh` token to read issues, and basics such as `PATH` and proxy settings. Its home is a temporary folder, so it isn't pointed at the credentials in yours. The token is your own and can write; the reviewer refuses every write in a local review. It never writes to GitHub.

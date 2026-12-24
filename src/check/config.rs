@@ -46,9 +46,9 @@ impl Step {
         Duration::from_secs(self.timeout_minutes * 60)
     }
 
-    /// The step's log file name.
+    /// The step's log file name, in lowercase because some file systems ignore case.
     pub(super) fn log(&self) -> String {
-        format!("{}.log", self.name.replace(' ', "-"))
+        format!("{}.log", self.name.replace(' ', "-").to_lowercase())
     }
 }
 

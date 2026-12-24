@@ -157,7 +157,7 @@ pub(crate) fn cmd_sdlc(action: SdlcAction) -> Result<i32> {
             let publish = Publish {
                 branch: INSTALL_BRANCH,
                 title: "ci: install the nibble sdlc flow",
-                body: "Installs nibble-review with `land` in shadow mode: each PR gets a `## Risk` comment and a `nibble-review/land` status. Nothing merges or blocks until `mode` is `enforce`; set `profile` and `required_checks` first (`nibble sdlc runbook` explains every setting). Agents follow the global `nibble-sdlc` skill, which applies wherever `.nibble/sdlc.toml` exists, and run `nibble check` before pushing. Its `[check]` steps were guessed from the files at the root: make them match what CI requires. Remove it with `nibble sdlc uninstall`.",
+                body: "Installs nibble-review with `land` in shadow mode: each PR gets a `## Risk` comment and a `nibble-review/land` status. Nothing merges or blocks until `mode` is `enforce`; set `profile` and `required_checks` first (`nibble sdlc runbook` explains every setting). Agents follow the global `nibble-sdlc` skill, which applies wherever `.nibble/sdlc.toml` exists, and run `nibble check` before pushing. If this adds a `[check]` table, its steps were guessed from the files at the root: make them match what CI requires. Remove it with `nibble sdlc uninstall`.",
             };
             let mode = Mode { dry_run, yes };
             apply(shell, &repo, &changes, &publish, mode, &mut input, out)?;
