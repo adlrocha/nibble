@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use std::io::Cursor;
 
 /// Answers commands by the first matching substring and records every call.
-struct FakeShell {
+pub(super) struct FakeShell {
     answers: Vec<(String, Result<String, String>)>,
     calls: RefCell<Vec<String>>,
 }
@@ -46,7 +46,7 @@ impl Shell for FakeShell {
     }
 }
 
-fn repo() -> Repo {
+pub(super) fn repo() -> Repo {
     Repo {
         default_branch: "main".to_string(),
     }
@@ -226,7 +226,7 @@ fn removing_land_reverses_the_workflow_edits() {
 }
 
 /// A repository whose default branch holds only the named files.
-fn tree(files: &[(&str, &str)]) -> FakeShell {
+pub(super) fn tree(files: &[(&str, &str)]) -> FakeShell {
     let answers = files
         .iter()
         .flat_map(|(path, text)| {
@@ -265,7 +265,10 @@ fn install_keeps_customisations_and_never_touches_agent_instructions() {
     ]);
     let changes = install_changes(&shell, &repo(), &pin(), false).unwrap();
     let paths: Vec<&str> = changes.iter().map(|change| change.path.as_str()).collect();
-    assert_eq!(paths, [WORKFLOW_PATH]);
+    assert_eq!(paths, [WORKFLOW_PATH, CONFIG_PATH]);
+    let config = changes[1].content.as_deref().unwrap();
+    assert!(config.starts_with("[land]\nmax_lines = 50\n"), "{config}");
+    assert!(config.contains("\n[check]\n"));
     assert!(!shell.called("AGENTS.md") && !shell.called("CLAUDE.md"));
     assert!(changes[0]
         .content
@@ -483,7 +486,7 @@ fn check_reports_each_piece() {
     let installed = ensure_statuses_write(&ensure_land_input(WORKFLOW).unwrap()).unwrap();
     let mut shell = tree(&[
         (WORKFLOW_PATH, &installed),
-        (CONFIG_PATH, "[land]\nmain_is_staging = true\n"),
+        (CONFIG_PATH, "[land]\nmain_is_staging = true\n[check]\n"),
     ]);
     shell
         .answers
@@ -531,6 +534,25 @@ jobs:
     let checks = check_repo(&invalid, &repo()).unwrap();
     assert!(!checks.last().unwrap().0);
     assert!(checks.last().unwrap().1.contains("invalid"));
+
+    // Without the table, `nibble check` has nothing to run, and install would add it.
+    let missing = tree(&[(CONFIG_PATH, "[land]\n")]);
+    let step = "[[check.step]]\nname = \"a\"\nrun = \"true\"\n";
+    let listed = tree(&[(CONFIG_PATH, step)]);
+    let broken = tree(&[(CONFIG_PATH, "[check]\nmodel = \"x\"\n")]);
+    for (shell, expected, message) in [
+        (missing, false, "[check] says what"),
+        (listed, true, "[check] has 1 steps"),
+        (broken, false, "[check] can't be read"),
+    ] {
+        let checks = check_repo(&shell, &repo()).unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|(ok, line)| *ok == expected && line.contains(message)),
+            "{message}: {checks:?}"
+        );
+    }
 
     // Configs written before `merge` was removed still carry a [merge] table.
     let older = tree(&[(

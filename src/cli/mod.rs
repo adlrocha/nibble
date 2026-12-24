@@ -8,6 +8,19 @@ pub struct Cli {
     pub command: Commands,
 }
 
+#[derive(clap::Args)]
+pub struct CheckArgs {
+    /// Ref the branch will merge into (default: origin's default branch)
+    #[arg(long)]
+    pub base: Option<String>,
+    /// Title to review against (default: the first commit's subject)
+    #[arg(long)]
+    pub title: Option<String>,
+    /// File with the planned pull request body (default: the commit messages)
+    #[arg(long)]
+    pub description: Option<std::path::PathBuf>,
+}
+
 #[derive(Subcommand)]
 pub enum SdlcAction {
     /// Open a PR that installs nibble-review with land in shadow mode
@@ -204,6 +217,13 @@ pub enum Commands {
         #[command(subcommand)]
         action: SdlcAction,
     },
+
+    /// Run this repository's checks and nibble-review on the committed branch, before pushing
+    ///
+    /// The checks come from `[check]` in `.nibble/sdlc.toml`. Writes a Markdown
+    /// report and prints its path. Exits 0 when everything passed and 11 when
+    /// there is something to fix.
+    Check(CheckArgs),
 
     /// Merge finished pull requests that don't need their owner, and flag the rest
     Land {

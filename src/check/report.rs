@@ -1,0 +1,163 @@
+//! The Markdown report an agent works through.
+
+use serde::Deserialize;
+use std::fmt::Write;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Lines of a failed step's log shown in the report.
+const TAIL_LINES: usize = 60;
+
+/// How one step ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Outcome {
+    Passed,
+    Failed {
+        why: String,
+    },
+    /// A step it runs after didn't pass.
+    Skipped,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct StepResult {
+    pub name: String,
+    pub outcome: Outcome,
+    pub took: Duration,
+    pub log: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Verdict {
+    Lgtm,
+    RequestChanges,
+    Block,
+}
+
+/// What nibble-review prints for a local run.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Review {
+    pub version: u32,
+    pub head_sha: String,
+    pub verdict: Verdict,
+    pub model: String,
+    pub findings: usize,
+    pub duration_ms: u64,
+    pub report: String,
+}
+
+/// Everything one run found out about one commit.
+pub(super) struct Report {
+    pub sha: String,
+    pub branch: String,
+    pub base: String,
+    pub steps: Vec<StepResult>,
+    pub review: Result<Review, String>,
+    /// Why the result may not hold for `sha`, when the checkout moved meanwhile.
+    pub moved: Option<String>,
+}
+
+impl Report {
+    pub(super) fn passed(&self) -> bool {
+        self.moved.is_none()
+            && self
+                .steps
+                .iter()
+                .all(|step| step.outcome == Outcome::Passed)
+            && matches!(&self.review, Ok(review) if review.verdict == Verdict::Lgtm)
+    }
+
+    pub(super) fn markdown(&self) -> String {
+        let verdict = if self.passed() { "passed" } else { "failed" };
+        let mut text = format!(
+            "# nibble check: {verdict}\n\nCommit {} on {}, against {}.\n\n| Check | Result | Time |\n| --- | --- | --- |\n",
+            self.sha, self.branch, self.base
+        );
+        for step in &self.steps {
+            row(&mut text, &step.name, step_label(&step.outcome), step.took);
+        }
+        let (label, took) = match &self.review {
+            Ok(review) => (
+                review_label(review),
+                Duration::from_millis(review.duration_ms),
+            ),
+            Err(_) => ("no review".to_string(), Duration::ZERO),
+        };
+        row(&mut text, "nibble-review", &label, took);
+        if self.steps.is_empty() {
+            text.push_str("\nNo steps are configured: `.nibble/sdlc.toml` has no `[[check.step]]`, so only the review ran.\n");
+        }
+        if let Some(moved) = &self.moved {
+            let _ = write!(text, "\n## The checkout changed while this ran\n\n{moved}\n\nCommit or undo this, then run it again: the results above may not describe any commit.\n");
+        }
+        for step in &self.steps {
+            if let Outcome::Failed { why } = &step.outcome {
+                let _ = write!(
+                    text,
+                    "\n## {} failed\n\n{why}\n\nFull log: `{}`\n\n{}",
+                    step.name,
+                    step.log.display(),
+                    fenced(&tail(&step.log))
+                );
+            }
+        }
+        match &self.review {
+            Ok(review) => {
+                let _ = write!(
+                    text,
+                    "\n## Review by {}\n\n{}\n",
+                    review.model,
+                    review.report.trim()
+                );
+            }
+            Err(error) => {
+                let _ = write!(text, "\n## The review did not run\n\n{}", fenced(error));
+            }
+        }
+        text
+    }
+}
+
+pub(super) fn step_label(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::Passed => "passed",
+        Outcome::Failed { .. } => "FAILED",
+        Outcome::Skipped => "skipped",
+    }
+}
+
+pub(super) fn review_label(review: &Review) -> String {
+    match (review.verdict, review.findings) {
+        (Verdict::Lgtm, 0) => "LGTM".to_string(),
+        (Verdict::Lgtm, count) => format!("LGTM, {count} optional"),
+        (Verdict::RequestChanges, count) => format!("CHANGES REQUESTED, {count} inline"),
+        (Verdict::Block, count) => format!("BLOCKED, {count} inline"),
+    }
+}
+
+fn row(text: &mut String, name: &str, result: &str, took: Duration) {
+    let _ = writeln!(text, "| {name} | {result} | {}s |", took.as_secs());
+}
+
+/// The end of a log, where the failure usually is.
+fn tail(log: &std::path::Path) -> String {
+    let Ok(bytes) = std::fs::read(log) else {
+        return "(no output)".to_string();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
+}
+
+/// Fences text with more backticks than it holds, so output can't end the block.
+fn fenced(text: &str) -> String {
+    let longest = text
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{fence}text\n{}\n{fence}\n", text.trim_end())
+}

@@ -10,12 +10,12 @@
 
 mod agent;
 mod bundle;
-mod github;
+pub(crate) mod github;
 mod history;
 mod holds;
 mod judge;
 mod record;
-mod run;
+pub(crate) mod run;
 
 pub(crate) use agent::AgentKind;
 pub(crate) use record::Flag;

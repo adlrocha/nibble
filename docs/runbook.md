@@ -7,13 +7,14 @@
 You say what you want. An agent builds it, has it reviewed, and merges it if nobody needs to look. You only hear about the pull requests that need you, each with one question.
 
 1. **Spec.** You write what you want, in an issue or in the prompt. The agent asks only when the answer changes what it builds.
-2. **Build.** The agent works on a branch, with tests, and has a fresh sub-agent review the diff before pushing.
+2. **Build.** The agent works on a branch, with tests, and runs `nibble check` until the repository's checks and a local nibble-review pass, before pushing.
 3. **Review loop.** nibble-review reviews every push. The agent fixes or answers each finding until the current commit gets an LGTM. There is no round limit. It comes to you only when the findings point to a design problem.
 4. **Land.** The agent runs `nibble land pr <number>`. Land checks the fixed rules, then asks a fresh judge, which is the same agent and model with no tools. Then it merges or tells the agent to ask you.
 
 | Piece | Runs | Does |
 | --- | --- | --- |
 | nibble-review | GitHub Actions, on every push | Reviews, and posts a `## Risk` comment with the fixed rules' result |
+| [`nibble check`](check.md) | Your machine | The repository's checks and nibble-review on an unpushed branch |
 | `nibble-sdlc` skill | Your agent, Claude Code or pi | Steps 1 to 4 |
 | `nibble land` | Your machine, with your `gh` login | Fixed rules, judge, merge |
 
@@ -24,14 +25,15 @@ Nothing runs on a schedule, and there is no server to run.
 1. `nibble sdlc install` opens a PR with the reviewer workflow and `.nibble/sdlc.toml` in shadow mode. Merge it.
 2. Add the `OPENCODE_API_KEY` repository secret if the repository doesn't have it.
 3. In `.nibble/sdlc.toml`, set `required_checks` to your CI check names as GitHub shows them (`gh pr checks <number>`), `authors` to your login, and a `profile`.
-4. Write `.nibble/risk.md` (see The risk map below).
-5. If the repository's `AGENTS.md` says agents never merge, change that step to "run `nibble land pr <number>`".
-6. Run `nibble land backtest <a few recent PR numbers>` and read what it would have done.
-7. Set `mode = "enforce"` when you agree with it.
-8. Turn on a ruleset that requires your checks on the default branch, so GitHub enforces them even if land is wrong.
-9. Allow `nibble land` in your agent's permissions, or every merge waits for a prompt.
+4. List the same checks as `[[check.step]]` commands, so agents run them before pushing (see [check.md](check.md)).
+5. Write `.nibble/risk.md` (see The risk map below).
+6. If the repository's `AGENTS.md` says agents never merge, change that step to "run `nibble land pr <number>`".
+7. Run `nibble land backtest <a few recent PR numbers>` and read what it would have done.
+8. Set `mode = "enforce"` when you agree with it.
+9. Turn on a ruleset that requires your checks on the default branch, so GitHub enforces them even if land is wrong.
+10. Allow `nibble land` in your agent's permissions, or every merge waits for a prompt.
 
-Steps 3, 4, 5 and 7 go in a pull request like any other change. Changing `.nibble/sdlc.toml` always needs you, so land never merges it.
+Steps 3, 4, 5, 6 and 8 go in a pull request like any other change. Changing `.nibble/sdlc.toml` always needs you, so land never merges it.
 
 ## The levers
 

@@ -1,0 +1,69 @@
+# nibble check
+
+`nibble check` runs a repository's own checks and nibble-review on your committed branch, before you push. Fix what it reports, commit, and run it again until it passes. Then push once.
+
+GitHub still runs CI and nibble-review on the pull request, and `nibble land` only trusts those. A local pass makes that run likely to be the only one. It doesn't replace it.
+
+```bash
+nibble check                                   # against origin's default branch
+nibble check --description /tmp/pr-body.md     # review against the planned pull request body
+nibble check --base origin/claude/first-part   # for a stacked branch
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Every step passed and the review is an LGTM |
+| 11 | Something needs fixing. The report says what |
+| 1 | It could not start, for example with uncommitted work |
+
+## The report
+
+The report is `nibble/check/report.md` inside the git directory, so it can't be committed, and each worktree has its own. The command prints the path. It holds a table of results, the end of the log of each failed step, and the full review with every finding under its file and line. Complete logs are beside it. Each run replaces the last.
+
+## Configure the steps
+
+Steps live in `.nibble/sdlc.toml`, read from the checkout:
+
+```toml
+[check]
+review_model = "opencode-go/deepseek-v4.1-flash"      # default: the reviewer's own
+review_fallback_model = "opencode-go/glm-5.3-flash"   # tried once if the first gives no review
+
+[[check.step]]
+name = "lint"
+run = "npm run lint"
+
+[[check.step]]
+name = "build"
+run = "npm run build"
+
+[[check.step]]
+name = "no debug code in the build"
+run = "! grep -r DEBUG_ONLY .build"
+after = ["build"]
+timeout_minutes = 5
+```
+
+- `run` is a bash command, started from the repository root with your environment.
+- Steps run at the same time unless `after` names earlier steps. When one of those fails, the step is skipped. Steps that share a database or a build folder need an `after`.
+- `timeout_minutes` defaults to 20.
+
+`nibble sdlc install` adds this table to a repository that has none, with steps guessed from its files, and never changes one that is there. `nibble sdlc check` says when it is missing.
+
+Mirror what CI requires. With no steps, only the review runs, and the report says so.
+
+## What it does
+
+1. Refuses uncommitted work, because it would check something that isn't what you push.
+2. Fetches the base branch and compares from where your branch left it.
+3. Runs the steps in your checkout. The review runs beside them in a temporary worktree of the same commit, so a build can't change files under it.
+4. Fails if the checkout changed in the meantime, such as generated files nobody committed.
+
+The review uses the nibble-review commit the default branch's workflow pins, like `nibble land`. It needs a release with local review; `nibble sdlc install` moves the pin.
+
+Each review is a full one with no memory of earlier rounds, so a finding that is still open always comes back. To answer a finding instead of fixing it, write the reason in the description file.
+
+## Requirements
+
+- An authenticated `gh`, to find the repository and read the issues the description closes.
+- `OPENCODE_API_KEY`. The reviewer gets that key and your GitHub token, and nothing else from your environment. It never writes to GitHub.

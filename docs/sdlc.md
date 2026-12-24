@@ -25,7 +25,10 @@ Scripts and agents need `--yes`, because without a terminal the prompt counts as
 Install works in a throwaway worktree, so your checkout is untouched. A local `chore/nibble-sdlc` branch with unmerged work stops the run rather than being deleted. It opens one PR on `chore/nibble-sdlc` that:
 
 - creates or updates `.github/workflows/nibble-review.yml`, pinning the action to a commit, enabling `land`, and granting `statuses: write` to the reviewer job so land can post its commit status. Your other inputs are kept;
-- adds `.nibble/sdlc.toml`, unless the repository already has one.
+- adds `.nibble/sdlc.toml`, unless the repository already has one;
+- adds a `[check]` table to it for [`nibble check`](check.md), unless there is one. The steps are guessed from `package.json` scripts, `Cargo.toml`, `go.mod` and `pyproject.toml` at the root, so make them match CI in the PR. Everything already in the file stays as it is.
+
+Running it again on a set-up repository changes nothing, except the pin when there is a newer release.
 
 `AGENTS.md` and `CLAUDE.md` are not touched. `.nibble/sdlc.toml` marks the repository as using the flow, and the global `nibble-sdlc` skill, which applies wherever that file exists, carries the agent's rules.
 

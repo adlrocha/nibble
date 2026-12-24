@@ -1,0 +1,404 @@
+use super::*;
+use crate::land::run::RealRunner;
+use serde_json::json;
+use std::sync::Mutex;
+
+const PIN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// Runs git and bash for real, and answers for GitHub and the reviewer.
+struct Fake {
+    /// The reviewer's answers in order, given the commit it was asked about.
+    reviews: Mutex<Vec<Result<&'static str, &'static str>>>,
+    calls: Mutex<Vec<Invocation>>,
+    /// What the reviewer's checkout held while it ran.
+    seen: Mutex<Vec<String>>,
+}
+
+impl Runner for Fake {
+    fn run(&self, invocation: &Invocation) -> Result<String> {
+        self.calls.lock().unwrap().push(invocation.clone());
+        let line = invocation.args.join(" ");
+        match invocation.program.as_str() {
+            "gh" if line.contains("auth token") => Ok("gh_token\n".to_string()),
+            "gh" if line.contains("nameWithOwner") => Ok("o/r\n".to_string()),
+            "gh" => Ok(format!("  uses: adlrocha/nibble-review@{PIN} # v1")),
+            "node" => {
+                let workspace = PathBuf::from(value(invocation, "--workspace"));
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(fs::read_to_string(workspace.join("a.txt"))?);
+                let sha = RealRunner.run(&Invocation {
+                    dir: Some(workspace),
+                    ..Invocation::new("git", &["rev-parse", "HEAD"])
+                })?;
+                match self.reviews.lock().unwrap().remove(0) {
+                    Ok(verdict) => Ok(answer(verdict, sha.trim())),
+                    Err(message) => bail!("{message}"),
+                }
+            }
+            _ => RealRunner.run(invocation),
+        }
+    }
+}
+
+fn answer(verdict: &str, sha: &str) -> String {
+    let findings = if verdict == "lgtm" { 0 } else { 2 };
+    json!({"version": 1, "headSha": sha, "verdict": verdict, "model": "p/m",
+        "findings": findings, "durationMs": 61_000, "report": "The review text."})
+    .to_string()
+}
+
+fn value(invocation: &Invocation, flag: &str) -> String {
+    let at = invocation.args.iter().position(|arg| arg == flag);
+    invocation.args[at.unwrap_or_else(|| panic!("no {flag}")) + 1].clone()
+}
+
+struct Setup {
+    fake: Fake,
+    home: tempfile::TempDir,
+    env: BTreeMap<String, String>,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let printed = RealRunner.run(&Invocation {
+        dir: Some(dir.to_path_buf()),
+        ..Invocation::new("git", args)
+    });
+    printed.unwrap().trim().to_string()
+}
+
+impl Setup {
+    /// A clone with one commit on a branch, and `config` as its settings.
+    fn new(config: &str, reviews: &[Result<&'static str, &'static str>]) -> Setup {
+        let home = tempfile::tempdir().unwrap();
+        let (origin, work) = (home.path().join("origin"), home.path().join("work"));
+        fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "--quiet", "--initial-branch=main"]);
+        let identity = |dir: &Path| {
+            git(dir, &["config", "user.name", "T"]);
+            git(dir, &["config", "user.email", "t@example.com"]);
+            git(dir, &["config", "commit.gpgsign", "false"]);
+        };
+        identity(&origin);
+        fs::create_dir_all(origin.join(".nibble")).unwrap();
+        fs::write(origin.join(CONFIG_PATH), config).unwrap();
+        fs::write(origin.join("a.txt"), "base\n").unwrap();
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "--quiet", "-m", "base"]);
+        git(home.path(), &["clone", "--quiet", "origin", "work"]);
+        identity(&work);
+        git(&work, &["switch", "--quiet", "-c", "topic"]);
+        fs::write(work.join("a.txt"), "changed\n").unwrap();
+        git(&work, &["commit", "--quiet", "-am", "change"]);
+
+        let built = home.path().join("cache").join(PIN).join("dist/cli");
+        fs::create_dir_all(&built).unwrap();
+        fs::write(built.join("review.js"), "").unwrap();
+        Setup {
+            fake: Fake {
+                reviews: Mutex::new(reviews.to_vec()),
+                calls: Mutex::new(Vec::new()),
+                seen: Mutex::new(Vec::new()),
+            },
+            home,
+            env: BTreeMap::from(
+                [
+                    ("PATH", "/bin"),
+                    (KEY_NAME, "key"),
+                    ("AWS_SECRET_ACCESS_KEY", "other"),
+                ]
+                .map(|(name, value)| (name.to_string(), value.to_string())),
+            ),
+        }
+    }
+
+    fn work(&self) -> PathBuf {
+        self.home.path().join("work")
+    }
+
+    fn run(&self) -> Result<(i32, String, String)> {
+        self.run_with(&CheckArgs {
+            base: None,
+            title: None,
+            description: None,
+        })
+    }
+
+    /// The exit code, what was printed, and the report.
+    fn run_with(&self, args: &CheckArgs) -> Result<(i32, String, String)> {
+        let check = Check {
+            runner: &self.fake,
+            cache: self.home.path().join("cache"),
+            env: &self.env,
+            dir: self.work(),
+        };
+        let mut out = Vec::new();
+        let code = check.run(args, &mut out)?;
+        let report = fs::read_to_string(self.work().join(".git/nibble/check/report.md"))?;
+        Ok((code, String::from_utf8(out).unwrap(), report))
+    }
+
+    fn reviewed(&self) -> Vec<Invocation> {
+        let calls = self.fake.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|call| call.program == "node")
+            .cloned()
+            .collect()
+    }
+}
+
+const STEPS: &str = r#"
+[land]
+mode = "enforce"
+
+[[check.step]]
+name = "lint"
+run = "echo linted"
+
+[[check.step]]
+name = "build"
+run = "grep changed a.txt"
+after = ["lint"]
+"#;
+
+#[test]
+fn passing_steps_and_an_lgtm_pass_and_leave_the_checkout_clean() {
+    let setup = Setup::new(STEPS, &[Ok("lgtm")]);
+    let (code, out, report) = setup.run().unwrap();
+    assert_eq!(code, DONE, "{report}");
+    assert!(
+        out.contains("- lint: passed") && out.contains("- nibble-review: LGTM"),
+        "{out}"
+    );
+    assert!(out.contains("PASSED: read ") && out.contains("report.md"));
+    assert!(report.starts_with("# nibble check: passed\n"), "{report}");
+    assert!(report.contains("| nibble-review | LGTM | 61s |"));
+    assert!(report.contains("The review text."));
+    let log = setup.work().join(".git/nibble/check/lint.log");
+    assert_eq!(fs::read_to_string(log).unwrap(), "linted\n");
+    assert_eq!(git(&setup.work(), &["status", "--porcelain"]), "");
+    let worktrees = git(&setup.work(), &["worktree", "list", "--porcelain"]);
+    assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
+}
+
+#[test]
+fn a_failed_step_shows_its_log_and_skips_what_needs_it_but_not_the_review() {
+    let config = STEPS.replace("echo linted", "echo '```'; echo broken >&2; exit 3");
+    let setup = Setup::new(&config, &[Ok("lgtm")]);
+    let (code, _, report) = setup.run().unwrap();
+    assert_eq!(code, KEEP_WORKING);
+    assert!(
+        report.contains("| lint | FAILED |") && report.contains("| build | skipped |"),
+        "{report}"
+    );
+    // The fence is longer than any in the output, so the log can't close it.
+    assert!(report.contains("````text\n```\nbroken\n````"), "{report}");
+    assert!(report.contains("The review text."));
+}
+
+#[test]
+fn a_whole_chain_after_a_failure_is_skipped() {
+    let config = format!(
+        "{}\n[[check.step]]\nname = \"ship\"\nrun = \"true\"\nafter = [\"build\"]\n",
+        STEPS.replace("echo linted", "false")
+    );
+    let (_, _, report) = Setup::new(&config, &[Ok("lgtm")]).run().unwrap();
+    assert_eq!(report.matches("| skipped |").count(), 2, "{report}");
+}
+
+#[test]
+fn independent_steps_run_at_the_same_time() {
+    // Each waits for the other's file, so one after the other would never finish.
+    let step = |mine: &str, other: &str| {
+        format!("[[check.step]]\nname = \"{mine}\"\ntimeout_minutes = 1\nrun = \"touch ../{mine}; until [ -e ../{other} ]; do sleep 0.01; done\"\n")
+    };
+    let config = format!("{}{}", step("one", "two"), step("two", "one"));
+    assert_eq!(Setup::new(&config, &[Ok("lgtm")]).run().unwrap().0, DONE);
+}
+
+#[test]
+fn requested_changes_fail_the_check() {
+    for (verdict, label) in [
+        ("request-changes", "CHANGES REQUESTED, 2 inline"),
+        ("block", "BLOCKED, 2 inline"),
+    ] {
+        let (code, out, _) = Setup::new(STEPS, &[Ok(verdict)]).run().unwrap();
+        assert_eq!(code, KEEP_WORKING);
+        assert!(out.contains(label), "{out}");
+    }
+}
+
+#[test]
+fn uncommitted_work_is_refused_before_anything_runs() {
+    let setup = Setup::new(STEPS, &[]);
+    fs::write(setup.work().join("new.txt"), "").unwrap();
+    let error = setup.run().unwrap_err().to_string();
+    assert!(
+        error.contains("only commits are checked") && error.contains("new.txt"),
+        "{error}"
+    );
+    assert!(setup.reviewed().is_empty());
+}
+
+#[test]
+fn a_step_that_changes_files_fails_the_check() {
+    let config = STEPS.replace("echo linted", "echo generated > gen.txt");
+    let (code, _, report) = Setup::new(&config, &[Ok("lgtm")]).run().unwrap();
+    assert_eq!(code, KEEP_WORKING);
+    assert!(
+        report.contains("The checkout changed") && report.contains("?? gen.txt"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_commit_made_meanwhile_fails_the_check() {
+    let config = STEPS.replace("echo linted", "git commit --quiet --allow-empty -m more");
+    let (code, _, report) = Setup::new(&config, &[Ok("lgtm")]).run().unwrap();
+    assert_eq!(code, KEEP_WORKING);
+    assert!(report.contains("HEAD is now "), "{report}");
+}
+
+#[test]
+fn the_review_sees_the_commit_and_only_its_own_credentials() {
+    let config = format!("[check]\nreview_model = \"p/first\"\n{STEPS}")
+        .replace("echo linted", "echo scribble > a.txt");
+    let setup = Setup::new(&config, &[Ok("lgtm")]);
+    fs::write(setup.home.path().join("body.md"), "Why").unwrap();
+    let args = CheckArgs {
+        base: Some("origin/main".to_string()),
+        title: Some("Title".to_string()),
+        description: Some(PathBuf::from("../body.md")),
+    };
+    setup.run_with(&args).unwrap();
+    assert_eq!(*setup.fake.seen.lock().unwrap(), ["changed\n"]);
+    let call = &setup.reviewed()[0];
+    assert_eq!(value(call, "--repo"), "o/r");
+    assert_eq!(value(call, "--base"), "origin/main");
+    assert_eq!(value(call, "--head"), "topic");
+    assert_eq!(value(call, "--title"), "Title");
+    assert_eq!(
+        fs::read_to_string(value(call, "--description")).unwrap(),
+        "Why"
+    );
+    assert!(!call.args.contains(&"--publish".to_string()));
+    let Env::Only(seen) = &call.env else {
+        panic!("the reviewer inherits nothing")
+    };
+    assert_eq!(seen["REVIEW_MODEL"], "p/first");
+    assert_eq!(seen["GH_TOKEN"], "gh_token");
+    assert!(!seen.contains_key("AWS_SECRET_ACCESS_KEY"));
+}
+
+#[test]
+fn the_fallback_model_is_tried_once() {
+    let config = format!(
+        "[check]\nreview_model = \"p/first\"\nreview_fallback_model = \"p/second\"\n{STEPS}"
+    );
+    let setup = Setup::new(&config, &[Err("overloaded"), Ok("lgtm")]);
+    assert_eq!(setup.run().unwrap().0, DONE);
+    let models: Vec<String> = setup
+        .reviewed()
+        .iter()
+        .map(|call| match &call.env {
+            Env::Only(seen) => seen["REVIEW_MODEL"].clone(),
+            Env::Inherit(_) => panic!("the reviewer inherits nothing"),
+        })
+        .collect();
+    assert_eq!(models, ["p/first", "p/second"]);
+
+    let setup = Setup::new(&config, &[Err("overloaded"), Err("down")]);
+    let (code, _, report) = setup.run().unwrap();
+    assert_eq!(code, KEEP_WORKING);
+    assert!(
+        report.contains("overloaded") && report.contains("down"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_review_that_cannot_run_fails_the_check_and_says_why() {
+    let old = Setup::new(STEPS, &[Err("review_runner: Unknown option '--local'")]);
+    let mut keyless = Setup::new(STEPS, &[]);
+    keyless.env.remove(KEY_NAME);
+    let unknown = Setup::new(STEPS, &[Ok("maybe")]);
+    for (setup, message) in [
+        (old, "nibble sdlc install"),
+        (keyless, "set OPENCODE_API_KEY"),
+        (unknown, "no readable review"),
+    ] {
+        let (code, out, report) = setup.run().unwrap();
+        assert_eq!(code, KEEP_WORKING);
+        assert!(out.contains("nibble-review: no review"), "{out}");
+        assert!(report.contains(message), "{report}");
+    }
+}
+
+#[test]
+fn an_answer_about_another_commit_or_version_is_refused() {
+    let sha = "a".repeat(40);
+    assert!(read_review(&answer("lgtm", &sha), &sha).is_ok());
+    let error = read_review(&answer("lgtm", "other"), &sha).unwrap_err();
+    assert!(error.to_string().contains("instead of"));
+    let newer = answer("lgtm", &sha).replace("\"version\":1", "\"version\":2");
+    let error = read_review(&newer, &sha).unwrap_err();
+    assert!(error.to_string().contains("report version 2"));
+}
+
+#[test]
+fn without_steps_only_the_review_runs_and_the_report_says_so() {
+    let (code, _, report) = Setup::new("[land]\n", &[Ok("lgtm")]).run().unwrap();
+    assert_eq!(code, DONE);
+    assert!(report.contains("No steps are configured"), "{report}");
+}
+
+#[test]
+fn a_step_over_its_time_says_so() {
+    let setup = Setup::new(STEPS, &[]);
+    let target = Target {
+        root: setup.work(),
+        output: setup.home.path().to_path_buf(),
+        sha: String::new(),
+        branch: String::new(),
+        base: String::new(),
+    };
+    struct Slow;
+    impl Runner for Slow {
+        fn run(&self, _: &Invocation) -> Result<String> {
+            Err(anyhow::anyhow!("it took longer than 60s").context("bash was stopped"))
+        }
+    }
+    let check = Check {
+        runner: &Slow,
+        cache: PathBuf::new(),
+        env: &setup.env,
+        dir: setup.work(),
+    };
+    let config = config::parse(STEPS).unwrap();
+    let Outcome::Failed { why } = check.step(&target, &config.steps[0]).outcome else {
+        panic!("a stopped step failed")
+    };
+    assert!(why.contains("longer than 1200s"), "{why}");
+}
+
+#[test]
+fn bad_settings_are_refused_with_the_reason() {
+    let step = |name: &str, rest: &str| {
+        format!("[[check.step]]\nname = \"{name}\"\nrun = \"true\"\n{rest}\n")
+    };
+    for (text, message) in [
+        (step("../x", ""), "may only use"),
+        (step(" ", ""), "may only use"),
+        (step("a", "timeout_minutes = 0"), "above zero"),
+        (step("a", "after = [\"b\"]"), "isn't an earlier step"),
+        (step("a", "after = [\"a\"]"), "isn't an earlier step"),
+        (step("a b", "") + &step("a-b", ""), "share the log"),
+        (step("a", "retries = 2"), "not valid"),
+        ("[check]\nmodel = \"x\"\n".to_string(), "not valid"),
+    ] {
+        let error = format!("{:#}", config::parse(&text).unwrap_err());
+        assert!(error.contains(message), "{text}: {error}");
+    }
+}
