@@ -11,7 +11,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Enough for any GitHub call.
-pub(super) const SHORT: Duration = Duration::from_secs(120);
+pub(crate) const SHORT: Duration = Duration::from_secs(120);
+
+/// The error for a program stopped at its timeout, so callers can tell it from any other failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TimedOut(pub Duration);
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "it took longer than {}s", self.0.as_secs())
+    }
+}
+
+impl std::error::Error for TimedOut {}
 
 const POLL: Duration = Duration::from_millis(50);
 
@@ -20,7 +32,7 @@ const LINGER: Duration = Duration::from_secs(10);
 
 /// The variables a program sees.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Env {
+pub(crate) enum Env {
     /// nibble's own, plus these.
     Inherit(BTreeMap<String, String>),
     /// Exactly these.
@@ -29,7 +41,7 @@ pub(super) enum Env {
 
 /// One program to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Invocation {
+pub(crate) struct Invocation {
     pub program: String,
     pub args: Vec<String>,
     pub stdin: Option<String>,
@@ -40,7 +52,7 @@ pub(super) struct Invocation {
 
 impl Invocation {
     /// A short call with nibble's own environment.
-    pub(super) fn new(program: &str, args: &[&str]) -> Invocation {
+    pub(crate) fn new(program: &str, args: &[&str]) -> Invocation {
         Invocation {
             program: program.to_string(),
             args: args.iter().map(|arg| (*arg).to_string()).collect(),
@@ -53,12 +65,12 @@ impl Invocation {
 }
 
 /// Runs programs, returning stdout and failing on a non-zero exit or a timeout.
-pub(super) trait Runner {
+pub(crate) trait Runner {
     fn run(&self, invocation: &Invocation) -> Result<String>;
 }
 
 /// Runs programs for real.
-pub(super) struct RealRunner;
+pub(crate) struct RealRunner;
 
 impl Runner for RealRunner {
     fn run(&self, invocation: &Invocation) -> Result<String> {
@@ -158,7 +170,7 @@ fn wait(child: &mut Child, timeout: Duration) -> Result<bool> {
         if Instant::now() >= deadline {
             stop_group(child);
             child.wait()?;
-            bail!("it took longer than {}s", timeout.as_secs());
+            return Err(TimedOut(timeout).into());
         }
         thread::sleep(POLL);
     }

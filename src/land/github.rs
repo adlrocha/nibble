@@ -19,8 +19,8 @@ pub(super) const LABEL: &str = "needs-human";
 /// Fetching and building the rules takes a while the first time.
 const BUILD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-/// Runs `gh` and the rules of the reviewer a repository pins.
-pub(super) struct GitHub<'a> {
+/// Runs `gh` and the reviewer a repository pins.
+pub(crate) struct GitHub<'a> {
     pub runner: &'a dyn Runner,
     /// Where built reviewers are kept, one directory per commit.
     pub cache: PathBuf,
@@ -73,7 +73,7 @@ impl GitHub<'_> {
     }
 
     /// The repository named, or the one in the current directory.
-    pub(super) fn repository(&self, named: Option<String>) -> Result<String> {
+    pub(crate) fn repository(&self, named: Option<String>) -> Result<String> {
         let name = match named {
             Some(name) => name,
             None => self
@@ -147,11 +147,17 @@ impl GitHub<'_> {
         Ok(Some(bundle))
     }
 
-    /// The rules script of the reviewer the default branch pins, built once per commit.
+    /// The land rules of the reviewer the default branch pins.
     fn rules(&self, repo: &str) -> Result<PathBuf> {
+        self.reviewer(repo, "land")
+    }
+
+    /// One command of the reviewer the default branch pins, built once per commit.
+    pub(crate) fn reviewer(&self, repo: &str, command: &str) -> Result<PathBuf> {
         let sha = self.pinned(repo)?;
         let built = self.cache.join(&sha);
-        let script = built.join("dist/cli/land.js");
+        let file = format!("dist/cli/{command}.js");
+        let script = built.join(&file);
         if script.is_file() {
             return Ok(script);
         }
@@ -179,10 +185,10 @@ impl GitHub<'_> {
                     timeout: BUILD_TIMEOUT,
                     ..Invocation::new(program, args)
                 })
-                .context("failed to build the land rules")?;
+                .context("failed to build nibble-review")?;
         }
-        if !draft.path().join("dist/cli/land.js").is_file() {
-            bail!("{repo} pins a nibble-review without land; run `nibble sdlc install`");
+        if !draft.path().join(&file).is_file() {
+            bail!("{repo} pins a nibble-review without {command}; run `nibble sdlc install`");
         }
         match fs::rename(draft.path(), &built) {
             Ok(()) => {}
@@ -242,7 +248,7 @@ impl GitHub<'_> {
     }
 
     /// Just enough to run git, node and npm, without nibble's credentials.
-    fn tool_env(&self, extra: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pub(crate) fn tool_env(&self, extra: &[(&str, &str)]) -> BTreeMap<String, String> {
         const KEPT: &[&str] = &[
             "PATH",
             "HOME",

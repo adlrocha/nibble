@@ -10,12 +10,12 @@
 
 mod agent;
 mod bundle;
-mod github;
+pub(crate) mod github;
 mod history;
 mod holds;
 mod judge;
 mod record;
-mod run;
+pub(crate) mod run;
 
 pub(crate) use agent::AgentKind;
 pub(crate) use record::Flag;
@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
@@ -50,12 +51,22 @@ const MERGEABLE_TRIES: u32 = 5;
 const MERGEABLE_WAIT: Duration = Duration::from_secs(4);
 const STILL_COMPUTING: &str = "still computing";
 
+/// Where land keeps its holds and the reviewers it builds.
+fn cache_dir() -> Result<PathBuf> {
+    Ok(dirs::cache_dir()
+        .context("no cache directory on this system")?
+        .join("nibble/land"))
+}
+
+/// Built nibble-review commits, shared with `nibble check`.
+pub(crate) fn reviewers_dir() -> Result<PathBuf> {
+    Ok(cache_dir()?.join("rules"))
+}
+
 /// Entry point for `nibble land`; returns the process exit code.
 pub(crate) fn cmd_land(action: LandAction) -> Result<i32> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
-    let cache = dirs::cache_dir()
-        .context("no cache directory on this system")?
-        .join("nibble/land");
+    let cache = cache_dir()?;
     let runner = RealRunner;
     let land = Land {
         holds: Holds {
@@ -63,7 +74,7 @@ pub(crate) fn cmd_land(action: LandAction) -> Result<i32> {
         },
         github: GitHub {
             runner: &runner,
-            cache: cache.join("rules"),
+            cache: reviewers_dir()?,
             env: &env,
         },
         env: &env,

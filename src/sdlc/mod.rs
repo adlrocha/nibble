@@ -157,7 +157,7 @@ pub(crate) fn cmd_sdlc(action: SdlcAction) -> Result<i32> {
             let publish = Publish {
                 branch: INSTALL_BRANCH,
                 title: "ci: install the nibble sdlc flow",
-                body: "Installs nibble-review with `land` in shadow mode: each PR gets a `## Risk` comment and a `nibble-review/land` status. Nothing merges or blocks until `mode` is `enforce`; set `profile` and `required_checks` first (`nibble sdlc runbook` explains every setting). Agents follow the global `nibble-sdlc` skill, which applies wherever `.nibble/sdlc.toml` exists. Remove it with `nibble sdlc uninstall`.",
+                body: "Installs nibble-review with `land` in shadow mode: each PR gets a `## Risk` comment and a `nibble-review/land` status. Nothing merges or blocks until `mode` is `enforce`; set `profile` and `required_checks` first (`nibble sdlc runbook` explains every setting). Agents follow the global `nibble-sdlc` skill, which applies wherever `.nibble/sdlc.toml` exists, and run `nibble check` before pushing. If this adds a `[check]` table, its steps were guessed from the files at the root: make them match what CI requires. Remove it with `nibble sdlc uninstall`.",
             };
             let mode = Mode { dry_run, yes };
             apply(shell, &repo, &changes, &publish, mode, &mut input, out)?;
@@ -372,13 +372,14 @@ fn install_changes(
     };
     push_if_changed(&mut changes, WORKFLOW_PATH, workflow.as_deref(), updated);
 
-    // An existing config is the repository's own choice, so it is never rewritten.
-    if read_default(shell, repo, CONFIG_PATH)?.is_none() {
-        changes.push(Change {
-            path: CONFIG_PATH.to_string(),
-            content: Some(render_config(main_is_staging)),
-        });
-    }
+    // What an existing config says is the repository's own choice, so only a missing table is added.
+    let config = read_default(shell, repo, CONFIG_PATH)?;
+    let current = match &config {
+        Some(text) => text.clone(),
+        None => render_config(main_is_staging),
+    };
+    let updated = steps::ensure(shell, repo, &current)?;
+    push_if_changed(&mut changes, CONFIG_PATH, config.as_deref(), updated);
     Ok(changes)
 }
 
@@ -834,6 +835,7 @@ fn check_repo(shell: &dyn Shell, repo: &Repo) -> Result<Vec<(bool, String)>> {
             "the workflow grants statuses: write".to_string(),
         ),
         (config.is_some(), format!("{CONFIG_PATH} exists")),
+        check_table(config.as_deref()),
         secret,
     ];
     // A failed lookup says nothing about the repository, so it isn't drift.
@@ -867,11 +869,29 @@ fn check_repo(shell: &dyn Shell, repo: &Repo) -> Result<Vec<(bool, String)>> {
     Ok(checks)
 }
 
+/// Says whether `nibble check` knows what to run in the repository.
+fn check_table(config: Option<&str>) -> (bool, String) {
+    let text = config.unwrap_or_default();
+    match (steps::configured(text), crate::check::steps(text)) {
+        (Ok(true), Ok(0)) => (
+            true,
+            "[check] has no steps, so `nibble check` only reviews".to_string(),
+        ),
+        (Ok(true), Ok(count)) => (
+            true,
+            format!("[check] has {count} steps for `nibble check`"),
+        ),
+        (Ok(false), _) => (false, "[check] says what `nibble check` runs".to_string()),
+        (Err(error), _) | (_, Err(error)) => (false, format!("[check] can't be read: {error:#}")),
+    }
+}
+
 fn parse_config(text: &str) -> Result<SdlcFile> {
     toml::from_str(text).with_context(|| format!("invalid {CONFIG_PATH}"))
 }
 
 mod runbook;
+mod steps;
 
 #[cfg(test)]
 mod tests;

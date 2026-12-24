@@ -1,6 +1,6 @@
 ---
 name: nibble-sdlc
-description: How code changes ship in any repository that contains `.nibble/sdlc.toml`. Use for every feature, fix, refactor, or spec in such a repository, and whenever asked to drive a PR to LGTM with nibble-review. Covers checking the spec, building, a fresh review before pushing, looping on review findings, and letting `nibble land` merge or call the user.
+description: How code changes ship in any repository that contains `.nibble/sdlc.toml`. Use for every feature, fix, refactor, or spec in such a repository, and whenever asked to drive a PR to LGTM with nibble-review. Covers checking the spec, building, running `nibble check` before pushing, looping on review findings, and letting `nibble land` merge or call the user.
 ---
 
 # Nibble SDLC
@@ -21,9 +21,15 @@ Keep the spec where the reviewer can check against it: a GitHub issue the PR clo
 
 Use one branch per change, and keep the change small enough to review. Follow the repository's `AGENTS.md`. Add tests with the code, and run its lint, format, and test commands before pushing.
 
-## 3. Review it fresh before pushing
+## 3. Check it before pushing
 
-Ask a sub-agent with no knowledge of this session to review the diff against the spec. Fix what it finds. The session that wrote the code is a poor judge of it, and each issue caught here saves a CI review round.
+Commit, then run `nibble check`. It runs the repository's checks and nibble-review on your machine and prints the path of a report. It takes minutes, so run it in the background, and leave the checkout alone until it ends.
+
+Write the planned pull request body to a file outside the repository and pass it with `--description`, so the review judges the change against the spec. On a stacked branch, pass `--base`.
+
+Read the report and resolve everything in it. Fix a finding, or, when it is wrong, say why in the description file, which later becomes the pull request body. Commit and run it again until it exits 0. Each round here saves a push and a CI round.
+
+The advice in step 4 on findings that keep coming back applies here too. If the review itself can't run, ask a sub-agent with no knowledge of this session to review the diff against the spec, and say so in the pull request.
 
 ## 4. Open the PR and loop
 

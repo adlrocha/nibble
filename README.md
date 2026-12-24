@@ -617,6 +617,7 @@ Network is host-mode, so services started inside the container (e.g. `npm run de
 | `nibble sdlc uninstall [owner/name…]` | Open a PR that removes the flow and keeps the reviewer (`--dry-run`, `--yes`, `--remove-reviewer`) |
 | `nibble sdlc check [owner/name…]` | Report drift between the default branch and the expected setup |
 | `nibble sdlc runbook [owner/name]` | Explain the flow and every setting, then show the repository's settings and what to set next |
+| `nibble check` | Run the repo's checks and nibble-review on the committed branch before pushing, and write a report (`--base`, `--title`, `--description`). See [docs/check.md](docs/check.md) |
 | `nibble land pr <n>` | Merge a finished PR if the repo's policy and a fresh judge allow it, or say who has to act (`--repo`, `--dry-run`, `--agent`, `--model`) |
 | `nibble land queue` / `digest` | List your PRs waiting for you; list what merged since the last release, riskiest first |
 | `nibble land flag <n> should-ask\|should-merge "<why>"` | Tell later judges land decided wrongly |
@@ -657,6 +658,8 @@ Network is host-mode, so services started inside the container (e.g. `npm run de
 ---
 
 ## Development
+
+`nibble check` runs every check here, and needs [uv](https://docs.astral.sh/uv/) for the skill checks.
 
 The skill checks need Python 3.10+ and pytest. Install pytest in your Python
 environment with `python3 -m pip install 'pytest>=8,<9'`; use a virtual

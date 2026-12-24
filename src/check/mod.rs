@@ -1,0 +1,494 @@
+//! `nibble check`: what CI and nibble-review would say about the committed
+//! branch, before it is pushed.
+//!
+//! The repository's own checks run in its checkout, in parallel where they
+//! can. nibble-review runs beside them, at the commit the default branch pins
+//! and in a throwaway worktree, so neither disturbs the other. The result is a
+//! report inside the git directory, where it can't be committed. GitHub runs
+//! both again after the push; this only makes that run the last one.
+
+mod config;
+mod report;
+#[cfg(test)]
+mod tests;
+
+use crate::cli::CheckArgs;
+use crate::land::github::GitHub;
+use crate::land::run::{Env, Invocation, RealRunner, Runner, TimedOut};
+use crate::lock::try_lock_in;
+use anyhow::{bail, Context, Result};
+use config::{Config, Step};
+use report::{review_label, step_label, Outcome, Report, Review, StepResult};
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Exit codes the calling agent can act on, the same as `nibble land`'s.
+const DONE: i32 = 0;
+const KEEP_WORKING: i32 = 11;
+
+const CONFIG_PATH: &str = ".nibble/sdlc.toml";
+const KEY_NAME: &str = "OPENCODE_API_KEY";
+/// The version of nibble-review's local report this nibble reads.
+const REVIEW_VERSION: u32 = 1;
+/// The time one model gets, as in the action.
+const REVIEW_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Lets the reviewer give up by itself first, and say why.
+const REVIEW_DEADLINE_SECONDS: &str = "1740";
+/// Fetching a large base may be slow.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Sends everything a step prints to its log, then runs it.
+const STEP_PRELUDE: &str = "exec >\"$NIBBLE_CHECK_LOG\" 2>&1\n";
+
+/// Entry point for `nibble check`; returns the process exit code.
+pub(crate) fn cmd_check(args: &CheckArgs) -> Result<i32> {
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let check = Check {
+        runner: &RealRunner,
+        cache: crate::land::reviewers_dir()?,
+        env: &env,
+        dir: std::env::current_dir().context("no current directory")?,
+    };
+    check.run(args, &mut std::io::stdout())
+}
+
+/// How many steps a repository's settings list, or why they can't be read.
+pub(crate) fn steps(settings: &str) -> Result<usize> {
+    Ok(config::parse(settings)?.steps.len())
+}
+
+struct Check<'a> {
+    runner: &'a (dyn Runner + Sync),
+    /// Built reviewers, shared with land.
+    cache: PathBuf,
+    env: &'a BTreeMap<String, String>,
+    dir: PathBuf,
+}
+
+/// The commit under test and where things live.
+struct Target {
+    root: PathBuf,
+    /// Reports and logs, inside the git directory.
+    output: PathBuf,
+    /// Lanes a failed review finished, for the next attempt at the same commit.
+    lanes: PathBuf,
+    sha: String,
+    branch: String,
+    base: String,
+}
+
+/// A worktree that disappears with this value.
+struct Worktree<'a> {
+    check: &'a Check<'a>,
+    root: &'a Path,
+    /// Held for its cleanup of whatever git leaves behind.
+    _parent: tempfile::TempDir,
+    path: PathBuf,
+}
+
+impl Drop for Worktree<'_> {
+    fn drop(&mut self) {
+        let path = self.path.display().to_string();
+        // Anything left is pruned by git once the folder is gone.
+        let _ = self
+            .check
+            .git(self.root, &["worktree", "remove", "--force", &path]);
+    }
+}
+
+/// What finishes while a check runs.
+enum Event {
+    Step(usize, StepResult),
+    Review(Result<Review, String>),
+}
+
+impl Check<'_> {
+    fn run(&self, args: &CheckArgs, out: &mut dyn Write) -> Result<i32> {
+        let target = self.target(args)?;
+        let text = match fs::read_to_string(target.root.join(CONFIG_PATH)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to read {CONFIG_PATH}"))
+            }
+        };
+        let config = config::parse(&text)?;
+        let state = target.output.parent().unwrap_or(&target.output);
+        fs::create_dir_all(state)
+            .with_context(|| format!("failed to create {}", state.display()))?;
+        let Some(_running) = try_lock_in(state, "check")? else {
+            bail!("another `nibble check` is running in this checkout; wait for its report");
+        };
+        if target.output.exists() {
+            // Only this command writes here, and an old log must not pass for a new one.
+            fs::remove_dir_all(&target.output)
+                .with_context(|| format!("failed to clear {}", target.output.display()))?;
+        }
+        fs::create_dir_all(&target.output)
+            .with_context(|| format!("failed to create {}", target.output.display()))?;
+        writeln!(
+            out,
+            "Checking {} on {} against {}.",
+            target.sha, target.branch, target.base
+        )?;
+
+        let (steps, review) = self.execute(&target, &config, args, out)?;
+        let report = Report {
+            moved: self.moved(&target)?,
+            own_settings: self.settings_changed(&target, &config),
+            sha: target.sha,
+            branch: target.branch,
+            base: target.base,
+            steps,
+            review,
+        };
+        let path = target.output.join("report.md");
+        fs::write(&path, report.markdown())
+            .with_context(|| format!("failed to write {}", path.display()))?;
+        let (word, code) = if report.passed() {
+            ("PASSED", DONE)
+        } else {
+            ("FAILED", KEEP_WORKING)
+        };
+        writeln!(out, "{word}: read {}", path.display())?;
+        Ok(code)
+    }
+
+    fn git(&self, dir: &Path, args: &[&str]) -> Result<String> {
+        let printed = self.runner.run(&Invocation {
+            dir: Some(dir.to_path_buf()),
+            timeout: FETCH_TIMEOUT,
+            ..Invocation::new("git", args)
+        })?;
+        Ok(printed.trim().to_string())
+    }
+
+    /// Settles which commit is checked, against what, and refuses uncommitted work.
+    fn target(&self, args: &CheckArgs) -> Result<Target> {
+        let root = PathBuf::from(
+            self.git(&self.dir, &["rev-parse", "--show-toplevel"])
+                .context("run `nibble check` inside a repository")?,
+        );
+        let dirty = self.git(&root, &["status", "--porcelain"])?;
+        if !dirty.is_empty() {
+            bail!("commit or stash these first, because only commits are checked:\n{dirty}");
+        }
+        let base = match &args.base {
+            Some(base) => base.clone(),
+            None => self
+                .git(
+                    &root,
+                    &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+                )
+                .context("origin's default branch is unknown; pass --base, or run `git remote set-head origin --auto`")?,
+        };
+        if let Some(branch) = base.strip_prefix("origin/") {
+            self.git(&root, &["fetch", "--quiet", "origin", branch])
+                .with_context(|| format!("failed to update {base}"))?;
+        }
+        let output = self.git(&root, &["rev-parse", "--git-path", "nibble/check"])?;
+        // Beside the output, because each run clears that.
+        let lanes = self.git(&root, &["rev-parse", "--git-path", "nibble/check-lanes"])?;
+        Ok(Target {
+            output: root.join(output),
+            lanes: root.join(lanes),
+            sha: self.git(&root, &["rev-parse", "HEAD"])?,
+            branch: self.git(&root, &["rev-parse", "--abbrev-ref", "HEAD"])?,
+            base,
+            root,
+        })
+    }
+
+    /// Whether the branch brings its own `[check]` table instead of the base's.
+    fn settings_changed(&self, target: &Target, config: &Config) -> bool {
+        let file = format!("{}:{CONFIG_PATH}", target.base);
+        let base = self
+            .git(&target.root, &["show", &file])
+            .and_then(|text| config::parse(&text));
+        // Without a readable table on the base, whatever ran is the branch's own.
+        base.map_or(!config.steps.is_empty(), |base| base != *config)
+    }
+
+    /// Says what changed since the run started, if anything did.
+    fn moved(&self, target: &Target) -> Result<Option<String>> {
+        let sha = self.git(&target.root, &["rev-parse", "HEAD"])?;
+        if sha != target.sha {
+            return Ok(Some(format!("HEAD is now {sha}.")));
+        }
+        let dirty = self.git(&target.root, &["status", "--porcelain"])?;
+        Ok((!dirty.is_empty())
+            .then(|| format!("A step or an edit left these uncommitted:\n\n```text\n{dirty}\n```")))
+    }
+
+    /// Runs the review and every step, each as early as it can.
+    fn execute(
+        &self,
+        target: &Target,
+        config: &Config,
+        args: &CheckArgs,
+        out: &mut dyn Write,
+    ) -> Result<(Vec<StepResult>, Result<Review, String>)> {
+        thread::scope(|scope| {
+            let (sender, events) = mpsc::channel();
+            let reviewer = sender.clone();
+            scope.spawn(move || {
+                let review = self
+                    .review(target, config, args)
+                    .map_err(|error| format!("{error:#}"));
+                // The receiver only goes away when printing failed, and then nobody waits.
+                let _ = reviewer.send(Event::Review(review));
+            });
+
+            let mut waiting: Vec<(usize, &Step)> = config.steps.iter().enumerate().collect();
+            let mut results: Vec<Option<StepResult>> = vec![None; config.steps.len()];
+            let mut passed: HashMap<&str, bool> = HashMap::new();
+            let mut review = None;
+            loop {
+                let mut later = Vec::new();
+                for (index, step) in std::mem::take(&mut waiting) {
+                    let needs: Vec<Option<&bool>> = step
+                        .after
+                        .iter()
+                        .map(|name| passed.get(name.as_str()))
+                        .collect();
+                    if needs.contains(&Some(&false)) {
+                        // Steps only wait for earlier ones, so one pass settles a whole chain.
+                        passed.insert(&step.name, false);
+                        writeln!(out, "- {}: skipped", step.name)?;
+                        results[index] = Some(StepResult {
+                            name: step.name.clone(),
+                            outcome: Outcome::Skipped,
+                            took: Duration::ZERO,
+                            log: target.output.join(step.log()),
+                        });
+                    } else if needs.contains(&None) {
+                        later.push((index, step));
+                    } else {
+                        let sender = sender.clone();
+                        scope.spawn(move || {
+                            let _ = sender.send(Event::Step(index, self.step(target, step)));
+                        });
+                    }
+                }
+                waiting = later;
+                if review.is_some() && results.iter().all(Option::is_some) {
+                    break;
+                }
+                match events.recv().context("a check stopped without a result")? {
+                    Event::Step(index, result) => {
+                        writeln!(
+                            out,
+                            "- {}: {} ({}s)",
+                            result.name,
+                            step_label(&result.outcome),
+                            result.took.as_secs()
+                        )?;
+                        passed.insert(&config.steps[index].name, result.outcome == Outcome::Passed);
+                        results[index] = Some(result);
+                    }
+                    Event::Review(result) => {
+                        let label = result
+                            .as_ref()
+                            .map_or_else(|_| "no review".to_string(), review_label);
+                        writeln!(out, "- nibble-review: {label}")?;
+                        review = Some(result);
+                    }
+                }
+            }
+            let review = review.context("the review stopped without a result")?;
+            Ok((results.into_iter().flatten().collect(), review))
+        })
+    }
+
+    fn step(&self, target: &Target, step: &Step) -> StepResult {
+        let log = target.output.join(step.log());
+        let started = Instant::now();
+        let ran = self.runner.run(&Invocation {
+            env: Env::Inherit(BTreeMap::from([(
+                "NIBBLE_CHECK_LOG".to_string(),
+                log.display().to_string(),
+            )])),
+            dir: Some(target.root.clone()),
+            timeout: step.timeout(),
+            ..Invocation::new("bash", &["-c", &format!("{STEP_PRELUDE}{}", step.run)])
+        });
+        StepResult {
+            name: step.name.clone(),
+            outcome: match ran {
+                Ok(_) => Outcome::Passed,
+                Err(error) if error.is::<TimedOut>() => Outcome::Failed {
+                    why: format!(
+                        "It took longer than {}s and was stopped.",
+                        step.timeout().as_secs()
+                    ),
+                },
+                Err(_) => Outcome::Failed {
+                    why: format!("`{}` did not succeed.", step.run.trim()),
+                },
+            },
+            took: started.elapsed(),
+            log,
+        }
+    }
+
+    /// Reviews the commit with the reviewer CI would use, trying the second model if the first fails.
+    fn review(&self, target: &Target, config: &Config, args: &CheckArgs) -> Result<Review> {
+        let key = self
+            .env
+            .get(KEY_NAME)
+            .filter(|key| !key.trim().is_empty())
+            .with_context(|| format!("set {KEY_NAME} to review locally"))?;
+        let github = GitHub {
+            runner: self.runner,
+            cache: self.cache.clone(),
+            env: self.env,
+        };
+        let repo = github.repository(None)?;
+        let script = github.reviewer(&repo, "review")?;
+        let token = self
+            .runner
+            .run(&Invocation::new("gh", &["auth", "token"]))?;
+        let worktree = self.worktree(target)?;
+        // A home of its own: the reviewer has no use for the credentials in yours.
+        let home = tempfile::Builder::new()
+            .prefix("nibble-check-home-")
+            .tempdir()
+            .context("failed to create a home for the reviewer")?;
+        let home = home.path().display().to_string();
+        // Found here, because a version manager's `node` needs the real home to work.
+        let node = self
+            .runner
+            .run(&Invocation::new("node", &["-p", "process.execPath"]))
+            .context("nibble-review needs Node.js")?;
+        let node = node.trim().to_string();
+        let path = [
+            Path::new(&node)
+                .parent()
+                .map(|dir| dir.display().to_string()),
+            self.env.get("PATH").cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|dir| !dir.is_empty())
+        .collect::<Vec<_>>()
+        .join(":");
+
+        let mut command = vec![
+            script.display().to_string(),
+            "--local".to_string(),
+            "--repo".to_string(),
+            repo.clone(),
+            "--base".to_string(),
+            target.base.clone(),
+            "--head".to_string(),
+            target.branch.clone(),
+            "--workspace".to_string(),
+            worktree.path.display().to_string(),
+        ];
+        if let Some(title) = &args.title {
+            command.extend(["--title".to_string(), title.clone()]);
+        }
+        if let Some(description) = &args.description {
+            let path = self.dir.join(description);
+            command.extend(["--description".to_string(), path.display().to_string()]);
+        }
+        // The reviewer signs these, uses them only for the same commit and description,
+        // and this command drops them once a review is done.
+        let lanes = target.lanes.display().to_string();
+        let attempt = |model: Option<&String>| {
+            let mut extra = vec![
+                ("GH_TOKEN", token.trim()),
+                (KEY_NAME, key.as_str()),
+                ("NIBBLE_REVIEW_DEADLINE_SECONDS", REVIEW_DEADLINE_SECONDS),
+                ("NIBBLE_REVIEW_LANE_CACHE", lanes.as_str()),
+                ("HOME", home.as_str()),
+                ("PATH", path.as_str()),
+            ];
+            if let Some(model) = model {
+                extra.push(("REVIEW_MODEL", model));
+            }
+            let printed = self.runner.run(&Invocation {
+                program: node.clone(),
+                args: command.clone(),
+                stdin: None,
+                env: Env::Only(github.tool_env(&extra)),
+                dir: None,
+                timeout: REVIEW_TIMEOUT,
+            })?;
+            read_review(&printed, &target.sha)
+        };
+        let review = match (
+            attempt(config.review_model.as_ref()),
+            &config.review_fallback_model,
+        ) {
+            (Err(error), _)
+                if format!("{error:#}")
+                    .to_lowercase()
+                    .contains("unknown option '--local'") =>
+            {
+                bail!("{repo} pins a nibble-review that can't review locally; run `nibble sdlc install`")
+            }
+            (Err(first), Some(fallback)) => attempt(Some(fallback))
+                .with_context(|| format!("the first model failed too: {first:#}")),
+            (result, _) => result,
+        }?;
+        if target.lanes.exists() {
+            // Finished: the next review of this commit is a fresh one.
+            fs::remove_dir_all(&target.lanes)
+                .with_context(|| format!("failed to clear {}", target.lanes.display()))?;
+        }
+        Ok(review)
+    }
+
+    /// Checks the commit out where no step or edit can touch it.
+    fn worktree<'a>(&'a self, target: &'a Target) -> Result<Worktree<'a>> {
+        let parent = tempfile::Builder::new()
+            .prefix("nibble-check-")
+            .tempdir()
+            .context("failed to create a folder for the review")?;
+        let path = parent.path().join("review");
+        self.git(
+            &target.root,
+            &[
+                // The repository's hooks set up a working checkout; this one is only read.
+                "-c",
+                "core.hooksPath=/dev/null",
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                &path.display().to_string(),
+                &target.sha,
+            ],
+        )?;
+        Ok(Worktree {
+            check: self,
+            root: &target.root,
+            _parent: parent,
+            path,
+        })
+    }
+}
+
+/// Reads the reviewer's answer, refusing one about another commit.
+fn read_review(printed: &str, sha: &str) -> Result<Review> {
+    let review: Review =
+        serde_json::from_str(printed).context("nibble-review printed no readable review")?;
+    if review.version != REVIEW_VERSION {
+        bail!(
+            "nibble-review printed report version {}, and this nibble reads {REVIEW_VERSION}",
+            review.version
+        );
+    }
+    if review.head_sha != sha {
+        bail!(
+            "nibble-review reviewed {} instead of {sha}",
+            review.head_sha
+        );
+    }
+    Ok(review)
+}

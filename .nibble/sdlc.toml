@@ -5,7 +5,41 @@ mode = "enforce"
 profile = "side-project"
 authors = ["adlrocha"]
 required_checks = ["install", "review"]
-always_human = [".nibble/risk.md", "src/land", "src/sdlc", "src/sandbox", "skills/nibble-sdlc"]
+always_human = [".nibble/risk.md", "src/check", "src/land", "src/sdlc", "src/sandbox", "skills/nibble-sdlc"]
 
 [land.ask_when]
 authority = "It widens what an agent, a Slack message, or a schedule may do, or what it can reach on the host"
+
+# Checks `nibble check` runs before a push, beside a local nibble-review.
+# Mirror what CI requires. Steps run at the same time unless `after` names earlier ones.
+[check]
+# Tried when the first model gives no review. The action's own default.
+review_fallback_model = "opencode-go/minimax-m3"
+
+[[check.step]]
+name = "cargo fmt"
+run = "cargo fmt --check"
+
+[[check.step]]
+name = "clippy"
+run = "cargo clippy --all-targets -- -D warnings"
+
+[[check.step]]
+name = "cargo test"
+run = "cargo test"
+
+[[check.step]]
+name = "skills"
+run = "uvx --from 'pytest>=8,<9' pytest -q tests/skills_sync_test.py && scripts/skills-lock.sh --check"
+
+[[check.step]]
+name = "install"
+run = "tests/install_test.sh"
+
+[[check.step]]
+name = "claude hooks"
+run = "tests/claude_hooks_test.sh"
+
+[[check.step]]
+name = "browser"
+run = "tests/browser_test.sh"

@@ -1,5 +1,6 @@
 mod agent_input;
 mod backup;
+mod check;
 mod cli;
 #[path = "sandbox/commands.rs"]
 mod commands;
@@ -92,6 +93,12 @@ fn main() -> Result<()> {
         }
         Commands::Sdlc { action } => {
             let code = sdlc::cmd_sdlc(action)?;
+            if code != 0 {
+                std::process::exit(code);
+            }
+        }
+        Commands::Check(args) => {
+            let code = check::cmd_check(&args)?;
             if code != 0 {
                 std::process::exit(code);
             }
