@@ -8,6 +8,7 @@
 //! both again after the push; this only makes that run the last one.
 
 mod config;
+mod previous;
 mod report;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,7 @@ use crate::land::run::{Env, Invocation, RealRunner, Runner, TimedOut};
 use crate::lock::try_lock_in;
 use anyhow::{bail, Context, Result};
 use config::{Config, Step};
+use previous::Previous;
 use report::{review_label, step_label, Outcome, Report, Review, StepResult};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -76,6 +78,8 @@ struct Target {
     output: PathBuf,
     /// Lanes a failed review finished, for the next attempt at the same commit.
     lanes: PathBuf,
+    /// The last review of each branch.
+    reviews: PathBuf,
     sha: String,
     branch: String,
     base: String,
@@ -193,8 +197,10 @@ impl Check<'_> {
         let output = self.git(&root, &["rev-parse", "--git-path", "nibble/check"])?;
         // Beside the output, because each run clears that.
         let lanes = self.git(&root, &["rev-parse", "--git-path", "nibble/check-lanes"])?;
+        let reviews = self.git(&root, &["rev-parse", "--git-path", "nibble/check-reviews"])?;
         Ok(Target {
             output: root.join(output),
+            reviews: root.join(reviews),
             lanes: root.join(lanes),
             sha: self.git(&root, &["rev-parse", "HEAD"])?,
             branch: self.git(&root, &["rev-parse", "--abbrev-ref", "HEAD"])?,
@@ -396,6 +402,10 @@ impl Check<'_> {
             let path = self.dir.join(description);
             command.extend(["--description".to_string(), path.display().to_string()]);
         }
+        let previous = Previous::new(&target.reviews, &target.branch, &target.base);
+        if let Some(path) = previous.usable().filter(|_| !args.full) {
+            command.extend(["--previous".to_string(), path.display().to_string()]);
+        }
         // The reviewer signs these, uses them only for the same commit and description,
         // and this command drops them once a review is done.
         let lanes = target.lanes.display().to_string();
@@ -419,9 +429,9 @@ impl Check<'_> {
                 dir: None,
                 timeout: REVIEW_TIMEOUT,
             })?;
-            read_review(&printed, &target.sha)
+            Ok((read_review(&printed, &target.sha)?, printed))
         };
-        let review = match (
+        let (review, printed) = match (
             attempt(config.review_model.as_ref()),
             &config.review_fallback_model,
         ) {
@@ -436,6 +446,7 @@ impl Check<'_> {
                 .with_context(|| format!("the first model failed too: {first:#}")),
             (result, _) => result,
         }?;
+        previous.save(&printed)?;
         if target.lanes.exists() {
             // Finished: the next review of this commit is a fresh one.
             fs::remove_dir_all(&target.lanes)

@@ -19,6 +19,9 @@ pub struct CheckArgs {
     /// File with the planned pull request body (default: the commit messages)
     #[arg(long)]
     pub description: Option<std::path::PathBuf>,
+    /// Review the whole branch again, not only what changed since its last review
+    #[arg(long)]
+    pub full: bool,
 }
 
 #[derive(Subcommand)]

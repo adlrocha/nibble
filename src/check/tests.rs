@@ -46,7 +46,7 @@ impl Runner for Fake {
 fn answer(verdict: &str, sha: &str) -> String {
     let findings = if verdict == "lgtm" { 0 } else { 2 };
     json!({"version": 1, "headSha": sha, "verdict": verdict, "model": "p/m",
-        "findings": findings, "durationMs": 61_000, "report": "The review text."})
+        "findings": findings, "durationMs": 61_000, "report": "The review text.", "open": []})
     .to_string()
 }
 
@@ -124,6 +124,7 @@ impl Setup {
             base: None,
             title: None,
             description: None,
+            full: false,
         })
     }
 
@@ -223,8 +224,8 @@ fn independent_steps_run_at_the_same_time() {
 #[test]
 fn requested_changes_fail_the_check() {
     for (verdict, label) in [
-        ("request-changes", "CHANGES REQUESTED, 2 inline"),
-        ("block", "BLOCKED, 2 inline"),
+        ("request-changes", "CHANGES REQUESTED, 2 open"),
+        ("block", "BLOCKED, 2 open"),
     ] {
         let (code, out, _) = Setup::new(STEPS, &[Ok(verdict)]).run().unwrap();
         assert_eq!(code, KEEP_WORKING);
@@ -273,6 +274,7 @@ fn the_review_sees_the_commit_and_only_its_own_credentials() {
         base: Some("origin/main".to_string()),
         title: Some("Title".to_string()),
         description: Some(PathBuf::from("../body.md")),
+        full: false,
     };
     setup.run_with(&args).unwrap();
     assert_eq!(*setup.fake.seen.lock().unwrap(), ["changed\n"]);
@@ -414,6 +416,7 @@ fn a_step_over_its_time_says_so() {
         root: setup.work(),
         output: setup.home.path().to_path_buf(),
         lanes: PathBuf::new(),
+        reviews: PathBuf::new(),
         sha: String::new(),
         branch: String::new(),
         base: String::new(),
@@ -471,4 +474,47 @@ fn step_names_that_differ_only_by_case_are_refused() {
     let steps = "[[check.step]]\nname = \"Test\"\nrun = \"true\"\n[[check.step]]\nname = \"test\"\nrun = \"true\"\n";
     let error = config::parse(steps).unwrap_err().to_string();
     assert!(error.contains("share the log of `test`"), "{error}");
+}
+
+#[test]
+fn the_next_run_reviews_only_what_changed_since_the_last() {
+    let setup = Setup::new(
+        STEPS,
+        &[Ok("request-changes"), Err("down"), Ok("lgtm"), Ok("lgtm")],
+    );
+    setup.run().unwrap();
+    git(
+        &setup.work(),
+        &["commit", "--quiet", "--allow-empty", "-m", "fix"],
+    );
+    // A review that fails changes nothing about what the next one continues from.
+    setup.run().unwrap();
+    setup.run().unwrap();
+    let args = CheckArgs {
+        base: None,
+        title: None,
+        description: None,
+        full: true,
+    };
+    setup.run_with(&args).unwrap();
+    let calls = setup.reviewed();
+    let follows = |call: &Invocation| call.args.contains(&"--previous".to_string());
+    assert_eq!(
+        calls.iter().map(follows).collect::<Vec<_>>(),
+        [false, true, true, false]
+    );
+    let kept = fs::read_to_string(value(&calls[1], "--previous")).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(kept["base"], "origin/main");
+    assert_eq!(kept["headSha"], git(&setup.work(), &["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn a_follow_up_is_named_as_one() {
+    let printed = answer("lgtm", "abc").replace("{", "{\"scope\":\"follow-up\",");
+    let review = read_review(&printed, "abc").unwrap();
+    assert_eq!(
+        report::review_label(&review),
+        "LGTM (only what changed since the last review)"
+    );
 }
