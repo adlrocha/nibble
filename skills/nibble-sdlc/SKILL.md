@@ -27,7 +27,7 @@ Commit, then run `nibble check`. It runs the repository's checks and nibble-revi
 
 Write the planned pull request body to a file outside the repository and pass it with `--description`, so the review judges the change against the spec. On a stacked branch, pass `--base`.
 
-Read the report and resolve everything in it. Fix a finding, or, when it is wrong, say why in the description file, which later becomes the pull request body. Commit and run it again until it exits 0. Each round here saves a push and a CI round.
+Read the report and resolve everything in it. Fix a finding, or, when it is wrong, say why in the description file, which later becomes the pull request body. Commit and run it again until it exits 0. After the first run, the review covers only what changed since the last one, so later rounds are quick. Each round here saves a push and a CI round.
 
 The advice in step 4 on findings that keep coming back applies here too. If the review itself can't run, ask a sub-agent with no knowledge of this session to review the diff against the spec, and say so in the pull request.
 

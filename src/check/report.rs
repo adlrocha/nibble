@@ -40,6 +40,16 @@ pub(super) enum Verdict {
     Block,
 }
 
+/// How much of the branch a review covered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Scope {
+    /// Also what a reviewer that says nothing did.
+    #[default]
+    Full,
+    FollowUp,
+}
+
 /// What nibble-review prints for a local run.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +57,8 @@ pub(super) struct Review {
     pub version: u32,
     pub head_sha: String,
     pub verdict: Verdict,
+    #[serde(default)]
+    pub scope: Scope,
     pub model: String,
     pub findings: usize,
     pub duration_ms: u64,
@@ -117,7 +129,11 @@ impl Report {
             Ok(review) => {
                 let _ = write!(
                     text,
-                    "\n## Review by {}\n\n{}\n",
+                    "\n## {} by {}\n\n{}\n",
+                    match review.scope {
+                        Scope::Full => "Review",
+                        Scope::FollowUp => "Follow-up review",
+                    },
                     review.model,
                     review.report.trim()
                 );
@@ -139,11 +155,15 @@ pub(super) fn step_label(outcome: &Outcome) -> &'static str {
 }
 
 pub(super) fn review_label(review: &Review) -> String {
-    match (review.verdict, review.findings) {
+    let verdict = match (review.verdict, review.findings) {
         (Verdict::Lgtm, 0) => "LGTM".to_string(),
         (Verdict::Lgtm, count) => format!("LGTM, {count} optional"),
-        (Verdict::RequestChanges, count) => format!("CHANGES REQUESTED, {count} inline"),
-        (Verdict::Block, count) => format!("BLOCKED, {count} inline"),
+        (Verdict::RequestChanges, count) => format!("CHANGES REQUESTED, {count} open"),
+        (Verdict::Block, count) => format!("BLOCKED, {count} open"),
+    };
+    match review.scope {
+        Scope::Full => verdict,
+        Scope::FollowUp => format!("{verdict} (only what changed since the last review)"),
     }
 }
 

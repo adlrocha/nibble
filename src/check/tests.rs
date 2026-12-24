@@ -12,6 +12,8 @@ struct Fake {
     calls: Mutex<Vec<Invocation>>,
     /// What the reviewer's checkout held while it ran.
     seen: Mutex<Vec<String>>,
+    /// The report each review was told to continue from.
+    continued: Mutex<Vec<Option<serde_json::Value>>>,
 }
 
 impl Runner for Fake {
@@ -25,6 +27,11 @@ impl Runner for Fake {
             "node" if line.starts_with("-p") => Ok("node\n".to_string()),
             "node" => {
                 let workspace = PathBuf::from(value(invocation, "--workspace"));
+                let previous = line.contains("--previous").then(|| {
+                    let text = fs::read_to_string(value(invocation, "--previous")).unwrap();
+                    serde_json::from_str(&text).unwrap()
+                });
+                self.continued.lock().unwrap().push(previous);
                 self.seen
                     .lock()
                     .unwrap()
@@ -46,7 +53,7 @@ impl Runner for Fake {
 fn answer(verdict: &str, sha: &str) -> String {
     let findings = if verdict == "lgtm" { 0 } else { 2 };
     json!({"version": 1, "headSha": sha, "verdict": verdict, "model": "p/m",
-        "findings": findings, "durationMs": 61_000, "report": "The review text."})
+        "findings": findings, "durationMs": 61_000, "report": "The review text.", "open": []})
     .to_string()
 }
 
@@ -101,6 +108,7 @@ impl Setup {
                 reviews: Mutex::new(reviews.to_vec()),
                 calls: Mutex::new(Vec::new()),
                 seen: Mutex::new(Vec::new()),
+                continued: Mutex::new(Vec::new()),
             },
             home,
             env: BTreeMap::from(
@@ -124,6 +132,7 @@ impl Setup {
             base: None,
             title: None,
             description: None,
+            full: false,
         })
     }
 
@@ -223,8 +232,8 @@ fn independent_steps_run_at_the_same_time() {
 #[test]
 fn requested_changes_fail_the_check() {
     for (verdict, label) in [
-        ("request-changes", "CHANGES REQUESTED, 2 inline"),
-        ("block", "BLOCKED, 2 inline"),
+        ("request-changes", "CHANGES REQUESTED, 2 open"),
+        ("block", "BLOCKED, 2 open"),
     ] {
         let (code, out, _) = Setup::new(STEPS, &[Ok(verdict)]).run().unwrap();
         assert_eq!(code, KEEP_WORKING);
@@ -273,6 +282,7 @@ fn the_review_sees_the_commit_and_only_its_own_credentials() {
         base: Some("origin/main".to_string()),
         title: Some("Title".to_string()),
         description: Some(PathBuf::from("../body.md")),
+        full: false,
     };
     setup.run_with(&args).unwrap();
     assert_eq!(*setup.fake.seen.lock().unwrap(), ["changed\n"]);
@@ -414,6 +424,7 @@ fn a_step_over_its_time_says_so() {
         root: setup.work(),
         output: setup.home.path().to_path_buf(),
         lanes: PathBuf::new(),
+        reviews: PathBuf::new(),
         sha: String::new(),
         branch: String::new(),
         base: String::new(),
@@ -471,4 +482,75 @@ fn step_names_that_differ_only_by_case_are_refused() {
     let steps = "[[check.step]]\nname = \"Test\"\nrun = \"true\"\n[[check.step]]\nname = \"test\"\nrun = \"true\"\n";
     let error = config::parse(steps).unwrap_err().to_string();
     assert!(error.contains("share the log of `test`"), "{error}");
+}
+
+#[test]
+fn the_next_run_reviews_only_what_changed_since_the_last() {
+    let setup = Setup::new(
+        STEPS,
+        &[Ok("request-changes"), Err("down"), Ok("lgtm"), Ok("lgtm")],
+    );
+    let head = || git(&setup.work(), &["rev-parse", "HEAD"]);
+    let first = head();
+    setup.run().unwrap();
+    git(
+        &setup.work(),
+        &["commit", "--quiet", "--allow-empty", "-m", "fix"],
+    );
+    // A review that fails changes nothing about what the next one continues from.
+    setup.run().unwrap();
+    setup.run().unwrap();
+    let args = CheckArgs {
+        base: None,
+        title: None,
+        description: None,
+        full: true,
+    };
+    setup.run_with(&args).unwrap();
+    let continued = setup.fake.continued.lock().unwrap();
+    let commits: Vec<_> = continued
+        .iter()
+        .map(|report| report.as_ref().map(|report| report["headSha"].clone()))
+        .collect();
+    assert_eq!(
+        commits,
+        [None, Some(json!(first)), Some(json!(first)), None]
+    );
+    assert_eq!(continued[1].as_ref().unwrap()["base"], "origin/main");
+}
+
+#[test]
+fn a_follow_up_is_named_as_one() {
+    let printed = answer("lgtm", "abc").replace("{", "{\"scope\":\"follow-up\",");
+    let review = read_review(&printed, "abc").unwrap();
+    assert_eq!(
+        report::review_label(&review),
+        "LGTM (only what changed since the last review)"
+    );
+}
+
+#[test]
+fn a_reviewer_too_old_to_follow_up_reviews_everything() {
+    let old = Err("node failed: Unknown option '--previous'");
+    let setup = Setup::new(STEPS, &[Ok("lgtm"), old, Ok("lgtm")]);
+    setup.run().unwrap();
+    let (code, _, report) = setup.run().unwrap();
+    assert_eq!(code, DONE, "{report}");
+    let continued = setup.fake.continued.lock().unwrap();
+    let followed: Vec<_> = continued.iter().map(Option::is_some).collect();
+    assert_eq!(followed, [false, true, false]);
+}
+
+#[test]
+fn a_review_that_cannot_be_kept_still_counts() {
+    let setup = Setup::new(STEPS, &[Ok("lgtm"), Ok("lgtm")]);
+    let reviews = setup.work().join(".git/nibble/check-reviews");
+    fs::create_dir_all(reviews.parent().unwrap()).unwrap();
+    fs::write(&reviews, "a file where the folder should be").unwrap();
+    for _ in 0..2 {
+        let (code, _, report) = setup.run().unwrap();
+        assert_eq!(code, DONE, "{report}");
+    }
+    let continued = setup.fake.continued.lock().unwrap();
+    assert!(continued.iter().all(Option::is_none));
 }

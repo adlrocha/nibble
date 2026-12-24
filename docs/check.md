@@ -8,6 +8,7 @@ GitHub still runs CI and nibble-review on the pull request, and `nibble land` on
 nibble check                                   # against origin's default branch
 nibble check --description /tmp/pr-body.md     # review against the planned pull request body
 nibble check --base origin/claude/first-part   # for a stacked branch
+nibble check --full                            # review the whole branch again
 ```
 
 | Exit code | Meaning |
@@ -18,7 +19,7 @@ nibble check --base origin/claude/first-part   # for a stacked branch
 
 ## The report
 
-The report is `nibble/check/report.md` inside the git directory, so it can't be committed, and each worktree has its own. The command prints the path. It holds a table of results, the end of the log of each failed step, and the full review with every finding under its file and line. Complete logs are beside it. Each run replaces the last.
+The report is `nibble/check/report.md` inside the git directory, so it can't be committed, and each worktree has its own. The command prints the path. It holds a table of results, the end of the log of each failed step, and the full review with every finding under its file and line. Complete logs are beside it. Each run replaces the last. The last review of each branch is kept in `nibble/check-reviews`, for the next run to continue from.
 
 ## Configure the steps
 
@@ -65,7 +66,11 @@ The review uses the nibble-review commit the default branch's workflow pins, lik
 
 If the model provider fails partway, the parts of the review that finished are kept. The fallback model, or the next `nibble check` of the same commit and description, only runs the rest.
 
-Each finished review is a full one with no memory of earlier rounds, so a finding that is still open always comes back. To answer a finding instead of fixing it, write the reason in the description file.
+The first review of a branch covers all of it. After that, one reviewer reads only what changed since the last review, and checks whether each open finding was dealt with. A finding it says nothing about stays open. This is much faster, and the report says when a review was a follow-up.
+
+The whole branch is reviewed again when you pass `--full`, when the base is another one, when git can't compare the two commits, or when the change since is over 80,000 characters. A pinned nibble-review older than v1.4.0 can't follow up, so it always reviews everything; `nibble sdlc install` moves the pin. The full review on GitHub is still the last gate.
+
+To answer a finding instead of fixing it, write the reason in the description file.
 
 ## Requirements
 
