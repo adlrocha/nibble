@@ -40,7 +40,7 @@ jobs:
       # Pinned to the full commit SHA of a release (mutable tags on an action holding
       # write permissions + secrets are a supply-chain risk). Bump deliberately.
       # Requires the OPENCODE_API_KEY repository secret — see README before first run.
-      - uses: adlrocha/nibble-review@3dd617153693e63df17ecec091c7d21ce376a5eb # v1.3.1
+      - uses: adlrocha/nibble-review@13bafea26c187e1dfd961db91c4eb6724518a328 # v1.4.0
         with:
           land: "true"
           api-key: ${{ secrets.OPENCODE_API_KEY }}
