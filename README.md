@@ -613,7 +613,7 @@ Network is host-mode, so services started inside the container (e.g. `npm run de
 | `nibble keybinds --install` | Add zellij keybindings (Alt a: agents, Alt v: vert) to `config.kdl` (or `$ZELLIJ_CONFIG_FILE`); run by `install.sh` |
 | `nibble keybinds --uninstall` | Remove nibble's section from the zellij config (bindings outside it are untouched) |
 | `nibble vert` | Open vert on the current repo, or show how to install it (the Alt v pane) |
-| `nibble sdlc install [owner/name…]` | Open a PR that installs nibble-review with `land` in shadow mode (`--dry-run`, `--yes`, `--ref`, `--main-is-staging`) |
+| `nibble sdlc install [owner/name…]` | Open a PR that installs or updates nibble-review and `land`, keeping the settings already there (`--dry-run`, `--yes`, `--ref`, `--main-is-staging`) |
 | `nibble sdlc uninstall [owner/name…]` | Open a PR that removes the flow and keeps the reviewer (`--dry-run`, `--yes`, `--remove-reviewer`) |
 | `nibble sdlc check [owner/name…]` | Report drift between the default branch and the expected setup |
 | `nibble sdlc runbook [owner/name]` | Explain the flow and every setting, then show the repository's settings and what to set next |

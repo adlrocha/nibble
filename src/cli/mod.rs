@@ -26,7 +26,7 @@ pub struct CheckArgs {
 
 #[derive(Subcommand)]
 pub enum SdlcAction {
-    /// Open a PR that installs nibble-review with land in shadow mode
+    /// Open a PR that installs or updates nibble-review and land, keeping the settings already there
     Install {
         /// Repositories as owner/name (default: the one in the current directory)
         repos: Vec<String>,
