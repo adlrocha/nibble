@@ -451,7 +451,10 @@ impl Check<'_> {
                 .with_context(|| format!("the first model failed too: {first:#}")),
             (result, _) => result,
         }?;
-        previous.save(&printed)?;
+        if let Err(error) = previous.save(&printed) {
+            // The review itself is done; the next one continues from an older one or starts over.
+            eprintln!("nibble check: this review can't be continued next time: {error:#}");
+        }
         if target.lanes.exists() {
             // Finished: the next review of this commit is a fresh one.
             fs::remove_dir_all(&target.lanes)

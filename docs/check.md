@@ -68,7 +68,7 @@ If the model provider fails partway, the parts of the review that finished are k
 
 The first review of a branch covers all of it. After that, one reviewer reads only what changed since the last review, and checks whether each open finding was dealt with. A finding it says nothing about stays open. This is much faster, and the report says when a review was a follow-up.
 
-The whole branch is reviewed again when you pass `--full`, when the base is another one, when git can't compare the two commits, or when the change since is over 80,000 characters. The full review on GitHub is still the last gate.
+The whole branch is reviewed again when you pass `--full`, when the base is another one, when git can't compare the two commits, or when the change since is over 80,000 characters. A pinned nibble-review older than v1.4.0 can't follow up, so it always reviews everything; `nibble sdlc install` moves the pin. The full review on GitHub is still the last gate.
 
 To answer a finding instead of fixing it, write the reason in the description file.
 

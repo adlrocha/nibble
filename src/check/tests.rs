@@ -540,3 +540,17 @@ fn a_reviewer_too_old_to_follow_up_reviews_everything() {
     let followed: Vec<_> = continued.iter().map(Option::is_some).collect();
     assert_eq!(followed, [false, true, false]);
 }
+
+#[test]
+fn a_review_that_cannot_be_kept_still_counts() {
+    let setup = Setup::new(STEPS, &[Ok("lgtm"), Ok("lgtm")]);
+    let reviews = setup.work().join(".git/nibble/check-reviews");
+    fs::create_dir_all(reviews.parent().unwrap()).unwrap();
+    fs::write(&reviews, "a file where the folder should be").unwrap();
+    for _ in 0..2 {
+        let (code, _, report) = setup.run().unwrap();
+        assert_eq!(code, DONE, "{report}");
+    }
+    let continued = setup.fake.continued.lock().unwrap();
+    assert!(continued.iter().all(Option::is_none));
+}
