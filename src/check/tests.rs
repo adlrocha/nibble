@@ -114,8 +114,9 @@ impl Setup {
         }
     }
 
+    /// As git prints it: macOS reaches its temporary folder through a link.
     fn work(&self) -> PathBuf {
-        self.home.path().join("work")
+        self.home.path().canonicalize().unwrap().join("work")
     }
 
     fn run(&self) -> Result<(i32, String, String)> {
