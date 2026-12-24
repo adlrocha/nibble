@@ -13,8 +13,17 @@ use std::time::{Duration, Instant};
 /// Enough for any GitHub call.
 pub(crate) const SHORT: Duration = Duration::from_secs(120);
 
-/// Starts the error for a program stopped at its timeout, so callers can tell.
-pub(crate) const TIMED_OUT: &str = "it took longer than";
+/// The error for a program stopped at its timeout, so callers can tell it from any other failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TimedOut(pub Duration);
+
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "it took longer than {}s", self.0.as_secs())
+    }
+}
+
+impl std::error::Error for TimedOut {}
 
 const POLL: Duration = Duration::from_millis(50);
 
@@ -161,7 +170,7 @@ fn wait(child: &mut Child, timeout: Duration) -> Result<bool> {
         if Instant::now() >= deadline {
             stop_group(child);
             child.wait()?;
-            bail!("{TIMED_OUT} {}s", timeout.as_secs());
+            return Err(TimedOut(timeout).into());
         }
         thread::sleep(POLL);
     }

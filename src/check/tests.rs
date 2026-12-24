@@ -420,7 +420,7 @@ fn a_step_over_its_time_says_so() {
     struct Slow;
     impl Runner for Slow {
         fn run(&self, _: &Invocation) -> Result<String> {
-            Err(anyhow::anyhow!("it took longer than 60s").context("bash was stopped"))
+            Err(anyhow::Error::from(TimedOut(Duration::from_secs(60))).context("bash was stopped"))
         }
     }
     let check = Check {
@@ -434,6 +434,15 @@ fn a_step_over_its_time_says_so() {
         panic!("a stopped step failed")
     };
     assert!(why.contains("longer than 1200s"), "{why}");
+}
+
+#[test]
+fn a_step_that_prints_the_timeout_words_did_not_time_out() {
+    let steps = "[[check.step]]\nname = \"slow\"\nrun = \"echo it took longer than 5s; exit 1\"\n";
+    let setup = Setup::new(steps, &[Ok("lgtm")]);
+    let (_, _, report) = setup.run().unwrap();
+    assert!(report.contains("did not succeed."), "{report}");
+    assert!(!report.contains("was stopped."), "{report}");
 }
 
 #[test]

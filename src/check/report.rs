@@ -2,11 +2,16 @@
 
 use serde::Deserialize;
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Lines of a failed step's log shown in the report.
 const TAIL_LINES: usize = 60;
+
+/// Most of a log read to find them, so a runaway step can't exhaust memory.
+const TAIL_BYTES: u64 = 64 * 1024;
 
 /// How one step ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,13 +152,24 @@ fn row(text: &mut String, name: &str, result: &str, took: Duration) {
 }
 
 /// The end of a log, where the failure usually is.
-fn tail(log: &std::path::Path) -> String {
-    let Ok(bytes) = std::fs::read(log) else {
+fn tail(log: &Path) -> String {
+    let Ok(bytes) = last_bytes(log) else {
         return "(no output)".to_string();
     };
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(TAIL_LINES)..].join("\n")
+}
+
+/// The last `TAIL_BYTES` of a file, or all of a shorter one.
+fn last_bytes(log: &Path) -> std::io::Result<Vec<u8>> {
+    let mut file = File::open(log)?;
+    let start = file.metadata()?.len().saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    // Limited too, in case something is still writing to it.
+    file.take(TAIL_BYTES).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Fences text with more backticks than it holds, so output can't end the block.
@@ -165,4 +181,31 @@ fn fenced(text: &str) -> String {
         .unwrap_or_default();
     let fence = "`".repeat(longest.max(2) + 1);
     format!("{fence}text\n{}\n{fence}\n", text.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tail_of_a_huge_log_is_read_from_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("huge.log");
+        // Sparse: 8 GiB that would exhaust memory if it were read whole.
+        let mut file = File::create(&log).unwrap();
+        file.set_len(8 << 30).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        std::io::Write::write_all(&mut file, b"\nsecond to last\nthe failure\n").unwrap();
+        assert!(tail(&log).ends_with("second to last\nthe failure"));
+        assert_eq!(last_bytes(&log).unwrap().len() as u64, TAIL_BYTES);
+    }
+
+    #[test]
+    fn a_short_log_is_shown_whole_and_a_missing_one_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("short.log");
+        std::fs::write(&log, "one\ntwo\n").unwrap();
+        assert_eq!(tail(&log), "one\ntwo");
+        assert_eq!(tail(&dir.path().join("none.log")), "(no output)");
+    }
 }

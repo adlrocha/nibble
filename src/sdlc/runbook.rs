@@ -5,7 +5,7 @@
 //! the same text. The repository part reads the default branch only, like
 //! nibble-review and `nibble land`.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::io::Write;
 
 use super::{
@@ -174,6 +174,8 @@ fn render(branch: &str, config: Option<&str>, has_risk_map: bool) -> Result<Stri
             "Set `authors` to your login if other people open pull requests here.".to_string(),
         );
     }
+    // The parser `nibble check` uses, so a table it would refuse is an error here too.
+    crate::check::steps(config).with_context(|| format!("invalid {CONFIG_PATH}"))?;
     if !steps::configured(config)? {
         next.push(format!(
             "Add a `[check]` table to `{CONFIG_PATH}`, so `nibble check` runs your checks and not only the review. `nibble sdlc install` proposes one."
@@ -325,6 +327,7 @@ newsletter = "Changes who gets an email"
             "[land]\nprofile = \"relaxed\"\n",
             "[land]\nauthors = \"me\"\n",
             "[land]\nrequired_check = [\"test\"]\n",
+            "[check]\nmodel = \"x\"\n",
             "not toml",
         ] {
             let error = render("main", Some(config), false).unwrap_err();

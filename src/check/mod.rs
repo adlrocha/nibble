@@ -14,7 +14,7 @@ mod tests;
 
 use crate::cli::CheckArgs;
 use crate::land::github::GitHub;
-use crate::land::run::{Env, Invocation, RealRunner, Runner, TIMED_OUT};
+use crate::land::run::{Env, Invocation, RealRunner, Runner, TimedOut};
 use crate::lock::try_lock_in;
 use anyhow::{bail, Context, Result};
 use config::{Config, Step};
@@ -320,7 +320,7 @@ impl Check<'_> {
             name: step.name.clone(),
             outcome: match ran {
                 Ok(_) => Outcome::Passed,
-                Err(error) if format!("{error:#}").contains(TIMED_OUT) => Outcome::Failed {
+                Err(error) if error.is::<TimedOut>() => Outcome::Failed {
                     why: format!(
                         "It took longer than {}s and was stopped.",
                         step.timeout().as_secs()
