@@ -12,6 +12,8 @@ struct Fake {
     calls: Mutex<Vec<Invocation>>,
     /// What the reviewer's checkout held while it ran.
     seen: Mutex<Vec<String>>,
+    /// The report each review was told to continue from.
+    continued: Mutex<Vec<Option<serde_json::Value>>>,
 }
 
 impl Runner for Fake {
@@ -25,6 +27,11 @@ impl Runner for Fake {
             "node" if line.starts_with("-p") => Ok("node\n".to_string()),
             "node" => {
                 let workspace = PathBuf::from(value(invocation, "--workspace"));
+                let previous = line.contains("--previous").then(|| {
+                    let text = fs::read_to_string(value(invocation, "--previous")).unwrap();
+                    serde_json::from_str(&text).unwrap()
+                });
+                self.continued.lock().unwrap().push(previous);
                 self.seen
                     .lock()
                     .unwrap()
@@ -101,6 +108,7 @@ impl Setup {
                 reviews: Mutex::new(reviews.to_vec()),
                 calls: Mutex::new(Vec::new()),
                 seen: Mutex::new(Vec::new()),
+                continued: Mutex::new(Vec::new()),
             },
             home,
             env: BTreeMap::from(
@@ -482,6 +490,8 @@ fn the_next_run_reviews_only_what_changed_since_the_last() {
         STEPS,
         &[Ok("request-changes"), Err("down"), Ok("lgtm"), Ok("lgtm")],
     );
+    let head = || git(&setup.work(), &["rev-parse", "HEAD"]);
+    let first = head();
     setup.run().unwrap();
     git(
         &setup.work(),
@@ -497,16 +507,16 @@ fn the_next_run_reviews_only_what_changed_since_the_last() {
         full: true,
     };
     setup.run_with(&args).unwrap();
-    let calls = setup.reviewed();
-    let follows = |call: &Invocation| call.args.contains(&"--previous".to_string());
+    let continued = setup.fake.continued.lock().unwrap();
+    let commits: Vec<_> = continued
+        .iter()
+        .map(|report| report.as_ref().map(|report| report["headSha"].clone()))
+        .collect();
     assert_eq!(
-        calls.iter().map(follows).collect::<Vec<_>>(),
-        [false, true, true, false]
+        commits,
+        [None, Some(json!(first)), Some(json!(first)), None]
     );
-    let kept = fs::read_to_string(value(&calls[1], "--previous")).unwrap();
-    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
-    assert_eq!(kept["base"], "origin/main");
-    assert_eq!(kept["headSha"], git(&setup.work(), &["rev-parse", "HEAD"]));
+    assert_eq!(continued[1].as_ref().unwrap()["base"], "origin/main");
 }
 
 #[test]
@@ -517,4 +527,16 @@ fn a_follow_up_is_named_as_one() {
         report::review_label(&review),
         "LGTM (only what changed since the last review)"
     );
+}
+
+#[test]
+fn a_reviewer_too_old_to_follow_up_reviews_everything() {
+    let old = Err("node failed: Unknown option '--previous'");
+    let setup = Setup::new(STEPS, &[Ok("lgtm"), old, Ok("lgtm")]);
+    setup.run().unwrap();
+    let (code, _, report) = setup.run().unwrap();
+    assert_eq!(code, DONE, "{report}");
+    let continued = setup.fake.continued.lock().unwrap();
+    let followed: Vec<_> = continued.iter().map(Option::is_some).collect();
+    assert_eq!(followed, [false, true, false]);
 }
