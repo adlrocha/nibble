@@ -1,7 +1,7 @@
-name: macOS install
+name: Install
 
-# install.sh must keep working on macOS; this runs it end to end on a real
-# Mac runner (Linux-only steps such as systemd units only warn there).
+# Runs the tests, then install.sh end to end. macOS is not covered: GitHub
+# often had no Mac to run it on, which held up every merge.
 
 on:
   pull_request:
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   install:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -60,13 +60,3 @@ jobs:
           # vert is not installed on the runner: expect the install hint.
           out=$(~/.local/bin/nibble vert </dev/null || true)
           echo "$out" | grep -q 'raw.githubusercontent.com/adlrocha/vert'
-
-      - name: Keybindings land in zellij's macOS config dir
-        run: |
-          dir="$HOME/Library/Application Support/org.Zellij-Contributors.Zellij"
-          test ! -e "$HOME/.config/zellij"
-          mkdir -p "$dir"
-          ~/.local/bin/nibble keybinds --install
-          grep -q 'managed by nibble' "$dir/config.kdl"
-          ~/.local/bin/nibble keybinds --uninstall
-          test ! -e "$dir/config.kdl"
