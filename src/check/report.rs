@@ -57,6 +57,8 @@ pub(super) struct Report {
     pub review: Result<Review, String>,
     /// Why the result may not hold for `sha`, when the checkout moved meanwhile.
     pub moved: Option<String>,
+    /// Whether the branch changes what gets checked.
+    pub own_settings: bool,
 }
 
 impl Report {
@@ -88,6 +90,9 @@ impl Report {
         row(&mut text, "nibble-review", &label, took);
         if self.steps.is_empty() {
             text.push_str("\nNo steps are configured: `.nibble/sdlc.toml` has no `[[check.step]]`, so only the review ran.\n");
+        }
+        if self.own_settings {
+            text.push_str("\nThis branch changes the `[check]` table, so these are its own steps, not the base branch's. Make sure they still match what CI requires.\n");
         }
         if let Some(moved) = &self.moved {
             let _ = write!(text, "\n## The checkout changed while this ran\n\n{moved}\n\nCommit or undo this, then run it again: the results above may not describe any commit.\n");

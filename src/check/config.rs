@@ -13,7 +13,7 @@ struct File {
 }
 
 /// What `nibble check` runs in one repository.
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, PartialEq, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
     /// Model that reviews. The reviewer's own default without it.
@@ -25,7 +25,7 @@ pub(super) struct Config {
 }
 
 /// One command, run with bash from the repository root.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Step {
     pub name: String,

@@ -804,7 +804,7 @@ jobs:
 #[test]
 fn runbook_reads_the_policy_and_risk_map_from_the_default_branch() {
     let mut shell = tree(&[
-        (CONFIG_PATH, "[land]\nmode = \"enforce\"\nprofile = \"standard\"\nrequired_checks = [\"test\"]\nauthors = [\"me\"]\n"),
+        (CONFIG_PATH, "[land]\nmode = \"enforce\"\nprofile = \"standard\"\nrequired_checks = [\"test\"]\nauthors = [\"me\"]\n[check]\n"),
         (".nibble/risk.md", "# Risk map\n"),
     ]);
     shell

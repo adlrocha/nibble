@@ -50,11 +50,13 @@ timeout_minutes = 5
 
 `nibble sdlc install` adds this table to a repository that has none, with steps guessed from its files, and never changes one that is there. `nibble sdlc check` says when it is missing.
 
+The steps come from your checkout, so a branch can add a check and run it. The report says when a branch changes them.
+
 Mirror what CI requires. With no steps, only the review runs, and the report says so.
 
 ## What it does
 
-1. Refuses uncommitted work, because it would check something that isn't what you push.
+1. Refuses to run twice at once in one checkout, and refuses uncommitted work, because it would check something that isn't what you push.
 2. Fetches the base branch and compares from where your branch left it.
 3. Runs the steps in your checkout. The review runs beside them in a temporary worktree of the same commit, so a build can't change files under it.
 4. Fails if the checkout changed in the meantime, such as generated files nobody committed.
@@ -68,4 +70,4 @@ Each finished review is a full one with no memory of earlier rounds, so a findin
 ## Requirements
 
 - An authenticated `gh`, to find the repository and read the issues the description closes.
-- `OPENCODE_API_KEY`. The reviewer gets that key, your GitHub token, and basics such as `PATH`, `HOME` and proxy settings. Nothing else from your environment reaches it. It never writes to GitHub.
+- `OPENCODE_API_KEY`. The reviewer gets that key, your `gh` token to read issues, and basics such as `PATH` and proxy settings. Its home is a temporary folder, so it isn't pointed at the credentials in yours. The token is your own and can write; the reviewer refuses every write in a local review. It never writes to GitHub.

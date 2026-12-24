@@ -22,10 +22,10 @@ Nothing runs on a schedule, and there is no server to run.
 
 ## Set up a repository
 
-1. `nibble sdlc install` opens a PR with the reviewer workflow and `.nibble/sdlc.toml` in shadow mode. Make its `[check]` steps match what CI requires, then merge it.
+1. `nibble sdlc install` opens a PR with the reviewer workflow and `.nibble/sdlc.toml` in shadow mode. Merge it.
 2. Add the `OPENCODE_API_KEY` repository secret if the repository doesn't have it.
 3. In `.nibble/sdlc.toml`, set `required_checks` to your CI check names as GitHub shows them (`gh pr checks <number>`), `authors` to your login, and a `profile`.
-4. List the same checks as `[[check.step]]` commands, so agents run them before pushing (see [check.md](check.md)).
+4. Make the `[[check.step]]` commands install guessed match those checks, so agents run them before pushing (see [check.md](check.md)).
 5. Write `.nibble/risk.md` (see The risk map below).
 6. If the repository's `AGENTS.md` says agents never merge, change that step to "run `nibble land pr <number>`".
 7. Run `nibble land backtest <a few recent PR numbers>` and read what it would have done.

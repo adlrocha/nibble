@@ -9,8 +9,8 @@ use anyhow::Result;
 use std::io::Write;
 
 use super::{
-    load_repo, parse_config, read_default, validate_repo_name, LandMode, LandProfile, OpenRepo,
-    Shell, CONFIG_PATH,
+    load_repo, parse_config, read_default, steps, validate_repo_name, LandMode, LandProfile,
+    OpenRepo, Shell, CONFIG_PATH,
 };
 
 /// The guide printed before the repository's settings.
@@ -174,6 +174,11 @@ fn render(branch: &str, config: Option<&str>, has_risk_map: bool) -> Result<Stri
             "Set `authors` to your login if other people open pull requests here.".to_string(),
         );
     }
+    if !steps::configured(config)? {
+        next.push(format!(
+            "Add a `[check]` table to `{CONFIG_PATH}`, so `nibble check` runs your checks and not only the review. `nibble sdlc install` proposes one."
+        ));
+    }
     if !has_risk_map {
         next.push(format!(
             "Write `{RISK_PATH}`, so the judge knows what a merge sets off."
@@ -265,8 +270,9 @@ mod tests {
             "1. Set `required_checks`",
             "2. Choose a `profile`",
             "3. Set `authors`",
-            "4. Write `.nibble/risk.md`",
-            "5. Run `nibble land backtest`",
+            "4. Add a `[check]` table",
+            "5. Write `.nibble/risk.md`",
+            "6. Run `nibble land backtest`",
         ] {
             assert!(text.contains(step), "missing {step:?} in\n{text}");
         }
@@ -286,6 +292,8 @@ reviewer = "nibble-review[bot]"
 
 [land.ask_when]
 newsletter = "Changes who gets an email"
+
+[check]
 "#;
         let text = render("trunk", Some(config), true).unwrap();
         assert!(text.contains("mode             enforce\n"));
@@ -304,7 +312,7 @@ newsletter = "Changes who gets an email"
 
     #[test]
     fn mode_off_says_how_to_turn_it_back_on() {
-        let config = "[land]\nmode = \"off\"\nprofile = \"standard\"\nrequired_checks = [\"test\"]\nauthors = [\"me\"]\n";
+        let config = "[land]\nmode = \"off\"\nprofile = \"standard\"\nrequired_checks = [\"test\"]\nauthors = [\"me\"]\n[check]\n";
         let text = render("main", Some(config), true).unwrap();
         assert!(text.contains("1. Land is off."));
         assert!(!text.contains("backtest"));

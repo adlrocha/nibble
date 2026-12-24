@@ -28,11 +28,11 @@ Install works in a throwaway worktree, so your checkout is untouched. A local `c
 - adds `.nibble/sdlc.toml`, unless the repository already has one;
 - adds a `[check]` table to it for [`nibble check`](check.md), unless there is one. The steps are guessed from `package.json` scripts, `Cargo.toml`, `go.mod` and `pyproject.toml` at the root, so make them match CI in the PR. Everything already in the file stays as it is.
 
-Running it again on a set-up repository changes nothing, except the pin when there is a newer release.
+Running it again changes only what is missing or out of date: a newer pin, or the `[check]` table in a repository set up before it existed.
 
 `AGENTS.md` and `CLAUDE.md` are not touched. `.nibble/sdlc.toml` marks the repository as using the flow, and the global `nibble-sdlc` skill, which applies wherever that file exists, carries the agent's rules.
 
-Pin to anything other than the latest release with `--ref <tag, branch, or commit>`. Pass `--main-is-staging` when `main` deploys to dev and a release deploys to production. It only applies when install creates the config; after that, edit the file. Rerunning install moves the pin to the latest release, or to `--ref`, and changes nothing else if the repository is already set up. `check` reports an older pin without failing, since it may be deliberate.
+Pin to anything other than the latest release with `--ref <tag, branch, or commit>`. Pass `--main-is-staging` when `main` deploys to dev and a release deploys to production. It only applies when install creates the config; after that, edit the file. Rerunning install moves the pin to the latest release, or to `--ref`, and adds the `[check]` table if there is none. `check` reports an older pin without failing, since it may be deliberate.
 
 The agent's side is the `nibble-sdlc` skill, which `install.sh` installs globally.
 

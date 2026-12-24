@@ -22,6 +22,7 @@ impl Runner for Fake {
             "gh" if line.contains("auth token") => Ok("gh_token\n".to_string()),
             "gh" if line.contains("nameWithOwner") => Ok("o/r\n".to_string()),
             "gh" => Ok(format!("  uses: adlrocha/nibble-review@{PIN} # v1")),
+            "node" if line.starts_with("-p") => Ok("node\n".to_string()),
             "node" => {
                 let workspace = PathBuf::from(value(invocation, "--workspace"));
                 self.seen
@@ -143,7 +144,7 @@ impl Setup {
         let calls = self.fake.calls.lock().unwrap();
         calls
             .iter()
-            .filter(|call| call.program == "node")
+            .filter(|call| call.program == "node" && call.args[0] != "-p")
             .cloned()
             .collect()
     }
@@ -290,6 +291,32 @@ fn the_review_sees_the_commit_and_only_its_own_credentials() {
     assert_eq!(seen["REVIEW_MODEL"], "p/first");
     assert_eq!(seen["GH_TOKEN"], "gh_token");
     assert!(!seen.contains_key("AWS_SECRET_ACCESS_KEY"));
+    assert!(seen["HOME"].contains("nibble-check-home-"), "{seen:?}");
+    assert_eq!(seen["PATH"], "/bin");
+}
+
+#[test]
+fn a_second_run_in_the_same_checkout_is_refused() {
+    let setup = Setup::new(STEPS, &[Ok("lgtm")]);
+    let state = setup.work().join(".git/nibble");
+    fs::create_dir_all(&state).unwrap();
+    let held = try_lock_in(&state, "check").unwrap();
+    let error = setup.run().unwrap_err().to_string();
+    assert!(error.contains("another `nibble check`"), "{error}");
+    assert!(setup.reviewed().is_empty());
+    drop(held);
+}
+
+#[test]
+fn a_branch_that_changes_the_steps_says_so() {
+    let setup = Setup::new(STEPS, &[Ok("lgtm"), Ok("lgtm")]);
+    let note = "This branch changes the `[check]` table";
+    assert!(!setup.run().unwrap().2.contains(note));
+    let easier = STEPS.replace("grep changed a.txt", "true");
+    fs::write(setup.work().join(CONFIG_PATH), easier).unwrap();
+    git(&setup.work(), &["commit", "--quiet", "-am", "easier"]);
+    let (_, _, report) = setup.run().unwrap();
+    assert!(report.contains(note), "{report}");
 }
 
 #[test]
@@ -326,8 +353,10 @@ fn finished_lanes_survive_into_the_next_attempt_and_the_next_run() {
     let kept = setup.work().join(".git/nibble/check-lanes/lane.json");
     fs::create_dir_all(kept.parent().unwrap()).unwrap();
     fs::write(&kept, "finished").unwrap();
-    setup.run().unwrap();
     assert_eq!(fs::read_to_string(&kept).unwrap(), "finished");
+    setup.run().unwrap();
+    // A finished review leaves nothing for the next one to reuse.
+    assert!(!kept.exists());
     let calls = setup.reviewed();
     assert_eq!(calls.len(), 3);
     for call in calls {
@@ -343,7 +372,7 @@ fn finished_lanes_survive_into_the_next_attempt_and_the_next_run() {
 
 #[test]
 fn a_review_that_cannot_run_fails_the_check_and_says_why() {
-    let old = Setup::new(STEPS, &[Err("review_runner: Unknown option '--local'")]);
+    let old = Setup::new(STEPS, &[Err("review_runner: unknown option '--local'")]);
     let mut keyless = Setup::new(STEPS, &[]);
     keyless.env.remove(KEY_NAME);
     let unknown = Setup::new(STEPS, &[Ok("maybe")]);

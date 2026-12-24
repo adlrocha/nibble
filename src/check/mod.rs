@@ -14,7 +14,8 @@ mod tests;
 
 use crate::cli::CheckArgs;
 use crate::land::github::GitHub;
-use crate::land::run::{Env, Invocation, RealRunner, Runner};
+use crate::land::run::{Env, Invocation, RealRunner, Runner, TIMED_OUT};
+use crate::lock::try_lock_in;
 use anyhow::{bail, Context, Result};
 use config::{Config, Step};
 use report::{review_label, step_label, Outcome, Report, Review, StepResult};
@@ -48,9 +49,7 @@ pub(crate) fn cmd_check(args: &CheckArgs) -> Result<i32> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
     let check = Check {
         runner: &RealRunner,
-        cache: dirs::cache_dir()
-            .context("no cache directory on this system")?
-            .join("nibble/land/rules"),
+        cache: crate::land::reviewers_dir()?,
         env: &env,
         dir: std::env::current_dir().context("no current directory")?,
     };
@@ -118,6 +117,12 @@ impl Check<'_> {
             }
         };
         let config = config::parse(&text)?;
+        let state = target.output.parent().unwrap_or(&target.output);
+        fs::create_dir_all(state)
+            .with_context(|| format!("failed to create {}", state.display()))?;
+        let Some(_running) = try_lock_in(state, "check")? else {
+            bail!("another `nibble check` is running in this checkout; wait for its report");
+        };
         if target.output.exists() {
             // Only this command writes here, and an old log must not pass for a new one.
             fs::remove_dir_all(&target.output)
@@ -134,6 +139,7 @@ impl Check<'_> {
         let (steps, review) = self.execute(&target, &config, args, out)?;
         let report = Report {
             moved: self.moved(&target)?,
+            own_settings: self.settings_changed(&target, &config),
             sha: target.sha,
             branch: target.branch,
             base: target.base,
@@ -195,6 +201,16 @@ impl Check<'_> {
             base,
             root,
         })
+    }
+
+    /// Whether the branch brings its own `[check]` table instead of the base's.
+    fn settings_changed(&self, target: &Target, config: &Config) -> bool {
+        let file = format!("{}:{CONFIG_PATH}", target.base);
+        let base = self
+            .git(&target.root, &["show", &file])
+            .and_then(|text| config::parse(&text));
+        // Without a readable table on the base, whatever ran is the branch's own.
+        base.map_or(!config.steps.is_empty(), |base| base != *config)
     }
 
     /// Says what changed since the run started, if anything did.
@@ -304,14 +320,12 @@ impl Check<'_> {
             name: step.name.clone(),
             outcome: match ran {
                 Ok(_) => Outcome::Passed,
-                Err(error) if format!("{error:#}").contains("it took longer than") => {
-                    Outcome::Failed {
-                        why: format!(
-                            "It took longer than {}s and was stopped.",
-                            step.timeout().as_secs()
-                        ),
-                    }
-                }
+                Err(error) if format!("{error:#}").contains(TIMED_OUT) => Outcome::Failed {
+                    why: format!(
+                        "It took longer than {}s and was stopped.",
+                        step.timeout().as_secs()
+                    ),
+                },
                 Err(_) => Outcome::Failed {
                     why: format!("`{}` did not succeed.", step.run.trim()),
                 },
@@ -333,12 +347,35 @@ impl Check<'_> {
             cache: self.cache.clone(),
             env: self.env,
         };
-        let repo = self.repository(target)?;
+        let repo = github.repository(None)?;
         let script = github.reviewer(&repo, "review")?;
         let token = self
             .runner
             .run(&Invocation::new("gh", &["auth", "token"]))?;
         let worktree = self.worktree(target)?;
+        // A home of its own: the reviewer has no use for the credentials in yours.
+        let home = tempfile::Builder::new()
+            .prefix("nibble-check-home-")
+            .tempdir()
+            .context("failed to create a home for the reviewer")?;
+        let home = home.path().display().to_string();
+        // Found here, because a version manager's `node` needs the real home to work.
+        let node = self
+            .runner
+            .run(&Invocation::new("node", &["-p", "process.execPath"]))
+            .context("nibble-review needs Node.js")?;
+        let node = node.trim().to_string();
+        let path = [
+            Path::new(&node)
+                .parent()
+                .map(|dir| dir.display().to_string()),
+            self.env.get("PATH").cloned(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|dir| !dir.is_empty())
+        .collect::<Vec<_>>()
+        .join(":");
 
         let mut command = vec![
             script.display().to_string(),
@@ -360,7 +397,7 @@ impl Check<'_> {
             command.extend(["--description".to_string(), path.display().to_string()]);
         }
         // The reviewer signs these, uses them only for the same commit and description,
-        // and drops them once a review is done.
+        // and this command drops them once a review is done.
         let lanes = target.lanes.display().to_string();
         let attempt = |model: Option<&String>| {
             let mut extra = vec![
@@ -368,12 +405,14 @@ impl Check<'_> {
                 (KEY_NAME, key.as_str()),
                 ("NIBBLE_REVIEW_DEADLINE_SECONDS", REVIEW_DEADLINE_SECONDS),
                 ("NIBBLE_REVIEW_LANE_CACHE", lanes.as_str()),
+                ("HOME", home.as_str()),
+                ("PATH", path.as_str()),
             ];
             if let Some(model) = model {
                 extra.push(("REVIEW_MODEL", model));
             }
             let printed = self.runner.run(&Invocation {
-                program: "node".to_string(),
+                program: node.clone(),
                 args: command.clone(),
                 stdin: None,
                 env: Env::Only(github.tool_env(&extra)),
@@ -382,36 +421,27 @@ impl Check<'_> {
             })?;
             read_review(&printed, &target.sha)
         };
-        match (
+        let review = match (
             attempt(config.review_model.as_ref()),
             &config.review_fallback_model,
         ) {
-            (Err(error), _) if format!("{error:#}").contains("Unknown option '--local'") => {
+            (Err(error), _)
+                if format!("{error:#}")
+                    .to_lowercase()
+                    .contains("unknown option '--local'") =>
+            {
                 bail!("{repo} pins a nibble-review that can't review locally; run `nibble sdlc install`")
             }
             (Err(first), Some(fallback)) => attempt(Some(fallback))
                 .with_context(|| format!("the first model failed too: {first:#}")),
             (result, _) => result,
+        }?;
+        if target.lanes.exists() {
+            // Finished: the next review of this commit is a fresh one.
+            fs::remove_dir_all(&target.lanes)
+                .with_context(|| format!("failed to clear {}", target.lanes.display()))?;
         }
-    }
-
-    /// The GitHub repository of the checkout under test.
-    fn repository(&self, target: &Target) -> Result<String> {
-        let printed = self.runner.run(&Invocation {
-            dir: Some(target.root.clone()),
-            ..Invocation::new(
-                "gh",
-                &[
-                    "repo",
-                    "view",
-                    "--json",
-                    "nameWithOwner",
-                    "--jq",
-                    ".nameWithOwner",
-                ],
-            )
-        })?;
-        Ok(printed.trim().to_string())
+        Ok(review)
     }
 
     /// Checks the commit out where no step or edit can touch it.
