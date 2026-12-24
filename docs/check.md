@@ -61,9 +61,11 @@ Mirror what CI requires. With no steps, only the review runs, and the report say
 
 The review uses the nibble-review commit the default branch's workflow pins, like `nibble land`. It needs a release with local review; `nibble sdlc install` moves the pin.
 
-Each review is a full one with no memory of earlier rounds, so a finding that is still open always comes back. To answer a finding instead of fixing it, write the reason in the description file.
+If the model provider fails partway, the parts of the review that finished are kept. The fallback model, or the next `nibble check` of the same commit and description, only runs the rest.
+
+Each finished review is a full one with no memory of earlier rounds, so a finding that is still open always comes back. To answer a finding instead of fixing it, write the reason in the description file.
 
 ## Requirements
 
 - An authenticated `gh`, to find the repository and read the issues the description closes.
-- `OPENCODE_API_KEY`. The reviewer gets that key and your GitHub token, and nothing else from your environment. It never writes to GitHub.
+- `OPENCODE_API_KEY`. The reviewer gets that key, your GitHub token, and basics such as `PATH`, `HOME` and proxy settings. Nothing else from your environment reaches it. It never writes to GitHub.

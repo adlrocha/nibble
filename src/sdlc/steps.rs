@@ -25,6 +25,8 @@ const HEADER: &str = "
 # Checks `nibble check` runs before a push, beside a local nibble-review.
 # Mirror what CI requires. Steps run at the same time unless `after` names earlier ones.
 [check]
+# Tried when the first model gives no review. The action's own default.
+review_fallback_model = \"opencode-go/minimax-m3\"
 ";
 const EXAMPLE: &str = "# [[check.step]]
 # name = \"test\"

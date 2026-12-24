@@ -75,6 +75,8 @@ struct Target {
     root: PathBuf,
     /// Reports and logs, inside the git directory.
     output: PathBuf,
+    /// Lanes a failed review finished, for the next attempt at the same commit.
+    lanes: PathBuf,
     sha: String,
     branch: String,
     base: String,
@@ -183,8 +185,11 @@ impl Check<'_> {
                 .with_context(|| format!("failed to update {base}"))?;
         }
         let output = self.git(&root, &["rev-parse", "--git-path", "nibble/check"])?;
+        // Beside the output, because each run clears that.
+        let lanes = self.git(&root, &["rev-parse", "--git-path", "nibble/check-lanes"])?;
         Ok(Target {
             output: root.join(output),
+            lanes: root.join(lanes),
             sha: self.git(&root, &["rev-parse", "HEAD"])?,
             branch: self.git(&root, &["rev-parse", "--abbrev-ref", "HEAD"])?,
             base,
@@ -354,11 +359,15 @@ impl Check<'_> {
             let path = self.dir.join(description);
             command.extend(["--description".to_string(), path.display().to_string()]);
         }
+        // The reviewer signs these, uses them only for the same commit and description,
+        // and drops them once a review is done.
+        let lanes = target.lanes.display().to_string();
         let attempt = |model: Option<&String>| {
             let mut extra = vec![
                 ("GH_TOKEN", token.trim()),
                 (KEY_NAME, key.as_str()),
                 ("NIBBLE_REVIEW_DEADLINE_SECONDS", REVIEW_DEADLINE_SECONDS),
+                ("NIBBLE_REVIEW_LANE_CACHE", lanes.as_str()),
             ];
             if let Some(model) = model {
                 extra.push(("REVIEW_MODEL", model));

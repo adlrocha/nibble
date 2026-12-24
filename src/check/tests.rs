@@ -319,6 +319,29 @@ fn the_fallback_model_is_tried_once() {
 }
 
 #[test]
+fn finished_lanes_survive_into_the_next_attempt_and_the_next_run() {
+    let config = format!("[check]\nreview_fallback_model = \"p/second\"\n{STEPS}");
+    let setup = Setup::new(&config, &[Err("overloaded"), Err("down"), Ok("lgtm")]);
+    setup.run().unwrap();
+    let kept = setup.work().join(".git/nibble/check-lanes/lane.json");
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, "finished").unwrap();
+    setup.run().unwrap();
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "finished");
+    let calls = setup.reviewed();
+    assert_eq!(calls.len(), 3);
+    for call in calls {
+        let Env::Only(seen) = &call.env else {
+            panic!("the reviewer inherits nothing")
+        };
+        assert_eq!(
+            Path::new(&seen["NIBBLE_REVIEW_LANE_CACHE"]),
+            kept.parent().unwrap()
+        );
+    }
+}
+
+#[test]
 fn a_review_that_cannot_run_fails_the_check_and_says_why() {
     let old = Setup::new(STEPS, &[Err("review_runner: Unknown option '--local'")]);
     let mut keyless = Setup::new(STEPS, &[]);
@@ -360,6 +383,7 @@ fn a_step_over_its_time_says_so() {
     let target = Target {
         root: setup.work(),
         output: setup.home.path().to_path_buf(),
+        lanes: PathBuf::new(),
         sha: String::new(),
         branch: String::new(),
         base: String::new(),

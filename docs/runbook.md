@@ -22,7 +22,7 @@ Nothing runs on a schedule, and there is no server to run.
 
 ## Set up a repository
 
-1. `nibble sdlc install` opens a PR with the reviewer workflow and `.nibble/sdlc.toml` in shadow mode. Merge it.
+1. `nibble sdlc install` opens a PR with the reviewer workflow and `.nibble/sdlc.toml` in shadow mode. Make its `[check]` steps match what CI requires, then merge it.
 2. Add the `OPENCODE_API_KEY` repository secret if the repository doesn't have it.
 3. In `.nibble/sdlc.toml`, set `required_checks` to your CI check names as GitHub shows them (`gh pr checks <number>`), `authors` to your login, and a `profile`.
 4. List the same checks as `[[check.step]]` commands, so agents run them before pushing (see [check.md](check.md)).
@@ -37,7 +37,7 @@ Steps 3, 4, 5, 6 and 8 go in a pull request like any other change. Changing `.ni
 
 ## The levers
 
-All of them live in the `[land]` table of `.nibble/sdlc.toml`, read from the default branch, so a pull request can't relax its own rules.
+All of them live in the `[land]` table of `.nibble/sdlc.toml`, read from the default branch, so a pull request can't relax its own rules. The `[check]` table is for [`nibble check`](check.md) and decides nothing about merging, so that one is read from your checkout.
 
 | Setting | Default | What it does | Change it when |
 | --- | --- | --- | --- |
