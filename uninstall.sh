@@ -201,11 +201,15 @@ for ext_dir in "$HOME/.nibble/extensions" "$HOME/.pi/agent/extensions" "$HOME/.o
     done
 done
 # ── 7c. Remove the Pi Roam plugin ─────────────────────────────────────────────
-# The sessions it copied stay in ~/.nibble/sessions, like every other session.
+# The sessions it copied live in ~/.nibble/sessions, which --keep-config keeps.
 ROAM_PLUGIN="${XDG_CONFIG_HOME:-$HOME/.config}/pi/plugins/nibble-sessions"
 if [ -d "$ROAM_PLUGIN" ]; then
     rm -rf "$ROAM_PLUGIN"
     ok "Removed $ROAM_PLUGIN"
+    # A running server keeps the plugin loaded until it is told.
+    if command -v pi-roam &>/dev/null && pi-roam status &>/dev/null; then
+        pi-roam apply >/dev/null || warn "Pi Roam still runs the plugin; run: pi-roam apply"
+    fi
 fi
 if [ "$(readlink "$HOME/.config/pi/skills" 2>/dev/null)" = "$HOME/.nibble/skills" ]; then
     rm -f "$HOME/.config/pi/skills"

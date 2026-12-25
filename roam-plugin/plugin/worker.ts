@@ -3,24 +3,18 @@
 
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-	awaitWithContext,
-	type Context,
-	contribute,
-	defineFacet,
-	type RegistryValue,
-	reportError,
-} from "@earendil-works/pi-roam/v1";
+import { awaitWithContext, type Context, contribute, defineFacet, reportError } from "@earendil-works/pi-roam/v1";
 import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
 	type ConversationId,
 	type ConversationRecord,
 	type Cursor,
 	type EntryId,
+	ROOT_CONVERSATION_ID,
 	WorkerBusy,
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
-import { type OpenHarness, SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
+import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { nibblePlugin } from "./plugin.ts";
 import { sessionsRoot, Transcript } from "./transcript.ts";
 
@@ -28,12 +22,11 @@ export default defineFacet((host) => {
 	contribute(host, nibblePlugin.id("copier"), (self) => {
 		const runtime = self.registry(WorkerRuntime);
 		const harness = self.registry(SessionHarness);
-		const settings = self.registry(SessionSettings);
 		const busy = self.writable(0);
 		// Keeps the worker from stopping halfway through a copy.
 		self.contribute(WorkerBusy, busy);
 		self.onLive(async (ctx) => {
-			const copier = new Copier(runtime.value.session, settings, (count) => busy.set(count));
+			const copier = new Copier(runtime.value.session, (count) => busy.set(count));
 			const opened = await harness.watch(ctx);
 			try {
 				opened.start(async () => copier.attach(harness.value));
@@ -54,20 +47,14 @@ const RETRY_MS = 5000;
 
 class Copier {
 	readonly #session: string;
-	readonly #settings: RegistryValue<SessionSettings | null | undefined>;
 	readonly #busy: (count: number) => void;
 	readonly #files = new Map<ConversationId, Transcript>();
 	#harness: OpenHarness | undefined;
 	#observation: { detach(): void } | undefined;
 	#wake = Promise.withResolvers<void>();
 
-	constructor(
-		session: string,
-		settings: RegistryValue<SessionSettings | null | undefined>,
-		busy: (count: number) => void,
-	) {
+	constructor(session: string, busy: (count: number) => void) {
 		this.#session = session;
-		this.#settings = settings;
 		this.#busy = busy;
 	}
 
@@ -89,43 +76,60 @@ class Copier {
 		this.#harness = undefined;
 	}
 
+	/**
+	 * Copies after every change. A failed copy is tried once more, then waits for the next change: retrying for good would
+	 * keep the worker from ever stopping.
+	 */
 	async run(context: Context): Promise<void> {
 		for (;;) {
 			await awaitWithContext(this.#wake.promise, context);
 			this.#wake = Promise.withResolvers();
-			const harness = this.#harness;
-			if (harness === undefined || harness.closing) continue;
-			this.#busy(1);
-			try {
-				await this.#copyAll(harness, context);
-			} catch (error) {
-				if (context.abortSignal?.aborted) throw error;
-				// What was on disk may be half of a write: read each file again before going on.
-				this.#files.clear();
-				if (harness.closing) continue;
-				reportError("nibble: copying the session failed", error, context);
-				await delay(RETRY_MS, undefined, { signal: context.abortSignal });
-				this.#wake.resolve();
-			} finally {
-				if (!context.abortSignal?.aborted) this.#busy(0);
-			}
+			if (await this.#pass(context)) continue;
+			await delay(RETRY_MS, undefined, { signal: context.abortSignal });
+			await this.#pass(context);
 		}
 	}
 
-	async #copyAll(harness: OpenHarness, context: Context): Promise<void> {
-		let cursor: Cursor | undefined;
-		do {
-			const page = await harness.durable.commit((tx) => tx.scanConversations({}, PAGE, cursor), context);
-			for (const record of page.items) await this.#copy(harness, record, context);
-			cursor = page.next;
-		} while (cursor !== undefined);
+	/** Copies what is new in every conversation; whether all went well. One that fails doesn't hold up the others. */
+	async #pass(context: Context): Promise<boolean> {
+		const harness = this.#harness;
+		if (harness === undefined || harness.closing) return true;
+		let copied = true;
+		const failed = (error: unknown) => {
+			if (context.abortSignal?.aborted) throw error;
+			if (harness.closing) return;
+			copied = false;
+			reportError("nibble: copying the session failed", error, context);
+		};
+		this.#busy(1);
+		try {
+			let cursor: Cursor | undefined;
+			do {
+				const page = await harness.durable.commit((tx) => tx.scanConversations({}, PAGE, cursor), context);
+				for (const record of page.items) {
+					try {
+						await this.#copy(harness, record, context);
+					} catch (error) {
+						// The file may hold half of a write: read it again before going on.
+						this.#files.delete(record.id);
+						failed(error);
+					}
+				}
+				cursor = page.next;
+			} while (cursor !== undefined);
+		} catch (error) {
+			failed(error);
+		} finally {
+			if (!context.abortSignal?.aborted) this.#busy(0);
+		}
+		return copied;
 	}
 
 	async #copy(harness: OpenHarness, record: ConversationRecord, context: Context): Promise<void> {
 		const conversation = await harness.durable.conversation(record.id, context);
 		if (conversation === undefined) return;
 		const newest = (await conversation.entries({}, 1, undefined, context)).items[0]?.id ?? 0;
-		const file = await this.#file(record);
+		const file = await this.#file(record.id);
 		if (file.through > newest) await file.startOver();
 		// A fork's inherited messages are in the conversation it came from.
 		const inherited = record.parent?.at ?? 0;
@@ -139,15 +143,13 @@ class Copier {
 		}
 	}
 
-	async #file(record: ConversationRecord): Promise<Transcript> {
-		const known = this.#files.get(record.id);
-		if (known !== undefined) return known;
-		// The session's main conversation goes by the session's id, so nibble and Pi Roam name it alike.
-		const settings = this.#settings.value;
-		const main = settings?.known ? conversationKey(record.id) === settings.main : record.owner === undefined;
-		const id = main ? this.#session : `${this.#session}-${record.id}`;
+	async #file(conversation: ConversationId): Promise<Transcript> {
+		const known = this.#files.get(conversation);
+		if (known !== undefined && (await known.unchanged())) return known;
+		// The root conversation goes by the session's id, so nibble and Pi Roam name the session alike.
+		const id = conversation === ROOT_CONVERSATION_ID ? this.#session : `${this.#session}-${conversation}`;
 		const file = await Transcript.open(join(sessionsRoot(), this.#session), id);
-		this.#files.set(record.id, file);
+		this.#files.set(conversation, file);
 		return file;
 	}
 }

@@ -1,6 +1,6 @@
 // A conversation's copy on disk: a pi session file (JSONL, format version 3), so nibble reads it like any pi session.
 
-import { appendFile, mkdir, readdir, readFile, rename, truncate } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rename, stat, truncate } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { INPUT_ENTRY, saidParts } from "@earendil-works/pi-roam/v1/harness";
@@ -23,8 +23,9 @@ function linesOf(entry: EntryRecord): Line[] {
 		const typed = message.role === "user" && entry.kind === INPUT_ENTRY ? message.content : undefined;
 		return {
 			type: "message",
-			// The entry's id is what a later worker reads back to know where this one left off.
-			id: `${entry.id}.${index}`,
+			// A later worker reads the last id back to know where this one left off: only an entry's last message has the
+			// entry's own id, so an entry cut short by a crash shows.
+			id: index === messages.length - 1 ? `${entry.id}` : `${entry.id}.${index}`,
 			timestamp: new Date(message.timestamp).toISOString(),
 			message: Array.isArray(typed) ? { ...message, content: saidParts(typed, entry) } : message,
 		};
@@ -38,6 +39,7 @@ export class Transcript {
 	#path: string | undefined;
 	#parent: string | null = null;
 	#through = 0;
+	#size = 0;
 
 	private constructor(dir: string, id: string) {
 		this.#dir = dir;
@@ -57,17 +59,34 @@ export class Transcript {
 		if (name === undefined) return transcript;
 		const path = join(dir, name);
 		const bytes = await readFile(path);
-		// A crash can leave half a line at the end: drop it, and its entry is written again.
-		const whole = bytes.lastIndexOf(0x0a) + 1;
-		if (whole < bytes.length) await truncate(path, whole);
-		if (whole === 0) return transcript;
-		const last = JSON.parse(bytes.subarray(bytes.lastIndexOf(0x0a, whole - 2) + 1, whole).toString());
+		// A crash can leave half a line, or part of an entry, at the end: drop it, and the entry is written again.
+		let end = bytes.lastIndexOf(0x0a) + 1;
+		let last: { type: string; id: string } | undefined;
+		while (end > 0) {
+			const start = end < 2 ? 0 : bytes.lastIndexOf(0x0a, end - 2) + 1;
+			last = JSON.parse(bytes.subarray(start, end).toString()) as { type: string; id: string };
+			if (last.type !== "message" || !last.id.includes(".")) break;
+			end = start;
+		}
+		if (end < bytes.length) await truncate(path, end);
+		if (end === 0) return transcript;
 		transcript.#path = path;
-		if (last.type === "message") {
+		transcript.#size = end;
+		if (last?.type === "message") {
 			transcript.#parent = last.id;
-			transcript.#through = Number.parseInt(last.id, 10);
+			transcript.#through = Number(last.id);
 		}
 		return transcript;
+	}
+
+	/** Whether the file is still as this left it: a restored backup or a deletion changes it under an open worker. */
+	async unchanged(): Promise<boolean> {
+		if (this.#path === undefined) return true;
+		const found = await stat(this.#path).catch((error: NodeJS.ErrnoException) => {
+			if (error.code === "ENOENT") return undefined;
+			throw error;
+		});
+		return found?.size === this.#size;
 	}
 
 	/** Sets the file aside (`.bak`, never deleted): its conversation went back to before what the file holds. */
@@ -76,6 +95,7 @@ export class Transcript {
 		this.#path = undefined;
 		this.#parent = null;
 		this.#through = 0;
+		this.#size = 0;
 	}
 
 	/** Appends `entries`, in order. The file is made at the first message, working in `cwd`. */
@@ -91,7 +111,11 @@ export class Transcript {
 			lines.push(JSON.stringify({ ...line, parentId: parent }));
 			parent = line.id;
 		}
-		if (path !== undefined && lines.length > 0) await appendFile(path, `${lines.join("\n")}\n`, { mode: 0o600 });
+		if (path !== undefined && lines.length > 0) {
+			const text = `${lines.join("\n")}\n`;
+			await appendFile(path, text, { mode: 0o600 });
+			this.#size += Buffer.byteLength(text);
+		}
 		this.#path = path;
 		this.#parent = parent;
 		this.#through = entries.at(-1)?.id ?? this.#through;

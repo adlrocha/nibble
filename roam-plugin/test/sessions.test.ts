@@ -1,6 +1,6 @@
 // A real Pi Roam server and session worker with a scripted model: what lands in nibble's sessions folder.
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
@@ -99,8 +99,33 @@ it("goes on in the same file after a restart, without repeating or losing a mess
 	await ask("One?", "First.");
 	await holds(["user: One?", "assistant: First."]);
 	// What a crash in the middle of a write leaves behind.
-	appendFileSync(file(), '{"type":"message","id":"99');
+	appendFileSync(file(), '{"type":"message","id":"99.0"}\n{"type":"message","id":"99');
 	await h!.restart(context);
+	await ask("Two?", "Second.");
+	await holds(["user: One?", "assistant: First.", "user: Two?", "assistant: Second."]);
+});
+
+it("fills the gap when a backup restore puts an older copy back under an open session", async () => {
+	await ask("One?", "First.");
+	await holds(["user: One?", "assistant: First."]);
+	const older = readFileSync(file(), "utf8");
+	await ask("Two?", "Second.");
+	await holds(["user: One?", "assistant: First.", "user: Two?", "assistant: Second."]);
+	writeFileSync(file(), older);
+	await ask("Three?", "Third.");
+	await holds([
+		...["user: One?", "assistant: First.", "user: Two?", "assistant: Second."],
+		...["user: Three?", "assistant: Third."],
+	]);
+});
+
+it("keeps copying after a failed write", async () => {
+	const root = join(home, ".nibble");
+	rmSync(root, { recursive: true, force: true });
+	writeFileSync(root, "in the way");
+	await ask("One?", "First.");
+	await delay(200);
+	rmSync(root);
 	await ask("Two?", "Second.");
 	await holds(["user: One?", "assistant: First.", "user: Two?", "assistant: Second."]);
 });

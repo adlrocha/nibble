@@ -513,16 +513,23 @@ pub fn find_session_by_id(id: &str) -> Option<SessionInfo> {
 
 /// All sessions whose ID starts with `prefix` (exact or short ID).
 /// Used to resolve short IDs unambiguously instead of silently picking one.
+///
+/// A Pi Roam subagent's ID is its session's ID plus a suffix, so when one
+/// match's ID starts all the others, that session is the one meant.
 pub fn find_sessions_by_prefix(prefix: &str) -> Vec<SessionInfo> {
-    let mut out = Vec::new();
-    if let Ok(sessions) = list_all_sessions() {
-        for s in sessions {
-            if s.session_id.starts_with(prefix) {
-                out.push(s);
-            }
-        }
+    find_sessions_by_prefix_with_home(prefix, dirs::home_dir().unwrap_or_default().as_ref())
+}
+
+fn find_sessions_by_prefix_with_home(prefix: &str, home: &Path) -> Vec<SessionInfo> {
+    let mut out = list_all_sessions_with_home(home).unwrap_or_default();
+    out.retain(|s| s.session_id.starts_with(prefix));
+    let parent = out
+        .iter()
+        .position(|p| out.iter().all(|s| s.session_id.starts_with(&p.session_id)));
+    match parent {
+        Some(i) => vec![out.swap_remove(i)],
+        None => out,
     }
-    out
 }
 
 fn find_session_by_id_with_home(id: &str, home: &std::path::Path) -> Option<SessionInfo> {
@@ -1469,6 +1476,13 @@ mod tests {
 
         let session = find_session_by_id_with_home("01a2aed5", home.path()).unwrap();
         assert_eq!(session.agent, "roam");
+        // A subagent's file next to it doesn't make the session ambiguous.
+        write_temp_file(&dir, &format!("2026-12-25T20-14-00-000Z_{id}-42.jsonl"), "");
+        for prefix in ["01a2aed5", id] {
+            let found = find_sessions_by_prefix_with_home(prefix, home.path());
+            let ids: Vec<&str> = found.iter().map(|s| s.session_id.as_str()).collect();
+            assert_eq!(ids, [id]);
+        }
         assert_eq!(session.session_id, id);
         assert_eq!(session.workspace.as_deref(), Some("/home/u/work"));
         assert_eq!(generate_title(&session), "Where is the key?");
