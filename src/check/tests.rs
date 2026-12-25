@@ -247,13 +247,15 @@ fn a_review_waits_until_another_one_on_this_machine_finishes() {
         // The checks don't need the provider, so they finish while the review waits.
         let log = setup.work().join(".git/nibble/check/build.log");
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !log.exists() {
-            assert!(Instant::now() < deadline, "the checks never ran");
+        while !log.exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
         thread::sleep(TURN_POLL);
-        assert!(setup.reviewed().is_empty(), "it did not wait");
+        let (ran, waited) = (log.exists(), setup.reviewed().is_empty());
+        // Freed before any assertion: a panic would wait for the check, and that for a place.
         others.pop();
+        assert!(ran, "the checks never ran");
+        assert!(waited, "the review did not wait");
         check.join().unwrap()
     });
     assert_eq!(code, DONE);
