@@ -64,12 +64,12 @@ pub struct UsageRecord {
     pub reported_cost_usd: f64,
 }
 
-/// All pi-family session roots (pi + omp, a fork with an identical layout).
+/// The session roots of every agent that writes pi's format.
 pub fn sessions_roots() -> Vec<PathBuf> {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    [".pi", ".omp"]
-        .iter()
-        .map(|d| PathBuf::from(&home).join(d).join("agent").join("sessions"))
+    crate::session::pi_format_roots(std::path::Path::new(&home))
+        .into_iter()
+        .map(|(_, root)| root)
         .collect()
 }
 

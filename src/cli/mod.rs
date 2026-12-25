@@ -883,7 +883,7 @@ pub enum MemoryAction {
 pub enum SessionAction {
     /// List all discoverable sessions across agents (browser-history style)
     List {
-        /// Filter by agent type: claude, pi, hermes
+        /// Filter by agent type: claude, pi, omp, roam
         #[arg(short, long)]
         agent: Option<String>,
         /// Filter by repo: paths (".", "~", relative) resolve like other commands

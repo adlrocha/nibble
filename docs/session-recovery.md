@@ -13,6 +13,7 @@ every sandbox, so they survive container stops, host reboots, and crashes:
 | pi | `~/.pi/agent/sessions/<slug>/<timestamp>_<session-id>.jsonl` |
 | omp (oh-my-pi) | `~/.omp/agent/sessions/<slug>/<timestamp>_<session-id>.jsonl` |
 | Claude Code | `~/.claude/projects/<slug>/<session-id>.jsonl` |
+| Pi Roam (a copy) | `~/.nibble/sessions/roam/<session-id>/<timestamp>_<session-id>.jsonl` |
 
 `<slug>` is the container working directory with `/` replaced by `--` and
 wrapped in dashes (e.g. `/nibble` → `--nibble--`).
@@ -22,6 +23,23 @@ wrapped in dashes (e.g. `/nibble` → `--nibble--`).
 storage maintenance (`omp gc`) is manual-only (dry-run unless `--apply`) and
 *archives* cold sessions to `.jsonl.gz` instead of deleting them — nibble
 reads those archives transparently, and resumes them by session ID.
+
+### Pi Roam sessions
+
+Pi Roam keeps its sessions in databases of its own. When `pi-roam` is
+installed, `install.sh` adds a plugin (`roam-plugin/`) that copies each
+conversation to the folder above, in pi's session format, as it happens. So
+`nibble session` lists, searches and reads them (`--agent roam`), `nibble web`
+and `nibble usage` count them, and every backup includes them.
+
+- A subagent's conversation gets a file of its own next to its session's,
+  named `<session-id>-<conversation>`.
+- Copying runs while a session is open. A session from before the plugin was
+  installed is copied when it is next opened.
+- The copy is one-way. Continue a session in Pi Roam, or start a pi session
+  from it with the `pi --fork` command that `nibble session info` prints.
+  Restoring a nibble backup brings back the copies, not Pi Roam itself.
+- Deleting a session in Pi Roam keeps its copy.
 
 ## How nibble knows which session belongs to a sandbox
 

@@ -490,6 +490,32 @@ if [ ! -d "$HOME/.pi" ]; then
     warn "  (will be installed automatically when you spawn a Pi sandbox)"
 fi
 
+# ── 4b-roam. Pi Roam plugin ───────────────────────────────────────────────────
+# Copies every Pi Roam conversation to ~/.nibble/sessions/roam, where nibble
+# searches and backs up sessions. Every Pi of this machine loads the plugins in
+# this folder. Pi Roam's agents get nibble's skills too, so they can search
+# past sessions and memory.
+ROAM_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/pi"
+if command -v pi-roam &>/dev/null; then
+    mkdir -p "$ROAM_CONFIG_DIR/plugins"
+    rm -rf "$ROAM_CONFIG_DIR/plugins/nibble-sessions"
+    cp -r "$REPO_DIR/roam-plugin/plugin" "$ROAM_CONFIG_DIR/plugins/nibble-sessions"
+    ok "pi roam plugin: nibble-sessions → $ROAM_CONFIG_DIR/plugins/"
+    # The agents read skills from ~/.config/pi whatever XDG_CONFIG_HOME says.
+    if [ ! -e "$HOME/.config/pi/skills" ] && [ ! -L "$HOME/.config/pi/skills" ]; then
+        mkdir -p "$HOME/.config/pi"
+        ln -s "$NIBBLE_SKILLS_DIR" "$HOME/.config/pi/skills"
+        ok "pi roam skills: ~/.config/pi/skills → $NIBBLE_SKILLS_DIR"
+    fi
+    if pi-roam status &>/dev/null; then
+        if pi-roam apply >/dev/null; then
+            ok "pi roam: plugin applied to the running server"
+        else
+            warn "Pi Roam did not take the plugin; run: pi-roam apply"
+        fi
+    fi
+fi
+
 # ── 4b-ext. External Pi packages (npm/git) ───────────────────────────────────
 # Same delivery model as the local *.ts extensions above (host ~/.pi/agent is
 # bind-mounted into every sandbox), but these need `pi install`. Source of

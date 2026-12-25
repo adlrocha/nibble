@@ -41,6 +41,15 @@ grep -r "auth" ~/.nibble/memory/memories/
 nibble memory lessons --context "what you're working on"
 ```
 
+Memories and summaries hold what was worth keeping. For what was actually said,
+search the full transcripts of every agent's sessions (Claude Code, pi, omp and
+Pi Roam):
+
+```bash
+nibble session search "podman healthcheck" --repo . | cat   # ranked list
+nibble session read <session_id>                            # the whole session
+```
+
 ## Judgment: When to Read
 
 Search memory **before** starting any non-trivial task. Someone (possibly you in a
