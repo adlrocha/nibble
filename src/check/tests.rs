@@ -444,6 +444,19 @@ fn this_machine_can_name_its_own_models_and_each_gets_only_its_key() {
 }
 
 #[test]
+fn keys_are_read_under_the_names_pi_uses() {
+    for (model, name) in [
+        ("opencode-go/m", "OPENCODE_API_KEY"),
+        ("google/m", "GEMINI_API_KEY"),
+        ("moonshotai-cn/m", "MOONSHOT_API_KEY"),
+        ("vercel-ai-gateway/zai/m", "AI_GATEWAY_API_KEY"),
+        ("qwen-token-plan/m", "QWEN_TOKEN_PLAN_API_KEY"),
+    ] {
+        assert_eq!(key_name(model), name);
+    }
+}
+
+#[test]
 fn finished_lanes_survive_into_the_next_attempt_and_the_next_run() {
     let config = format!("[check]\nreview_fallback_model = \"opencode-go/second\"\n{STEPS}");
     let setup = Setup::new(&config, &[Err("overloaded"), Err("down"), Ok("lgtm")]);

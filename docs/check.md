@@ -80,7 +80,7 @@ Set `NIBBLE_REVIEW_MODELS` to review with other models than the repository's, su
 NIBBLE_REVIEW_MODELS=zai/glm-5.4,kimi-coding/k3.1-pro nibble check
 ```
 
-A model is written as `provider/model`, from pi's built-in list (`pi --list-models`). Models you added to pi's `models.json` don't work, because the reviewer doesn't read your pi settings. GitHub keeps using the models in the workflow.
+A model is written as `provider/model`, from pi's built-in list (`pi --list-models`). Providers that need more than a key, such as Azure, don't work. Models you added to pi's `models.json` don't work, because the reviewer doesn't read your pi settings. GitHub keeps using the models in the workflow.
 
 To answer a finding instead of fixing it, write the reason in the description file.
 

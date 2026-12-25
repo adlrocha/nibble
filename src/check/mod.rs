@@ -593,7 +593,6 @@ fn key_name(model: &str) -> String {
         "kimi-coding" => "KIMI_API_KEY".to_string(),
         "moonshotai" | "moonshotai-cn" => "MOONSHOT_API_KEY".to_string(),
         "google" => "GEMINI_API_KEY".to_string(),
-        "azure" => "AZURE_OPENAI_API_KEY".to_string(),
         "vercel-ai-gateway" => "AI_GATEWAY_API_KEY".to_string(),
         other => format!("{}_API_KEY", other.to_uppercase().replace('-', "_")),
     }
