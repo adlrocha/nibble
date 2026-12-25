@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,7 @@ pub(crate) fn cmd_check(args: &CheckArgs) -> Result<i32> {
     let check = Check {
         runner: &RealRunner,
         cache: crate::land::reviewers_dir()?,
+        turns: crate::land::turns_dir()?,
         env: &env,
         dir: std::env::current_dir().context("no current directory")?,
     };
@@ -73,6 +74,8 @@ struct Check<'a> {
     runner: &'a (dyn Runner + Sync),
     /// Built reviewers, shared with land.
     cache: PathBuf,
+    /// One lock per review that may run at once on this machine.
+    turns: PathBuf,
     env: &'a BTreeMap<String, String>,
     dir: PathBuf,
 }
@@ -251,8 +254,10 @@ impl Check<'_> {
             let reviewer = sender.clone();
             scope.spawn(move || {
                 let review = self
-                    .turn(|| drop(reviewer.send(Event::Queued)))
-                    .and_then(|_turn| self.review(target, config, args))
+                    .review(target, config, args, || {
+                        // As below: nobody listens once printing failed.
+                        let _ = reviewer.send(Event::Queued);
+                    })
                     .map_err(|error| format!("{error:#}"));
                 // The receiver only goes away when printing failed, and then nobody waits.
                 let _ = reviewer.send(Event::Review(review));
@@ -353,15 +358,15 @@ impl Check<'_> {
         }
     }
 
-    /// Waits for one of the machine's review places, held until the lock is dropped. The
-    /// system frees the place of a check that was killed.
+    /// Waits for one of the machine's review places. The reviewer holds it too, so killing
+    /// the check doesn't free a place whose review is still running.
     fn turn(&self, queued: impl FnOnce()) -> Result<InstanceLock> {
-        fs::create_dir_all(&self.cache)
-            .with_context(|| format!("failed to create {}", self.cache.display()))?;
+        fs::create_dir_all(&self.turns)
+            .with_context(|| format!("failed to create {}", self.turns.display()))?;
         let mut queued = Some(queued);
         loop {
             for place in 0..REVIEWS_AT_ONCE {
-                if let Some(turn) = try_lock_in(&self.cache, &format!("review-{place}"))? {
+                if let Some(turn) = try_lock_in(&self.turns, &format!("review-{place}"))? {
                     return Ok(turn);
                 }
             }
@@ -373,7 +378,13 @@ impl Check<'_> {
     }
 
     /// Reviews the commit with the reviewer CI would use, trying the second model if the first fails.
-    fn review(&self, target: &Target, config: &Config, args: &CheckArgs) -> Result<Review> {
+    fn review(
+        &self,
+        target: &Target,
+        config: &Config,
+        args: &CheckArgs,
+        queued: impl FnOnce(),
+    ) -> Result<Review> {
         let key = self
             .env
             .get(KEY_NAME)
@@ -386,6 +397,8 @@ impl Check<'_> {
         };
         let repo = github.repository(None)?;
         let script = github.reviewer(&repo, "review")?;
+        // Last, so that building the reviewer never holds a place.
+        let turn = Arc::new(self.turn(queued)?);
         let token = self
             .runner
             .run(&Invocation::new("gh", &["auth", "token"]))?;
@@ -459,6 +472,7 @@ impl Check<'_> {
                     program: node.clone(),
                     args: [command.as_slice(), flags].concat(),
                     stdin: None,
+                    lock: Some(Arc::clone(&turn)),
                     env: Env::Only(github.tool_env(&extra)),
                     dir: None,
                     timeout: REVIEW_TIMEOUT,

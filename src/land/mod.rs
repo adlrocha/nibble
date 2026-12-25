@@ -63,6 +63,11 @@ pub(crate) fn reviewers_dir() -> Result<PathBuf> {
     Ok(cache_dir()?.join("rules"))
 }
 
+/// Where `nibble check` keeps the locks that make reviews on this machine take turns.
+pub(crate) fn turns_dir() -> Result<PathBuf> {
+    Ok(cache_dir()?.join("turns"))
+}
+
 /// Entry point for `nibble land`; returns the process exit code.
 pub(crate) fn cmd_land(action: LandAction) -> Result<i32> {
     let env: BTreeMap<String, String> = std::env::vars().collect();
