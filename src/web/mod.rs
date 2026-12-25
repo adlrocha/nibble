@@ -41,10 +41,7 @@ impl Default for WebConfig {
             token: std::env::var("NIBBLE_WEB_TOKEN")
                 .ok()
                 .filter(|t| !t.is_empty()),
-            sessions_roots: [".pi", ".omp"]
-                .iter()
-                .map(|d| PathBuf::from(&home).join(d).join("agent").join("sessions"))
-                .collect(),
+            sessions_roots: crate::usage::pi_log::sessions_roots(),
             db_path: PathBuf::from(&home).join(".nibble/tasks.db"),
         }
     }

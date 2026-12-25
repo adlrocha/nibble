@@ -200,6 +200,18 @@ for ext_dir in "$HOME/.nibble/extensions" "$HOME/.pi/agent/extensions" "$HOME/.o
         fi
     done
 done
+# ── 7c. Remove the Pi Roam plugin ─────────────────────────────────────────────
+# The sessions it copied stay in ~/.nibble/sessions, like every other session.
+ROAM_PLUGIN="${XDG_CONFIG_HOME:-$HOME/.config}/pi/plugins/nibble-sessions"
+if [ -d "$ROAM_PLUGIN" ]; then
+    rm -rf "$ROAM_PLUGIN"
+    ok "Removed $ROAM_PLUGIN"
+fi
+if [ "$(readlink "$HOME/.config/pi/skills" 2>/dev/null)" = "$HOME/.nibble/skills" ]; then
+    rm -f "$HOME/.config/pi/skills"
+    ok "Removed ~/.config/pi/skills"
+fi
+
 # ── 8. Remove agents panel integration ───────────────────────────────────────
 # Until this version nibble fed Omarchy's agents bar panel from its own
 # collectors (nibble-agent-usage, nibble-market) and a clone of the panel

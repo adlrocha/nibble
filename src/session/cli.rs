@@ -314,6 +314,9 @@ pub(crate) fn print_session_info(s: &session::SessionInfo) {
     let resume_cmd = match s.agent.as_str() {
         "claude" => format!("claude --resume {}", s.session_id),
         "omp" => format!("omp --resume {}", s.session_id),
+        // The transcript is a copy that Pi Roam's plugin keeps writing to, so
+        // pi continues from a fork of it, never in the file itself.
+        "roam" => format!("pi --fork {}", s.path.display()),
         _ => format!("pi --session {}", s.session_id),
     };
 

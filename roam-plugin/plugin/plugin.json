@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "nibble.sessions",
+	"version": "0.1.0",
+	"title": "Nibble sessions",
+	"description": "Keeps a copy of every conversation where nibble searches and backs up sessions.",
+	"icon": "search"
+}

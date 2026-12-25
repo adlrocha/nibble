@@ -1,0 +1,106 @@
+// A real Pi Roam server and session worker with a scripted model: what lands in nibble's sessions folder.
+import assert from "node:assert/strict";
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import {
+	TEST_MODEL_PROVIDER,
+	type TestHarness,
+	type TestServer,
+	testHarness,
+	testServer,
+} from "@earendil-works/pi-roam/v1/testing";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-roam/v1/worker";
+
+const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
+const realHome = process.env.HOME;
+
+let home: string;
+let t: TestServer | undefined;
+let h: TestHarness | undefined;
+beforeEach(async () => {
+	home = mkdtempSync(join(tmpdir(), "nibble-roam-"));
+	process.env.HOME = home;
+	t = await testServer({ plugins: [ROOT, TEST_MODEL_PROVIDER] }, context);
+	h = await testHarness(t, { plugins: [ROOT] }, context);
+});
+afterEach(async () => {
+	try {
+		await h?.close(context);
+	} finally {
+		await t?.close(context);
+		h = undefined;
+		t = undefined;
+		process.env.HOME = realHome;
+		rmSync(home, { recursive: true, force: true });
+	}
+});
+
+type Line = {
+	type: string;
+	id: string;
+	parentId?: string | null;
+	message?: { role: string; content: { type: string; text?: string }[] };
+};
+
+function file(): string {
+	const root = join(home, ".nibble", "sessions", "roam");
+	const files = readdirSync(root, { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".jsonl"));
+	assert.equal(files.length, 1, files.join(", "));
+	return join(root, files[0]!);
+}
+
+const lines = (): Line[] =>
+	readFileSync(file(), "utf8")
+		.trimEnd()
+		.split("\n")
+		.map((line) => JSON.parse(line));
+
+const said = (): string[] =>
+	lines()
+		.filter((line) => line.type === "message")
+		.map((line) => `${line.message!.role}: ${line.message!.content.map((part) => part.text ?? "").join("")}`);
+
+/** Waits until the copy, which follows the conversation, holds `expected`. */
+async function holds(expected: string[]): Promise<void> {
+	let last: unknown;
+	for (let tries = 0; tries < 100; tries++) {
+		try {
+			assert.deepEqual(said(), expected);
+			return;
+		} catch (error) {
+			last = error;
+			await delay(50);
+		}
+	}
+	throw last;
+}
+
+async function ask(question: string, answer: string): Promise<void> {
+	h!.respond([fauxAssistantMessage([fauxText(answer)])]);
+	assert.equal((await h!.ask(question, context)).status, "done");
+}
+
+it("writes the conversation as a pi session named by the Pi Roam session", async () => {
+	await ask("Where is the key?", "Under the mat.");
+	await holds(["user: Where is the key?", "assistant: Under the mat."]);
+	const [header, first, second] = lines();
+	assert.equal(header!.type, "session");
+	assert.ok(file().endsWith(`_${header!.id}.jsonl`));
+	assert.equal(first!.parentId, null);
+	assert.equal(second!.parentId, first!.id);
+});
+
+it("goes on in the same file after a restart, without repeating or losing a message", async () => {
+	await ask("One?", "First.");
+	await holds(["user: One?", "assistant: First."]);
+	// What a crash in the middle of a write leaves behind.
+	appendFileSync(file(), '{"type":"message","id":"99');
+	await h!.restart(context);
+	await ask("Two?", "Second.");
+	await holds(["user: One?", "assistant: First.", "user: Two?", "assistant: Second."]);
+});

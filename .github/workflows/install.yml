@@ -39,6 +39,17 @@ jobs:
       - name: Claude Code hook tests
         run: tests/claude_hooks_test.sh
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.15.1'
+
+      - name: Pi Roam plugin checks and tests
+        working-directory: roam-plugin
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
+
       # The one-command install (`curl … | bash`), fetching this commit: it
       # clones into ~/.local/share/nibble/src and runs that checkout's
       # install.sh, so the whole installer runs too.
