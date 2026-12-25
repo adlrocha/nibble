@@ -72,10 +72,20 @@ The first review of a branch covers all of it. After that, one reviewer reads on
 
 The whole branch is reviewed again when you pass `--full`, when the base is another one, when git can't compare the two commits, or when the change since is over 80,000 characters. A pinned nibble-review older than v1.4.0 can't follow up, so it always reviews everything; `nibble sdlc install` moves the pin. The full review on GitHub is still the last gate.
 
+### Models on your machine
+
+Set `NIBBLE_REVIEW_MODELS` to review with other models than the repository's, such as those of another subscription. They are tried in order until one gives a review:
+
+```bash
+NIBBLE_REVIEW_MODELS=zai/glm-5.4,kimi-coding/k3.1-pro nibble check
+```
+
+A model is written as `provider/model`, from pi's built-in list (`pi --list-models`). Models you added to pi's `models.json` don't work, because the reviewer doesn't read your pi settings. GitHub keeps using the models in the workflow.
+
 To answer a finding instead of fixing it, write the reason in the description file.
 
 ## Requirements
 
 - An authenticated `gh`, to find the repository and read the issues the description closes.
 - Node.js and npm, to build the pinned reviewer the first time and run it. nibble-review's `package.json` says which Node.js version it needs.
-- `OPENCODE_API_KEY`. The reviewer gets that key, your `gh` token to read issues, and basics such as `PATH` and proxy settings. Its home is a temporary folder, so it isn't pointed at the credentials in yours. The token is your own and can write; the reviewer refuses every write in a local review. It never writes to GitHub.
+- The key of each model's provider: `OPENCODE_API_KEY` for `opencode-go`, `ZAI_API_KEY` for `zai`, `KIMI_API_KEY` for `kimi-coding`. A model without its key is skipped. The reviewer gets only the key of the model it runs, your `gh` token to read issues, and basics such as `PATH` and proxy settings. Its home is a temporary folder, so it isn't pointed at the credentials in yours. The token is your own and can write; the reviewer refuses every write in a local review. It never writes to GitHub.

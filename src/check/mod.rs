@@ -34,7 +34,10 @@ const DONE: i32 = 0;
 const KEEP_WORKING: i32 = 11;
 
 const CONFIG_PATH: &str = ".nibble/sdlc.toml";
+/// The key of the reviewer's own default model.
 const KEY_NAME: &str = "OPENCODE_API_KEY";
+/// Models for every review on this machine, first to last, instead of the repository's.
+const MODELS_NAME: &str = "NIBBLE_REVIEW_MODELS";
 /// The version of nibble-review's local report this nibble reads.
 const REVIEW_VERSION: u32 = 1;
 /// The time one model gets, as in the action.
@@ -377,7 +380,37 @@ impl Check<'_> {
         }
     }
 
-    /// Reviews the commit with the reviewer CI would use, trying the second model if the first fails.
+    /// The models to try, in order. `None` is the reviewer's own default.
+    fn models(&self, config: &Config) -> Vec<Option<String>> {
+        let own: Vec<Option<String>> = self
+            .env
+            .get(MODELS_NAME)
+            .into_iter()
+            .flat_map(|models| models.split(','))
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(|model| Some(model.to_string()))
+            .collect();
+        if !own.is_empty() {
+            return own;
+        }
+        std::iter::once(config.review_model.clone())
+            .chain(config.review_fallback_model.clone().map(Some))
+            .collect()
+    }
+
+    /// The variable that holds the key of a model's provider, and the key.
+    fn key(&self, model: Option<&str>) -> Result<(String, &str)> {
+        let name = model.map_or_else(|| KEY_NAME.to_string(), key_name);
+        let key = self
+            .env
+            .get(&name)
+            .filter(|key| !key.trim().is_empty())
+            .with_context(|| format!("set {name} to review locally"))?;
+        Ok((name, key))
+    }
+
+    /// Reviews the commit with the reviewer CI would use, trying the next model if one fails.
     fn review(
         &self,
         target: &Target,
@@ -385,11 +418,16 @@ impl Check<'_> {
         args: &CheckArgs,
         queued: impl FnOnce(),
     ) -> Result<Review> {
-        let key = self
-            .env
-            .get(KEY_NAME)
-            .filter(|key| !key.trim().is_empty())
-            .with_context(|| format!("set {KEY_NAME} to review locally"))?;
+        let models = self.models(config);
+        // Before the slow part, when no model could run at all.
+        if let Some(error) = models
+            .iter()
+            .map(|model| self.key(model.as_deref()).err())
+            .collect::<Option<Vec<_>>>()
+            .and_then(|errors| errors.into_iter().next())
+        {
+            return Err(error);
+        }
         let github = GitHub {
             runner: self.runner,
             cache: self.cache.clone(),
@@ -455,10 +493,12 @@ impl Check<'_> {
         // The reviewer signs these, uses them only for the same commit and description,
         // and this command drops them once a review is done.
         let lanes = target.lanes.display().to_string();
-        let attempt = |model: Option<&String>| {
+        let attempt = |model: Option<&str>| {
+            let (key_name, key) = self.key(model)?;
             let mut extra = vec![
                 ("GH_TOKEN", token.trim()),
-                (KEY_NAME, key.as_str()),
+                (key_name.as_str(), key),
+                ("API_KEY_ENV", key_name.as_str()),
                 ("NIBBLE_REVIEW_DEADLINE_SECONDS", REVIEW_DEADLINE_SECONDS),
                 ("NIBBLE_REVIEW_LANE_CACHE", lanes.as_str()),
                 ("HOME", home.as_str()),
@@ -485,17 +525,26 @@ impl Check<'_> {
             }?;
             Ok((read_review(&printed, &target.sha)?, printed))
         };
-        let (review, printed) = match (
-            attempt(config.review_model.as_ref()),
-            &config.review_fallback_model,
-        ) {
-            (Err(error), _) if is_unknown_option(&error, "--local") => {
-                bail!("{repo} pins a nibble-review that can't review locally; run `nibble sdlc install`")
+        let mut failures = Vec::new();
+        let mut done = None;
+        for model in &models {
+            match attempt(model.as_deref()) {
+                Ok(answer) => {
+                    done = Some(answer);
+                    break;
+                }
+                Err(error) if is_unknown_option(&error, "--local") => {
+                    bail!("{repo} pins a nibble-review that can't review locally; run `nibble sdlc install`")
+                }
+                Err(error) => failures.push(format!(
+                    "{}: {error:#}",
+                    model.as_deref().unwrap_or("the default model")
+                )),
             }
-            (Err(first), Some(fallback)) => attempt(Some(fallback))
-                .with_context(|| format!("the first model failed too: {first:#}")),
-            (result, _) => result,
-        }?;
+        }
+        let Some((review, printed)) = done else {
+            bail!("no model gave a review\n{}", failures.join("\n"))
+        };
         if let Err(error) = previous.save(&printed) {
             // The review itself is done; the next one continues from an older one or starts over.
             eprintln!("nibble check: this review can't be continued next time: {error:#}");
@@ -535,6 +584,17 @@ impl Check<'_> {
             _parent: parent,
             path,
         })
+    }
+}
+
+/// The variable pi reads a provider's key from, for a model written as `provider/model`.
+fn key_name(model: &str) -> String {
+    let provider = model.split('/').next().unwrap_or(model);
+    match provider {
+        "opencode-go" => KEY_NAME.to_string(),
+        "kimi-coding" => "KIMI_API_KEY".to_string(),
+        "google" => "GEMINI_API_KEY".to_string(),
+        other => format!("{}_API_KEY", other.to_uppercase().replace('-', "_")),
     }
 }
 
