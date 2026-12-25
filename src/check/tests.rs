@@ -119,7 +119,7 @@ impl Setup {
             env: BTreeMap::from(
                 [
                     ("PATH", "/bin"),
-                    (KEY_NAME, "key"),
+                    (OPENCODE_KEY_NAME, "key"),
                     ("AWS_SECRET_ACCESS_KEY", "other"),
                 ]
                 .map(|(name, value)| (name.to_string(), value.to_string())),
@@ -472,7 +472,7 @@ fn finished_lanes_survive_into_the_next_attempt_and_the_next_run() {
 fn a_review_that_cannot_run_fails_the_check_and_says_why() {
     let old = Setup::new(STEPS, &[Err("review_runner: unknown option '--local'")]);
     let mut keyless = Setup::new(STEPS, &[]);
-    keyless.env.remove(KEY_NAME);
+    keyless.env.remove(OPENCODE_KEY_NAME);
     let unknown = Setup::new(STEPS, &[Ok("maybe")]);
     for (setup, message) in [
         (old, "nibble sdlc install"),

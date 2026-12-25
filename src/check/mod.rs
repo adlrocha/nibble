@@ -35,7 +35,7 @@ const KEEP_WORKING: i32 = 11;
 
 const CONFIG_PATH: &str = ".nibble/sdlc.toml";
 /// The key of the reviewer's own default model.
-const KEY_NAME: &str = "OPENCODE_API_KEY";
+const OPENCODE_KEY_NAME: &str = "OPENCODE_API_KEY";
 /// Models for every review on this machine, first to last, instead of the repository's.
 const MODELS_NAME: &str = "NIBBLE_REVIEW_MODELS";
 /// The version of nibble-review's local report this nibble reads.
@@ -401,7 +401,7 @@ impl Check<'_> {
 
     /// The variable that holds the key of a model's provider, and the key.
     fn key(&self, model: Option<&str>) -> Result<(String, &str)> {
-        let name = model.map_or_else(|| KEY_NAME.to_string(), key_name);
+        let name = model.map_or_else(|| OPENCODE_KEY_NAME.to_string(), key_name);
         let key = self
             .env
             .get(&name)
@@ -420,13 +420,11 @@ impl Check<'_> {
     ) -> Result<Review> {
         let models = self.models(config);
         // Before the slow part, when no model could run at all.
-        if let Some(error) = models
+        if models
             .iter()
-            .map(|model| self.key(model.as_deref()).err())
-            .collect::<Option<Vec<_>>>()
-            .and_then(|errors| errors.into_iter().next())
+            .all(|model| self.key(model.as_deref()).is_err())
         {
-            return Err(error);
+            self.key(models[0].as_deref())?;
         }
         let github = GitHub {
             runner: self.runner,
@@ -591,9 +589,12 @@ impl Check<'_> {
 fn key_name(model: &str) -> String {
     let provider = model.split('/').next().unwrap_or(model);
     match provider {
-        "opencode-go" => KEY_NAME.to_string(),
+        "opencode-go" => OPENCODE_KEY_NAME.to_string(),
         "kimi-coding" => "KIMI_API_KEY".to_string(),
+        "moonshotai" | "moonshotai-cn" => "MOONSHOT_API_KEY".to_string(),
         "google" => "GEMINI_API_KEY".to_string(),
+        "azure" => "AZURE_OPENAI_API_KEY".to_string(),
+        "vercel-ai-gateway" => "AI_GATEWAY_API_KEY".to_string(),
         other => format!("{}_API_KEY", other.to_uppercase().replace('-', "_")),
     }
 }
