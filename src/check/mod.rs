@@ -534,10 +534,15 @@ impl Check<'_> {
                 Err(error) if is_unknown_option(&error, "--local") => {
                     bail!("{repo} pins a nibble-review that can't review locally; run `nibble sdlc install`")
                 }
-                Err(error) => failures.push(format!(
-                    "{}: {error:#}",
-                    model.as_deref().unwrap_or("the default model")
-                )),
+                Err(error) => {
+                    let failure = format!(
+                        "{}: {error:#}",
+                        model.as_deref().unwrap_or("the default model")
+                    );
+                    // Said even when a later model reviews, so a broken one is noticed.
+                    eprintln!("nibble check: no review from {failure}");
+                    failures.push(failure);
+                }
             }
         }
         let Some((review, printed)) = done else {
