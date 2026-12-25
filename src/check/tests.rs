@@ -30,6 +30,7 @@ impl Runner for Fake {
             "gh" => Ok(format!("  uses: adlrocha/nibble-review@{PIN} # v1")),
             "node" if line.starts_with("-p") => Ok("node\n".to_string()),
             "node" => {
+                assert!(invocation.lock.is_some(), "the reviewer holds no place");
                 let workspace = PathBuf::from(value(invocation, "--workspace"));
                 let previous = line.contains("--previous").then(|| {
                     let text = fs::read_to_string(value(invocation, "--previous")).unwrap();
