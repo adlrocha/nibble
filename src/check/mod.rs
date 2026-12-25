@@ -16,7 +16,7 @@ mod tests;
 use crate::cli::CheckArgs;
 use crate::land::github::GitHub;
 use crate::land::run::{Env, Invocation, RealRunner, Runner, TimedOut};
-use crate::lock::try_lock_in;
+use crate::lock::{try_lock_in, InstanceLock};
 use anyhow::{bail, Context, Result};
 use config::{Config, Step};
 use previous::Previous;
@@ -43,6 +43,12 @@ const REVIEW_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const REVIEW_DEADLINE_SECONDS: &str = "1740";
 /// Fetching a large base may be slow.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Reviews that run at once on this machine, whatever the repository. The model provider
+/// limits requests per account: two reviews fit with short waits, and four made it turn
+/// agents away until their review failed.
+const REVIEWS_AT_ONCE: usize = 2;
+/// How often a waiting review looks for a free place.
+const TURN_POLL: Duration = Duration::from_millis(500);
 /// Sends everything a step prints to its log, then runs it.
 const STEP_PRELUDE: &str = "exec >\"$NIBBLE_CHECK_LOG\" 2>&1\n";
 
@@ -104,8 +110,10 @@ impl Drop for Worktree<'_> {
     }
 }
 
-/// What finishes while a check runs.
+/// What happens while a check runs.
 enum Event {
+    /// Other reviews hold every place.
+    Queued,
     Step(usize, StepResult),
     Review(Result<Review, String>),
 }
@@ -243,7 +251,8 @@ impl Check<'_> {
             let reviewer = sender.clone();
             scope.spawn(move || {
                 let review = self
-                    .review(target, config, args)
+                    .turn(|| drop(reviewer.send(Event::Queued)))
+                    .and_then(|_turn| self.review(target, config, args))
                     .map_err(|error| format!("{error:#}"));
                 // The receiver only goes away when printing failed, and then nobody waits.
                 let _ = reviewer.send(Event::Review(review));
@@ -296,6 +305,9 @@ impl Check<'_> {
                         passed.insert(&config.steps[index].name, result.outcome == Outcome::Passed);
                         results[index] = Some(result);
                     }
+                    Event::Queued => {
+                        writeln!(out, "- nibble-review: waiting for another review to finish")?;
+                    }
                     Event::Review(result) => {
                         let label = result
                             .as_ref()
@@ -338,6 +350,25 @@ impl Check<'_> {
             },
             took: started.elapsed(),
             log,
+        }
+    }
+
+    /// Waits for one of the machine's review places, held until the lock is dropped. The
+    /// system frees the place of a check that was killed.
+    fn turn(&self, queued: impl FnOnce()) -> Result<InstanceLock> {
+        fs::create_dir_all(&self.cache)
+            .with_context(|| format!("failed to create {}", self.cache.display()))?;
+        let mut queued = Some(queued);
+        loop {
+            for place in 0..REVIEWS_AT_ONCE {
+                if let Some(turn) = try_lock_in(&self.cache, &format!("review-{place}"))? {
+                    return Ok(turn);
+                }
+            }
+            if let Some(queued) = queued.take() {
+                queued();
+            }
+            thread::sleep(TURN_POLL);
         }
     }
 

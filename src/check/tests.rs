@@ -230,6 +230,29 @@ fn independent_steps_run_at_the_same_time() {
 }
 
 #[test]
+fn a_review_waits_until_another_one_on_this_machine_finishes() {
+    let setup = Setup::new(STEPS, &[Ok("lgtm")]);
+    let cache = setup.home.path().join("cache");
+    let mut others: Vec<_> = (0..REVIEWS_AT_ONCE)
+        .map(|place| try_lock_in(&cache, &format!("review-{place}")).unwrap())
+        .collect();
+    let (code, out, _) = thread::scope(|scope| {
+        let check = scope.spawn(|| setup.run().unwrap());
+        // The checks don't need the provider, so they finish while the review waits.
+        let log = setup.work().join(".git/nibble/check/build.log");
+        while !log.exists() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(TURN_POLL);
+        assert!(setup.reviewed().is_empty(), "it did not wait");
+        others.pop();
+        check.join().unwrap()
+    });
+    assert_eq!(code, DONE);
+    assert!(out.contains("nibble-review: waiting for another"), "{out}");
+}
+
+#[test]
 fn requested_changes_fail_the_check() {
     for (verdict, label) in [
         ("request-changes", "CHANGES REQUESTED, 2 open"),
