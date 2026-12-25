@@ -1,12 +1,13 @@
 //! Runs external programs with a timeout, so tests can stand in for all of them.
 
+use crate::lock::InstanceLock;
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,11 +41,13 @@ pub(crate) enum Env {
 }
 
 /// One program to run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct Invocation {
     pub program: String,
     pub args: Vec<String>,
     pub stdin: Option<String>,
+    /// A lock to keep until the program has exited. It takes the place of `stdin`.
+    pub lock: Option<Arc<InstanceLock>>,
     pub env: Env,
     pub dir: Option<PathBuf>,
     pub timeout: Duration,
@@ -57,6 +60,7 @@ impl Invocation {
             program: program.to_string(),
             args: args.iter().map(|arg| (*arg).to_string()).collect(),
             stdin: None,
+            lock: None,
             env: Env::Inherit(BTreeMap::new()),
             dir: None,
             timeout: SHORT,
@@ -78,10 +82,10 @@ impl Runner for RealRunner {
         let mut command = Command::new(name);
         command
             .args(&invocation.args)
-            .stdin(if invocation.stdin.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
+            .stdin(match (&invocation.lock, &invocation.stdin) {
+                (Some(lock), _) => lock.as_stdin()?,
+                (None, Some(_)) => Stdio::piped(),
+                (None, None) => Stdio::null(),
             })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

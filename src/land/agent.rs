@@ -134,6 +134,7 @@ impl Agent {
             program: self.program.clone(),
             args,
             stdin: Some(prompt),
+            lock: None,
             env: Env::Only(
                 judge_env(env, self.kind)
                     .into_iter()

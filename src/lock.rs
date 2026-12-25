@@ -1,13 +1,23 @@
 //! Single-instance locks: an exclusive `flock` on a file, released by the
 //! kernel when the holder exits (crashes included). Used by the `nibble mux`
-//! watcher (one per session) and the `nibble rc` daemon (one per machine).
+//! watcher (one per session), the `nibble rc` daemon (one per machine) and
+//! `nibble check` (one per checkout, and a few reviews per machine).
 
 use anyhow::{Context, Result};
 use std::path::Path;
 
 /// Holds an exclusive lock for as long as it lives.
 pub(crate) struct InstanceLock {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+impl InstanceLock {
+    /// The locked file, always empty, as a program's standard input. The lock then lasts
+    /// until that program has exited too, even when this process is killed first.
+    pub(crate) fn as_stdin(&self) -> Result<std::process::Stdio> {
+        let file = self.file.try_clone().context("failed to share the lock")?;
+        Ok(file.into())
+    }
 }
 
 /// Take `<dir>/<name>.lock` exclusively; `None` when another process
@@ -28,6 +38,7 @@ fn flock_in(dir: &Path, name: &str, op: libc::c_int) -> Result<Option<InstanceLo
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(&path)
         .with_context(|| format!("failed to open {}", path.display()))?;
@@ -40,7 +51,7 @@ fn flock_in(dir: &Path, name: &str, op: libc::c_int) -> Result<Option<InstanceLo
         }
         return Err(anyhow::Error::new(err).context("failed to take the lock"));
     }
-    Ok(Some(InstanceLock { _file: file }))
+    Ok(Some(InstanceLock { file }))
 }
 
 #[cfg(test)]

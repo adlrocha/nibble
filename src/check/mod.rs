@@ -16,7 +16,7 @@ mod tests;
 use crate::cli::CheckArgs;
 use crate::land::github::GitHub;
 use crate::land::run::{Env, Invocation, RealRunner, Runner, TimedOut};
-use crate::lock::try_lock_in;
+use crate::lock::{try_lock_in, InstanceLock};
 use anyhow::{bail, Context, Result};
 use config::{Config, Step};
 use previous::Previous;
@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,12 @@ const REVIEW_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const REVIEW_DEADLINE_SECONDS: &str = "1740";
 /// Fetching a large base may be slow.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// Reviews that run at once on this machine, whatever the repository. The model provider
+/// limits requests per account: two reviews fit with short waits, and four made it turn
+/// agents away until their review failed.
+const REVIEWS_AT_ONCE: usize = 2;
+/// How often a waiting review looks for a free place.
+const TURN_POLL: Duration = Duration::from_millis(500);
 /// Sends everything a step prints to its log, then runs it.
 const STEP_PRELUDE: &str = "exec >\"$NIBBLE_CHECK_LOG\" 2>&1\n";
 
@@ -52,6 +58,7 @@ pub(crate) fn cmd_check(args: &CheckArgs) -> Result<i32> {
     let check = Check {
         runner: &RealRunner,
         cache: crate::land::reviewers_dir()?,
+        turns: crate::land::turns_dir()?,
         env: &env,
         dir: std::env::current_dir().context("no current directory")?,
     };
@@ -67,6 +74,8 @@ struct Check<'a> {
     runner: &'a (dyn Runner + Sync),
     /// Built reviewers, shared with land.
     cache: PathBuf,
+    /// One lock per review that may run at once on this machine.
+    turns: PathBuf,
     env: &'a BTreeMap<String, String>,
     dir: PathBuf,
 }
@@ -104,8 +113,10 @@ impl Drop for Worktree<'_> {
     }
 }
 
-/// What finishes while a check runs.
+/// What happens while a check runs.
 enum Event {
+    /// Other reviews hold every place.
+    Queued,
     Step(usize, StepResult),
     Review(Result<Review, String>),
 }
@@ -243,7 +254,10 @@ impl Check<'_> {
             let reviewer = sender.clone();
             scope.spawn(move || {
                 let review = self
-                    .review(target, config, args)
+                    .review(target, config, args, || {
+                        // As below: nobody listens once printing failed.
+                        let _ = reviewer.send(Event::Queued);
+                    })
                     .map_err(|error| format!("{error:#}"));
                 // The receiver only goes away when printing failed, and then nobody waits.
                 let _ = reviewer.send(Event::Review(review));
@@ -296,6 +310,9 @@ impl Check<'_> {
                         passed.insert(&config.steps[index].name, result.outcome == Outcome::Passed);
                         results[index] = Some(result);
                     }
+                    Event::Queued => {
+                        writeln!(out, "- nibble-review: waiting for another review to finish")?;
+                    }
                     Event::Review(result) => {
                         let label = result
                             .as_ref()
@@ -341,8 +358,33 @@ impl Check<'_> {
         }
     }
 
+    /// Waits for one of the machine's review places. The reviewer holds it too, so killing
+    /// the check doesn't free a place whose review is still running.
+    fn turn(&self, queued: impl FnOnce()) -> Result<InstanceLock> {
+        fs::create_dir_all(&self.turns)
+            .with_context(|| format!("failed to create {}", self.turns.display()))?;
+        let mut queued = Some(queued);
+        loop {
+            for place in 0..REVIEWS_AT_ONCE {
+                if let Some(turn) = try_lock_in(&self.turns, &format!("review-{place}"))? {
+                    return Ok(turn);
+                }
+            }
+            if let Some(queued) = queued.take() {
+                queued();
+            }
+            thread::sleep(TURN_POLL);
+        }
+    }
+
     /// Reviews the commit with the reviewer CI would use, trying the second model if the first fails.
-    fn review(&self, target: &Target, config: &Config, args: &CheckArgs) -> Result<Review> {
+    fn review(
+        &self,
+        target: &Target,
+        config: &Config,
+        args: &CheckArgs,
+        queued: impl FnOnce(),
+    ) -> Result<Review> {
         let key = self
             .env
             .get(KEY_NAME)
@@ -355,6 +397,8 @@ impl Check<'_> {
         };
         let repo = github.repository(None)?;
         let script = github.reviewer(&repo, "review")?;
+        // Last, so that building the reviewer never holds a place.
+        let turn = Arc::new(self.turn(queued)?);
         let token = self
             .runner
             .run(&Invocation::new("gh", &["auth", "token"]))?;
@@ -428,6 +472,7 @@ impl Check<'_> {
                     program: node.clone(),
                     args: [command.as_slice(), flags].concat(),
                     stdin: None,
+                    lock: Some(Arc::clone(&turn)),
                     env: Env::Only(github.tool_env(&extra)),
                     dir: None,
                     timeout: REVIEW_TIMEOUT,

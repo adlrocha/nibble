@@ -18,7 +18,11 @@ struct Fake {
 
 impl Runner for Fake {
     fn run(&self, invocation: &Invocation) -> Result<String> {
-        self.calls.lock().unwrap().push(invocation.clone());
+        self.calls.lock().unwrap().push(Invocation {
+            // Kept, it would still hold a review place after the call.
+            lock: None,
+            ..invocation.clone()
+        });
         let line = invocation.args.join(" ");
         match invocation.program.as_str() {
             "gh" if line.contains("auth token") => Ok("gh_token\n".to_string()),
@@ -26,6 +30,7 @@ impl Runner for Fake {
             "gh" => Ok(format!("  uses: adlrocha/nibble-review@{PIN} # v1")),
             "node" if line.starts_with("-p") => Ok("node\n".to_string()),
             "node" => {
+                assert!(invocation.lock.is_some(), "the reviewer holds no place");
                 let workspace = PathBuf::from(value(invocation, "--workspace"));
                 let previous = line.contains("--previous").then(|| {
                     let text = fs::read_to_string(value(invocation, "--previous")).unwrap();
@@ -141,6 +146,7 @@ impl Setup {
         let check = Check {
             runner: &self.fake,
             cache: self.home.path().join("cache"),
+            turns: self.home.path().join("turns"),
             env: &self.env,
             dir: self.work(),
         };
@@ -227,6 +233,54 @@ fn independent_steps_run_at_the_same_time() {
     };
     let config = format!("{}{}", step("one", "two"), step("two", "one"));
     assert_eq!(Setup::new(&config, &[Ok("lgtm")]).run().unwrap().0, DONE);
+}
+
+#[test]
+fn a_review_waits_until_another_one_on_this_machine_finishes() {
+    let setup = Setup::new(STEPS, &[Ok("lgtm")]);
+    let turns = setup.home.path().join("turns");
+    fs::create_dir_all(&turns).unwrap();
+    let mut others: Vec<_> = (0..REVIEWS_AT_ONCE)
+        .map(|place| try_lock_in(&turns, &format!("review-{place}")).unwrap())
+        .collect();
+    let (code, out, _) = thread::scope(|scope| {
+        let check = scope.spawn(|| setup.run().unwrap());
+        // The checks don't need the provider, so they finish while the review waits.
+        let log = setup.work().join(".git/nibble/check/build.log");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !log.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(TURN_POLL);
+        let (ran, waited) = (log.exists(), setup.reviewed().is_empty());
+        // Freed before any assertion: a panic would wait for the check, and that for a place.
+        others.pop();
+        assert!(ran, "the checks never ran");
+        assert!(waited, "the review did not wait");
+        check.join().unwrap()
+    });
+    assert_eq!(code, DONE);
+    assert!(out.contains("nibble-review: waiting for another"), "{out}");
+}
+
+#[test]
+fn a_place_stays_taken_while_the_reviewer_outlives_the_check() {
+    let turns = tempfile::tempdir().unwrap();
+    let turn = try_lock_in(turns.path(), "review-0").unwrap().unwrap();
+    // It returns at once and leaves a process behind, like a check that is killed.
+    let left_behind = "sleep 1 <&0 >/dev/null 2>&1 &";
+    RealRunner
+        .run(&Invocation {
+            lock: Some(Arc::new(turn)),
+            ..Invocation::new("bash", &["-c", left_behind])
+        })
+        .unwrap();
+    assert!(try_lock_in(turns.path(), "review-0").unwrap().is_none());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while try_lock_in(turns.path(), "review-0").unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the place was never freed");
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
@@ -438,6 +492,7 @@ fn a_step_over_its_time_says_so() {
     let check = Check {
         runner: &Slow,
         cache: PathBuf::new(),
+        turns: PathBuf::new(),
         env: &setup.env,
         dir: setup.work(),
     };

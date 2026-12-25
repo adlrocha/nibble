@@ -120,6 +120,7 @@ impl GitHub<'_> {
             program: "node".to_string(),
             args,
             stdin: None,
+            lock: None,
             env: Env::Only(self.tool_env(&[
                 ("GH_TOKEN", token.trim()),
                 ("GITHUB_REPOSITORY", repo),

@@ -64,6 +64,8 @@ Mirror what CI requires. With no steps, only the review runs, and the report say
 
 The review uses the nibble-review commit the default branch's workflow pins, like `nibble land`. It needs a release with local review; `nibble sdlc install` moves the pin.
 
+Two local reviews run at once on one machine, across all repositories, because the model provider limits requests per account. A third waits for its turn, and its checks run meanwhile. Reviews on GitHub use the same account and are not counted.
+
 If the model provider fails partway, the parts of the review that finished are kept. The fallback model, or the next `nibble check` of the same commit and description, only runs the rest.
 
 The first review of a branch covers all of it. After that, one reviewer reads only what changed since the last review, and checks whether each open finding was dealt with. A finding it says nothing about stays open. This is much faster, and the report says when a review was a follow-up.
