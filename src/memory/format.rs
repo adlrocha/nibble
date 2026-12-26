@@ -53,6 +53,7 @@ pub fn agent_short_name(agent: &str) -> &'static str {
         "claude" => "c",
         "pi" => "π",
         "omp" => "⌥",
+        "roam" => "r",
         "hermes" => "h",
         "manual" => "✋",
         _ => "?",

@@ -6,13 +6,15 @@ get the right conversation back when more than one session exists for a repo.
 ## Where sessions live
 
 Session transcripts are plain JSONL files on the **host**, bind-mounted into
-every sandbox, so they survive container stops, host reboots, and crashes:
+every sandbox (except the Pi Roam copies), so they survive container stops,
+host reboots, and crashes:
 
 | Agent | Location |
 |-------|----------|
 | pi | `~/.pi/agent/sessions/<slug>/<timestamp>_<session-id>.jsonl` |
 | omp (oh-my-pi) | `~/.omp/agent/sessions/<slug>/<timestamp>_<session-id>.jsonl` |
 | Claude Code | `~/.claude/projects/<slug>/<session-id>.jsonl` |
+| Pi Roam (a copy) | `~/.nibble/sessions/roam/<session-id>/<timestamp>_<session-id>.jsonl` |
 
 `<slug>` is the container working directory with `/` replaced by `--` and
 wrapped in dashes (e.g. `/nibble` → `--nibble--`).
@@ -22,6 +24,33 @@ wrapped in dashes (e.g. `/nibble` → `--nibble--`).
 storage maintenance (`omp gc`) is manual-only (dry-run unless `--apply`) and
 *archives* cold sessions to `.jsonl.gz` instead of deleting them — nibble
 reads those archives transparently, and resumes them by session ID.
+
+### Pi Roam sessions
+
+Pi Roam keeps its sessions in databases of its own. When `pi-roam` is
+installed, `install.sh` adds a plugin (`roam-plugin/`) that copies each
+conversation to the folder above, in pi's session format, as it happens. So
+`nibble session` lists, searches and reads them (`nibble session list --agent
+roam` shows only them), `nibble web` and `nibble usage` include them, and so
+does every backup.
+
+- A subagent's conversation gets a file of its own next to its session's,
+  named `<session-id>-<conversation>`. Lists show that ID whole, and reading it
+  needs it whole: a shorter one means the session.
+- Sandboxes don't see the copies: the folder is empty in them, because it holds
+  sessions from every repo. A sandbox made before this version still sees them
+  until you make it again.
+- Copying runs while a session is open. A session from before the plugin was
+  installed is copied when it is next opened.
+- The copy is one-way. Continue a session in Pi Roam, or start a pi session
+  from it with the `pi --fork` command that `nibble session info` prints.
+  The fork starts from the same context: what a compaction or reset left out in
+  Pi Roam stays out. Restoring a nibble backup brings back the copies, not Pi Roam itself.
+- Deleting a session in Pi Roam keeps its copy.
+- `install.sh` also links `~/.config/pi/skills` to nibble's skills, so Pi Roam's
+  agents can search past sessions and memory. If you already have that folder,
+  it is left alone: link the skills you want into it, for example
+  `ln -s ~/.nibble/skills/nibble-memory ~/.config/pi/skills/`.
 
 ## How nibble knows which session belongs to a sandbox
 
@@ -96,7 +125,8 @@ instead of your main conversation.
 
 ## Resuming a session from the host (no sandbox)
 
-`nibble session list` truncates session IDs to 8 characters for display, but
+`nibble session list` truncates session IDs to 8 characters for display (except
+a Pi Roam subagent's), but
 agents need the full ID to resume. Get it — plus a ready-to-paste resume
 command for the session's agent — with:
 
@@ -106,7 +136,8 @@ nibble session info <id-or-prefix>     # e.g. nibble session info e1c337d3
 
 Then run the printed command from the session's repo directory:
 `claude --resume <full-id>`, `omp --resume <full-id>`, or
-`pi --session <full-id>`. A too-short prefix is rejected with the list of
+`pi --session <full-id>`. For a Pi Roam session it is `pi --fork <path>`, which
+continues in a new pi session and leaves the copy alone. A too-short prefix is rejected with the list of
 matching sessions instead of silently picking one.
 
 ## Backing sessions up
@@ -119,6 +150,9 @@ can be large:
 ```bash
 nibble backup --sessions
 ```
+
+The copies of Pi Roam's sessions are in `~/.nibble`, so every backup has them,
+with or without `--sessions`.
 
 `nibble import <zip>` restores `~/.nibble` (moving the current one aside) and
 *merges* session transcripts back into `~/.pi`, `~/.omp` and `~/.claude` —
@@ -155,7 +189,7 @@ nibble web                                # browser UI on :7878 (search + viewer
 ## Searching all sessions
 
 `nibble session ui` (or `nibble session search`, the same command) opens a
-search over every claude, pi and omp session on this machine. Type to
+search over every claude, pi, omp and roam session on this machine. Type to
 filter; each word must match the session somewhere.
 Results are ranked by where the words appear: the session summary counts
 most, then the title, then the transcript itself, with newer sessions first

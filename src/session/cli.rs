@@ -139,13 +139,19 @@ pub(crate) fn cmd_session_list(
         .fold(40, usize::max)
         .max(20);
 
+    // Most IDs show 8 characters, a Pi Roam subagent's all of them.
+    let id_width = all
+        .iter()
+        .map(|s| session::short_id(s).len())
+        .fold(8, usize::max);
+
     for group in &groups {
         println!("\n{} ({})", group.label, group.sessions.len());
-        println!("{}", "─".repeat(max_title_width + 67));
+        println!("{}", "─".repeat(max_title_width + id_width + 59));
         for s in &group.sessions {
             let time = session::format_time(s.effective_time());
             let title = title_of(s);
-            let sid = &s.session_id[..s.session_id.len().min(8)];
+            let sid = session::short_id(s);
 
             // Resolve workspace: prefer task project_path for sandbox sessions
             let ws = session::format_workspace(links.repo(s).or(s.workspace.as_deref()));
@@ -166,7 +172,7 @@ pub(crate) fn cmd_session_list(
             // right conversation after a reboot doesn't require guessing.
             let linked_task = task_id_for_mem.map(|t| &t[..t.len().min(8)]).unwrap_or("—");
             println!(
-                "  {:<6} {:<10} {:<8}  {:<width$}  {:<12} {:<8} {:>5} {}",
+                "  {:<6} {:<10} {:<id_width$}  {:<width$}  {:<12} {:<8} {:>5} {}",
                 time,
                 agent_short,
                 sid,
@@ -295,7 +301,7 @@ pub(crate) fn cmd_session_info(id: &str) -> Result<()> {
                 .iter()
                 .map(|s| format!(
                     "  {}  {}",
-                    &s.session_id[..s.session_id.len().min(8)],
+                    session::short_id(s),
                     session::get_session_title(s)
                 ))
                 .collect::<Vec<_>>()
@@ -314,6 +320,9 @@ pub(crate) fn print_session_info(s: &session::SessionInfo) {
     let resume_cmd = match s.agent.as_str() {
         "claude" => format!("claude --resume {}", s.session_id),
         "omp" => format!("omp --resume {}", s.session_id),
+        // The transcript is a copy that Pi Roam's plugin keeps writing to, so
+        // pi continues from a fork of it, never in the file itself.
+        "roam" => format!("pi --fork \"{}\"", s.path.display()),
         _ => format!("pi --session {}", s.session_id),
     };
 
@@ -547,7 +556,7 @@ fn format_search_results(docs: &[session::search::SearchDoc], query: &str, limit
             flag(hit.body_count > 0, 'B'),
             date,
             memory::format::agent_short_name(&d.session.agent),
-            d.session.session_id.chars().take(8).collect::<String>(),
+            session::short_id(&d.session),
             d.title,
             session::format_workspace(d.repo.as_deref()),
         ));

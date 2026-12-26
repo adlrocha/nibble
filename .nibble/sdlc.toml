@@ -41,5 +41,9 @@ name = "claude hooks"
 run = "tests/claude_hooks_test.sh"
 
 [[check.step]]
+name = "pi roam plugin"
+run = "cd roam-plugin && npm ci --ignore-scripts && npm run check && npm test"
+
+[[check.step]]
 name = "browser"
 run = "tests/browser_test.sh"

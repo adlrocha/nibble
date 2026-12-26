@@ -200,6 +200,34 @@ for ext_dir in "$HOME/.nibble/extensions" "$HOME/.pi/agent/extensions" "$HOME/.o
         fi
     done
 done
+
+# ── 7c. Remove the Pi Roam plugin ─────────────────────────────────────────────
+# The sessions it copied live in ~/.nibble/sessions, which --keep-config keeps.
+step "Removing the Pi Roam plugin"
+
+remove_roam_plugin() {
+    # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. install.sh has the same rule.
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin
+    [ "$(uname -s)" != Darwin ] || config_dir="$HOME/.config/pi"
+    plugin="$config_dir/plugins/nibble-sessions"
+    if [ -d "$plugin" ]; then
+        if rm -rf "$plugin"; then
+            ok "Removed $plugin"
+        else
+            warn "Could not remove $plugin"
+        fi
+        # A running server keeps the plugin loaded until it is told.
+        if command -v pi-roam &>/dev/null && pi-roam status &>/dev/null; then
+            pi-roam apply >/dev/null || warn "Pi Roam still runs the plugin; run: pi-roam apply"
+        fi
+    fi
+    if [ "$(readlink "$HOME/.config/pi/skills" 2>/dev/null)" = "$HOME/.nibble/skills" ]; then
+        rm -f "$HOME/.config/pi/skills"
+        ok "Removed ~/.config/pi/skills"
+    fi
+}
+remove_roam_plugin
+
 # ── 8. Remove agents panel integration ───────────────────────────────────────
 # Until this version nibble fed Omarchy's agents bar panel from its own
 # collectors (nibble-agent-usage, nibble-market) and a clone of the panel

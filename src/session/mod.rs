@@ -170,7 +170,7 @@ fn generate_title(session: &SessionInfo) -> String {
     let first_lines: Vec<&str> = first_lines.iter().map(|s| s.as_str()).collect();
 
     match session.agent.as_str() {
-        "pi" | "omp" => extract_pi_title(&first_lines),
+        agent if is_pi_format(agent) => extract_pi_title(&first_lines),
         "claude" => extract_claude_title(&first_lines),
         _ => "Untitled session".to_string(),
     }
@@ -485,8 +485,9 @@ fn read_range(file: &mut fs::File, start: u64, end: u64) -> Option<String> {
 
 fn list_all_sessions_with_home(home: &std::path::Path) -> Result<Vec<SessionInfo>> {
     let mut sessions = Vec::new();
-    sessions.extend(list_pi_family_sessions_with_home(home, ".pi", "pi")?);
-    sessions.extend(list_pi_family_sessions_with_home(home, ".omp", "omp")?);
+    for (agent, root) in pi_format_roots(home) {
+        sessions.extend(list_pi_format_sessions(&root, agent)?);
+    }
     sessions.extend(list_claude_sessions_with_home(home)?);
 
     // Transcript timestamps override mtime as the recency signal: restored,
@@ -512,30 +513,55 @@ pub fn find_session_by_id(id: &str) -> Option<SessionInfo> {
 
 /// All sessions whose ID starts with `prefix` (exact or short ID).
 /// Used to resolve short IDs unambiguously instead of silently picking one.
+///
+/// A Pi Roam subagent's ID is its session's ID plus `-<conversation>`, so a
+/// prefix that matches only one session and its subagents means the session.
 pub fn find_sessions_by_prefix(prefix: &str) -> Vec<SessionInfo> {
-    let mut out = Vec::new();
-    if let Ok(sessions) = list_all_sessions() {
-        for s in sessions {
-            if s.session_id.starts_with(prefix) {
-                out.push(s);
-            }
-        }
+    find_sessions_by_prefix_with_home(prefix, dirs::home_dir().unwrap_or_default().as_ref())
+}
+
+/// Whether `s` is the copy of a subagent of the Pi Roam session `parent`.
+fn is_subagent_of(s: &SessionInfo, parent: &str) -> bool {
+    s.agent == "roam"
+        && s.session_id
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('-'))
+}
+
+/// The ID to show in a list: its first 8 characters, which the session
+/// commands accept. A Pi Roam subagent's is shown whole, because its start is
+/// its session's ID. The session's own folder is named after that ID.
+pub fn short_id(s: &SessionInfo) -> String {
+    let parent = s.path.parent().and_then(Path::file_name);
+    match parent.and_then(|name| name.to_str()) {
+        Some(parent) if is_subagent_of(s, parent) => s.session_id.clone(),
+        _ => s.session_id.chars().take(8).collect(),
     }
-    out
+}
+
+fn find_sessions_by_prefix_with_home(prefix: &str, home: &Path) -> Vec<SessionInfo> {
+    let mut out = list_all_sessions_with_home(home).unwrap_or_default();
+    out.retain(|s| s.session_id.starts_with(prefix));
+    let parent = out.iter().position(|p| {
+        p.agent == "roam"
+            && out.iter().all(|s| {
+                s.agent == "roam"
+                    && (s.session_id == p.session_id || is_subagent_of(s, &p.session_id))
+            })
+    });
+    match parent {
+        Some(i) => vec![out.swap_remove(i)],
+        None => out,
+    }
 }
 
 fn find_session_by_id_with_home(id: &str, home: &std::path::Path) -> Option<SessionInfo> {
-    if let Ok(sessions) = list_all_sessions_with_home(home) {
-        if let Some(s) = sessions.iter().find(|s| s.session_id == id) {
-            return Some(s.clone());
-        }
-        let matches: Vec<_> = sessions
-            .iter()
-            .filter(|s| s.session_id.starts_with(id))
-            .collect();
-        if matches.len() == 1 {
-            return Some(matches[0].clone());
-        }
+    let mut matches = find_sessions_by_prefix_with_home(id, home);
+    if let Some(i) = matches.iter().position(|s| s.session_id == id) {
+        return Some(matches.swap_remove(i));
+    }
+    if matches.len() == 1 {
+        return matches.pop();
     }
     None
 }
@@ -557,7 +583,7 @@ pub fn format_session(session: &SessionInfo) -> Result<String> {
         .with_context(|| format!("Failed to read session file: {}", session.path.display()))?;
 
     let formatted = match session.agent.as_str() {
-        "pi" | "omp" => format_pi_session(&content)?,
+        agent if is_pi_format(agent) => format_pi_session(&content)?,
         "claude" => format_claude_session(&content)?,
         _ => content,
     };
@@ -609,22 +635,33 @@ struct PiSessionHeader {
     cwd: String,
 }
 
-/// List sessions for a pi-family agent (`config_dir` = ".pi" or ".omp").
-/// omp (oh-my-pi) is a fork of pi and uses the identical session layout and
-/// JSONL schema under `~/.omp/agent/sessions/`, so one scanner serves both.
-fn list_pi_family_sessions_with_home(
-    home: &std::path::Path,
-    config_dir: &str,
-    agent: &str,
-) -> Result<Vec<SessionInfo>> {
-    let mut sessions = Vec::new();
-    let pi_sessions = home.join(config_dir).join("agent").join("sessions");
+/// Agents whose transcripts use pi's session layout and JSONL schema, with
+/// the directory each keeps them in: pi, omp (oh-my-pi, a fork of pi), and
+/// Pi Roam, whose sessions nibble's plugin (`roam-plugin/`) copies there.
+pub fn pi_format_roots(home: &Path) -> [(&'static str, PathBuf); 3] {
+    [
+        ("pi", home.join(".pi/agent/sessions")),
+        ("omp", home.join(".omp/agent/sessions")),
+        ("roam", home.join(".nibble/sessions/roam")),
+    ]
+}
 
-    if !pi_sessions.exists() {
+/// Whether `agent` is one of [`pi_format_roots`].
+fn is_pi_format(agent: &str) -> bool {
+    pi_format_roots(Path::new(""))
+        .iter()
+        .any(|(a, _)| *a == agent)
+}
+
+/// List the sessions under one of [`pi_format_roots`].
+fn list_pi_format_sessions(root: &Path, agent: &str) -> Result<Vec<SessionInfo>> {
+    let mut sessions = Vec::new();
+
+    if !root.exists() {
         return Ok(sessions);
     }
 
-    for entry in fs::read_dir(&pi_sessions)? {
+    for entry in fs::read_dir(root)? {
         let entry = entry?;
         if !entry.file_type()?.is_dir() {
             continue;
@@ -1442,6 +1479,48 @@ mod tests {
             "nibble + nibble/scripts, not the other repos"
         );
         assert!(kept.iter().all(|w| workspace_matches_repo(w, repo)));
+    }
+
+    #[test]
+    fn pi_roam_copies_are_listed_titled_and_readable() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "01a2aed5-727a-70f1-9530-8b940147f7a9";
+        let dir = home.path().join(".nibble/sessions/roam").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_temp_file(
+            &dir,
+            &format!("2026-12-25T20-13-04-262Z_{id}.jsonl"),
+            &[
+                format!(
+                    r#"{{"type":"session","version":3,"id":"{id}","timestamp":"2026-12-25T20:13:04.262Z","cwd":"/home/u/work"}}"#
+                ),
+                r#"{"type":"message","id":"01a2aed5-727a-70f1-9530-8b940147f7a9:8","parentId":null,"timestamp":"2026-12-25T20:13:04.262Z","message":{"role":"user","content":[{"type":"text","text":"Where is the key?"}]}}"#.to_string(),
+            ]
+            .join("\n"),
+        );
+
+        let session = find_session_by_id_with_home("01a2aed5", home.path()).unwrap();
+        assert_eq!(session.agent, "roam");
+        // A subagent's file next to it doesn't make the session ambiguous.
+        write_temp_file(&dir, &format!("2026-12-25T20-14-00-000Z_{id}-42.jsonl"), "");
+        for prefix in ["01a2aed5", id] {
+            let found = find_sessions_by_prefix_with_home(prefix, home.path());
+            let ids: Vec<&str> = found.iter().map(|s| s.session_id.as_str()).collect();
+            assert_eq!(ids, [id]);
+            // `session read` resolves an ID like `session info` does.
+            let read = find_session_by_id_with_home(prefix, home.path()).unwrap();
+            assert_eq!(read.session_id, id);
+        }
+        // A list shows an ID that reads the session it stands for.
+        assert_eq!(short_id(&session), "01a2aed5");
+        let sub = find_session_by_id_with_home(&format!("{id}-42"), home.path()).unwrap();
+        assert_eq!(short_id(&sub), sub.session_id);
+        assert_eq!(session.session_id, id);
+        assert_eq!(session.workspace.as_deref(), Some("/home/u/work"));
+        assert_eq!(generate_title(&session), "Where is the key?");
+        assert!(format_session(&session)
+            .unwrap()
+            .contains("Where is the key?"));
     }
 
     // ── Title extraction ───────────────────────────────────────────────────────

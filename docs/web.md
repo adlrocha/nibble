@@ -9,7 +9,7 @@ built into the nibble binary.
 - **Dashboard** — total sessions/messages/tokens/cost, output-token activity
   chart (last 90 days), per-model and per-project breakdowns, and live
   sandbox containers (sourced from podman, not the task DB).
-- **Sessions** — every session under `~/.pi/agent/sessions/`, sorted by
+- **Sessions** — every pi, omp and Pi Roam session, sorted by
   recency, filterable by project, with full-text search across message bodies.
 - **Session detail** — the full conversation: user messages, assistant text,
   thinking blocks, tool calls with arguments, tool results (errors

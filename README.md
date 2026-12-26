@@ -47,6 +47,7 @@ What it aims for:
 | 27 | **Recoverable zellij sessions** | core | `nibble mux [name]` opens a named zellij session whose Claude Code and pi agents (host and sandbox) come back after a killed session, crash or reboot: a watcher records which agent is in which tab, and a gone session is rebuilt with each pane resuming its own conversation. See [docs/mux.md](docs/mux.md) |
 | 28 | **Slack remote control** | experimental | `/nibble-rc` in a Claude Code, pi or omp session (host or sandbox) continues it from a Slack thread while it stays live in zellij: thread replies are typed into the pane, finished turns post their reply, Slack's stop button interrupts. `/nibble` in Slack starts a new session (host or sandbox, any repo) in a new tab of the `nibble mux` session (`rc.zellij_session`, default `main`). Disconnect leaves a session running; End session stops a host session started from Slack and closes its tab. `nibble-rc.service` holds the Socket Mode connection and also posts `nibble cron` report cards; tokens stay outside sandbox reach. Needs a Slack app you create once ([setup](#slack-remote-control-nibble-rc)). See [docs/rc.md](docs/rc.md) |
 | 29 | **SDLC flow** | dx | `nibble sdlc` installs nibble-review and the delivery flow into one or more repos through a PR each (no `AGENTS.md` edits; agents follow the `nibble-sdlc` skill), and reports drift. `nibble land` then merges finished PRs the repo's policy allows, after a fresh judge agent reads them, and calls you for the rest. Start with `nibble sdlc runbook` or [docs/runbook.md](docs/runbook.md); details in [docs/sdlc.md](docs/sdlc.md) and [docs/land.md](docs/land.md) |
+| 30 | **Pi Roam sessions** | core | Every Pi Roam conversation is copied to `~/.nibble/sessions/roam` as it happens, so `nibble session`, `nibble web`, `nibble usage` and backups include it; Pi Roam's agents get nibble's skills, unless you already have a `~/.config/pi/skills`. Installed when `pi-roam` is. See [docs/session-recovery.md](docs/session-recovery.md#pi-roam-sessions) |
 
 ---
 
@@ -416,7 +417,7 @@ nibble status --all
 # List sandbox containers
 nibble sandbox list
 
-# Browse agent sessions (pi/omp/claude)
+# Browse agent sessions (pi/omp/claude/roam)
 nibble session list
 
 # Search and read every session (summary, title and transcript), interactively
@@ -630,7 +631,7 @@ Network is host-mode, so services started inside the container (e.g. `npm run de
 | `nibble sandbox kill --all` | Stop all sandboxes |
 | `nibble sandbox resume --all` | Resume agents after reboot |
 | `nibble sandbox bash <repo>` | Open a bash shell inside a running sandbox |
-| `nibble session list` | Browse/search agent sessions (pi/omp/claude) |
+| `nibble session list` | Browse/search agent sessions (pi/omp/claude/roam) |
 | `nibble session ui` / `search [query] [--repo <repo>]` | Search every session (or one repo's) and read its transcript interactively; ranked list when piped |
 | `nibble session info <id>` / `read <id>` | Show a session's transcript path and resume command, or print its transcript |
 | `nibble inject <id> <msg>` | Send a message into a running sandbox agent |
@@ -671,6 +672,7 @@ tests/install_test.sh    # install.sh / uninstall.sh end-to-end (no real install
 tests/claude_hooks_test.sh  # Claude Code hooks report the right status (needs jq)
 tests/browser_test.sh    # browser CDP script and PAGE_TEXT_JS fixture (needs node)
 pytest -q tests/skills_sync_test.py  # skill sync and PR tests
+(cd roam-plugin && npm ci --ignore-scripts && npm run check && npm test)  # Pi Roam plugin (Node 26.15.1+)
 scripts/skills-lock.sh --check      # skill manifest drift
 cargo build         # dev build
 cargo build --release

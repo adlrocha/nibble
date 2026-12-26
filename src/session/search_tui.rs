@@ -614,7 +614,7 @@ fn preview_lines(
                 doc.repo.as_deref().unwrap_or("—"),
                 super::format_time(s.effective_time()),
                 when(doc),
-                short_id(&s.session_id),
+                super::short_id(s),
                 super::format_size(s.size_bytes),
             ),
             Style::default().fg(MUTED),

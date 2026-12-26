@@ -238,6 +238,60 @@ printf 'reference\n' >"$WORK/skill-source/example/references/guide.md"
 )
 pass "install refreshes complete skill directories"
 
+# The Pi Roam steps of both scripts, with a stub pi-roam whose server is up.
+# ROAM_APPLY=fail: the server refuses the plugin. UNAME=Darwin: on macOS.
+awk '/^install_roam_plugin\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$INSTALLER" >"$WORK/roam.sh"
+awk '/^remove_roam_plugin\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$ROOT/uninstall.sh" >>"$WORK/roam.sh"
+mkdir -p "$WORK/roam-bin"
+cat >"$WORK/roam-bin/pi-roam" <<'STUB'
+#!/bin/sh
+echo "$1" >>"$ROAM_LOG"
+[ "$1" != apply ] || [ "${ROAM_APPLY:-}" != fail ]
+STUB
+cat >"$WORK/roam-bin/uname" <<'STUB'
+#!/bin/sh
+echo "${UNAME:-Linux}"
+STUB
+chmod +x "$WORK/roam-bin/pi-roam" "$WORK/roam-bin/uname"
+# Runs function $1 with $2 as HOME, under the scripts' own shell options.
+roam() {
+    mkdir -p "$2"
+    # shellcheck disable=SC2016
+    ROAM_LOG="$WORK/roam.log" REPO_DIR="$ROOT" HOME="$2" NIBBLE_SKILLS_DIR="$2/.nibble/skills" \
+        PATH="$WORK/roam-bin:$PATH" bash -c 'set -euo pipefail
+ok() { echo "ok: $1"; }
+warn() { echo "warn: $1"; }
+source "$1"; "$2"; echo finished' _ "$WORK/roam.sh" "$1" 2>&1
+}
+unset XDG_CONFIG_HOME
+RHOME="$WORK/roam-home"
+: >"$WORK/roam.log"
+out=$(roam install_roam_plugin "$RHOME") || fail "roam install: $out"
+[ -f "$RHOME/.config/pi/plugins/nibble-sessions/plugin.json" ] || fail "the Pi Roam plugin was not installed: $out"
+[ "$(readlink "$RHOME/.config/pi/skills")" = "$RHOME/.nibble/skills" ] || fail "Pi Roam's skills link: $out"
+grep -q '^apply$' "$WORK/roam.log" || fail "the running Pi Roam was not told"
+out=$(ROAM_APPLY=fail roam install_roam_plugin "$RHOME") || fail "a refused plugin aborted the install: $out"
+grep -q '^warn: .*pi-roam apply$' <<<"$out" || fail "a refused plugin was not reported: $out"
+out=$(roam remove_roam_plugin "$RHOME") || fail "roam uninstall: $out"
+[ ! -e "$RHOME/.config/pi/plugins/nibble-sessions" ] || fail "uninstall left the Pi Roam plugin"
+[ ! -L "$RHOME/.config/pi/skills" ] || fail "uninstall left Pi Roam's skills link"
+pass "the Pi Roam plugin and skills link are installed, applied and removed"
+
+mkdir -p "$WORK/roam-own/.config/pi/skills/mine"
+out=$(roam install_roam_plugin "$WORK/roam-own" && roam remove_roam_plugin "$WORK/roam-own") || fail "own skills: $out"
+[ -d "$WORK/roam-own/.config/pi/skills/mine" ] || fail "the user's own Pi Roam skills were touched"
+out=$(XDG_CONFIG_HOME="$WORK/xdg" roam install_roam_plugin "$WORK/roam-xdg") || fail "roam with XDG: $out"
+[ -d "$WORK/xdg/pi/plugins/nibble-sessions" ] || fail "XDG_CONFIG_HOME was ignored: $out"
+out=$(UNAME=Darwin XDG_CONFIG_HOME="$WORK/xdg-mac" roam install_roam_plugin "$WORK/roam-mac") || fail "roam on macOS: $out"
+[ -d "$WORK/roam-mac/.config/pi/plugins/nibble-sessions" ] || fail "macOS must not use XDG_CONFIG_HOME: $out"
+pass "Pi Roam's config folder follows its platform rules, and the user's own skills stay"
+
+# A file where the folder should be fails like a read-only one, for root too.
+mkdir -p "$WORK/roam-ro/.config" && touch "$WORK/roam-ro/.config/pi"
+out=$(roam install_roam_plugin "$WORK/roam-ro") || fail "an unwritable config folder aborted the install: $out"
+{ grep -q '^warn: Could not install the Pi Roam plugin' <<<"$out" && grep -q '^finished$' <<<"$out"; } || fail "unwritable config: $out"
+pass "a Pi Roam config folder that can't be written is reported and the install goes on"
+
 # Retiring the nibble agents panel (what installs before the retirement left
 # on a machine) stops and removes its timers and binaries, removes the panel
 # clone and hands the bar back to the stock widget, and deletes nibble's own
