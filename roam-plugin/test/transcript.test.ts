@@ -1,6 +1,6 @@
 // The file alone, for what a scripted conversation can't easily bring about: compactions, resets, forks and damage.
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
@@ -115,4 +115,14 @@ it("looks again for a file while it has none, so a restored one is continued", a
 	const waiting = await Transcript.open(dir, "s");
 	await (await Transcript.open(dir, "s")).append([entry(1, "a")], "/w");
 	assert.equal(await waiting.unchanged(), false);
+});
+
+it("notices a restored file of the same size", async () => {
+	const open = await Transcript.open(dir, "s");
+	await open.append([entry(1, "a")], "/w");
+	assert.equal(await open.unchanged(), true);
+	const path = join(dir, files()[0]!);
+	writeFileSync(path, readFileSync(path));
+	utimesSync(path, 1_700_000_000, 1_700_000_000);
+	assert.equal(await open.unchanged(), false);
 });

@@ -97,6 +97,15 @@ function recordsOf(bytes: Buffer): { readonly end: number; readonly id: string; 
 	return records;
 }
 
+/** What changes when anything else writes or replaces the file, even with one of the same size; `undefined` without a file. */
+async function stampOf(path: string): Promise<string | undefined> {
+	const found = await stat(path).catch((error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT") return undefined;
+		throw error;
+	});
+	return found && `${found.ino} ${found.size} ${found.mtimeMs}`;
+}
+
 /** One conversation's file, appended to as the conversation grows. */
 export class Transcript {
 	readonly #dir: string;
@@ -104,7 +113,8 @@ export class Transcript {
 	#path: string | undefined;
 	#lines: readonly Known[] = [];
 	#through = 0;
-	#size = 0;
+	/** The file as this left it; see `stampOf`. */
+	#stamp: string | undefined;
 
 	private constructor(dir: string, id: string) {
 		this.#dir = dir;
@@ -135,7 +145,7 @@ export class Transcript {
 		}
 		if (end < bytes.length) await truncate(path, end);
 		transcript.#path = path;
-		transcript.#size = end;
+		transcript.#stamp = await stampOf(path);
 		transcript.#lines = records
 			.filter(({ type }) => type !== "session")
 			.map(({ id, type }) => ({ id, type, entry: entryOf(id) }));
@@ -149,11 +159,7 @@ export class Transcript {
 	 */
 	async unchanged(): Promise<boolean> {
 		if (this.#path === undefined) return false;
-		const found = await stat(this.#path).catch((error: NodeJS.ErrnoException) => {
-			if (error.code === "ENOENT") return undefined;
-			throw error;
-		});
-		return found?.size === this.#size;
+		return (await stampOf(this.#path)) === this.#stamp;
 	}
 
 	/** Sets the file aside (`.bak`, never deleted): its conversation went back to before what the file holds. */
@@ -162,7 +168,7 @@ export class Transcript {
 		this.#path = undefined;
 		this.#lines = [];
 		this.#through = 0;
-		this.#size = 0;
+		this.#stamp = undefined;
 	}
 
 	/** Appends `entries`, in order. The file is made at the first message, working in `cwd`. */
@@ -202,7 +208,7 @@ export class Transcript {
 		if (path !== undefined && text.length > 0) {
 			const added = `${text.join("\n")}\n`;
 			await appendFile(path, added, { mode: 0o600 });
-			this.#size += Buffer.byteLength(added);
+			this.#stamp = await stampOf(path);
 		}
 		this.#path = path;
 		this.#lines = lines;

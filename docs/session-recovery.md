@@ -6,7 +6,8 @@ get the right conversation back when more than one session exists for a repo.
 ## Where sessions live
 
 Session transcripts are plain JSONL files on the **host**, bind-mounted into
-every sandbox, so they survive container stops, host reboots, and crashes:
+every sandbox (except the Pi Roam copies), so they survive container stops,
+host reboots, and crashes:
 
 | Agent | Location |
 |-------|----------|
@@ -124,7 +125,8 @@ instead of your main conversation.
 
 ## Resuming a session from the host (no sandbox)
 
-`nibble session list` truncates session IDs to 8 characters for display, but
+`nibble session list` truncates session IDs to 8 characters for display (except
+a Pi Roam subagent's), but
 agents need the full ID to resume. Get it — plus a ready-to-paste resume
 command for the session's agent — with:
 

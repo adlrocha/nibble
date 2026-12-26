@@ -139,9 +139,15 @@ pub(crate) fn cmd_session_list(
         .fold(40, usize::max)
         .max(20);
 
+    // Most IDs show 8 characters, a Pi Roam subagent's all of them.
+    let id_width = all
+        .iter()
+        .map(|s| session::short_id(s).len())
+        .fold(8, usize::max);
+
     for group in &groups {
         println!("\n{} ({})", group.label, group.sessions.len());
-        println!("{}", "─".repeat(max_title_width + 67));
+        println!("{}", "─".repeat(max_title_width + id_width + 59));
         for s in &group.sessions {
             let time = session::format_time(s.effective_time());
             let title = title_of(s);
@@ -166,7 +172,7 @@ pub(crate) fn cmd_session_list(
             // right conversation after a reboot doesn't require guessing.
             let linked_task = task_id_for_mem.map(|t| &t[..t.len().min(8)]).unwrap_or("—");
             println!(
-                "  {:<6} {:<10} {:<8}  {:<width$}  {:<12} {:<8} {:>5} {}",
+                "  {:<6} {:<10} {:<id_width$}  {:<width$}  {:<12} {:<8} {:>5} {}",
                 time,
                 agent_short,
                 sid,
@@ -295,7 +301,7 @@ pub(crate) fn cmd_session_info(id: &str) -> Result<()> {
                 .iter()
                 .map(|s| format!(
                     "  {}  {}",
-                    &s.session_id[..s.session_id.len().min(8)],
+                    session::short_id(s),
                     session::get_session_title(s)
                 ))
                 .collect::<Vec<_>>()
