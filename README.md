@@ -417,7 +417,7 @@ nibble status --all
 # List sandbox containers
 nibble sandbox list
 
-# Browse agent sessions (pi/omp/claude)
+# Browse agent sessions (pi/omp/claude/roam)
 nibble session list
 
 # Search and read every session (summary, title and transcript), interactively
@@ -631,7 +631,7 @@ Network is host-mode, so services started inside the container (e.g. `npm run de
 | `nibble sandbox kill --all` | Stop all sandboxes |
 | `nibble sandbox resume --all` | Resume agents after reboot |
 | `nibble sandbox bash <repo>` | Open a bash shell inside a running sandbox |
-| `nibble session list` | Browse/search agent sessions (pi/omp/claude) |
+| `nibble session list` | Browse/search agent sessions (pi/omp/claude/roam) |
 | `nibble session ui` / `search [query] [--repo <repo>]` | Search every session (or one repo's) and read its transcript interactively; ranked list when piped |
 | `nibble session info <id>` / `read <id>` | Show a session's transcript path and resume command, or print its transcript |
 | `nibble inject <id> <msg>` | Send a message into a running sandbox agent |

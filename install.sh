@@ -495,17 +495,26 @@ fi
 # searches and backs up sessions. Every Pi of this machine loads the plugins in
 # this folder. Pi Roam's agents get nibble's skills too, so they can search
 # past sessions and memory.
-ROAM_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/pi"
-if command -v pi-roam &>/dev/null; then
-    mkdir -p "$ROAM_CONFIG_DIR/plugins"
-    rm -rf "$ROAM_CONFIG_DIR/plugins/nibble-sessions"
-    cp -r "$REPO_DIR/roam-plugin/plugin" "$ROAM_CONFIG_DIR/plugins/nibble-sessions"
-    ok "pi roam plugin: nibble-sessions → $ROAM_CONFIG_DIR/plugins/"
+install_roam_plugin() {
+    command -v pi-roam &>/dev/null || return 0
+    # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. uninstall.sh has the same rule.
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin
+    [ "$(uname -s)" != Darwin ] || config_dir="$HOME/.config/pi"
+    plugin="$config_dir/plugins/nibble-sessions"
+    # That folder can be read-only, for example when home-manager made it.
+    if mkdir -p "$config_dir/plugins" && rm -rf "$plugin" && cp -r "$REPO_DIR/roam-plugin/plugin" "$plugin"; then
+        ok "pi roam plugin: nibble-sessions → $config_dir/plugins/"
+    else
+        warn "Could not install the Pi Roam plugin in $config_dir/plugins; nibble won't see Pi Roam's sessions"
+        return 0
+    fi
     # The agents read skills from ~/.config/pi whatever XDG_CONFIG_HOME says.
     if [ ! -e "$HOME/.config/pi/skills" ] && [ ! -L "$HOME/.config/pi/skills" ]; then
-        mkdir -p "$HOME/.config/pi"
-        ln -s "$NIBBLE_SKILLS_DIR" "$HOME/.config/pi/skills"
-        ok "pi roam skills: ~/.config/pi/skills → $NIBBLE_SKILLS_DIR"
+        if mkdir -p "$HOME/.config/pi" && ln -s "$NIBBLE_SKILLS_DIR" "$HOME/.config/pi/skills"; then
+            ok "pi roam skills: ~/.config/pi/skills → $NIBBLE_SKILLS_DIR"
+        else
+            warn "Could not link nibble's skills to ~/.config/pi/skills"
+        fi
     fi
     if pi-roam status &>/dev/null; then
         if pi-roam apply >/dev/null; then
@@ -514,7 +523,8 @@ if command -v pi-roam &>/dev/null; then
             warn "Pi Roam did not take the plugin; run: pi-roam apply"
         fi
     fi
-fi
+}
+install_roam_plugin
 
 # ── 4b-ext. External Pi packages (npm/git) ───────────────────────────────────
 # Same delivery model as the local *.ts extensions above (host ~/.pi/agent is

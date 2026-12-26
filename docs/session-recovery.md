@@ -39,7 +39,8 @@ does every backup.
   installed is copied when it is next opened.
 - The copy is one-way. Continue a session in Pi Roam, or start a pi session
   from it with the `pi --fork` command that `nibble session info` prints.
-  Restoring a nibble backup brings back the copies, not Pi Roam itself.
+  The fork starts from the same context: what a compaction or reset left out in
+  Pi Roam stays out. Restoring a nibble backup brings back the copies, not Pi Roam itself.
 - Deleting a session in Pi Roam keeps its copy.
 - `install.sh` also links `~/.config/pi/skills` to nibble's skills, so Pi Roam's
   agents can search past sessions and memory. If you already have that folder,
@@ -143,6 +144,9 @@ can be large:
 ```bash
 nibble backup --sessions
 ```
+
+The copies of Pi Roam's sessions are in `~/.nibble`, so every backup has them,
+with or without `--sessions`.
 
 `nibble import <zip>` restores `~/.nibble` (moving the current one aside) and
 *merges* session transcripts back into `~/.pi`, `~/.omp` and `~/.claude` —
