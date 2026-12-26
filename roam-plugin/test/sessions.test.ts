@@ -93,6 +93,8 @@ it("writes the conversation as a pi session named by the Pi Roam session", async
 	assert.ok(file().endsWith(`_${header!.id}.jsonl`));
 	assert.equal(first!.parentId, null);
 	assert.equal(second!.parentId, first!.id);
+	// Pi Roam's own entry ids repeat in every session, and nibble's usage table keeps one row per id.
+	for (const line of [first!, second!]) assert.ok(line.id.startsWith(`${header!.id}:`), line.id);
 });
 
 it("goes on in the same file after a restart, without repeating or losing a message", async () => {

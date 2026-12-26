@@ -16,8 +16,11 @@ type Line = { readonly type: "message"; readonly id: string; readonly timestamp:
 /**
  * What entry `entry` adds to the file. System prompts are left out: they are Pi Roam's own, and pi writes its own when
  * it forks a copy. A person's message keeps what they typed, without the sender block Pi Roam puts before it.
+ *
+ * Pi Roam numbers entries from 1 in every session, while pi's ids are unique everywhere and `nibble usage` counts each
+ * id once. So a line's id starts with its conversation's, which it also keeps in a pi fork of the copy.
  */
-function linesOf(entry: EntryRecord): Line[] {
+function linesOf(conversation: string, entry: EntryRecord): Line[] {
 	const messages = (entry.model ?? []).filter((message) => message.role !== "system");
 	return messages.map((message, index) => {
 		const typed = message.role === "user" && entry.kind === INPUT_ENTRY ? message.content : undefined;
@@ -25,7 +28,7 @@ function linesOf(entry: EntryRecord): Line[] {
 			type: "message",
 			// A later worker reads the last id back to know where this one left off: only an entry's last message has the
 			// entry's own id, so an entry cut short by a crash shows.
-			id: index === messages.length - 1 ? `${entry.id}` : `${entry.id}.${index}`,
+			id: `${conversation}:${entry.id}${index === messages.length - 1 ? "" : `.${index}`}`,
 			timestamp: new Date(message.timestamp).toISOString(),
 			message: Array.isArray(typed) ? { ...message, content: saidParts(typed, entry) } : message,
 		};
@@ -74,7 +77,7 @@ export class Transcript {
 		transcript.#size = end;
 		if (last?.type === "message") {
 			transcript.#parent = last.id;
-			transcript.#through = Number(last.id);
+			transcript.#through = Number(last.id.slice(last.id.lastIndexOf(":") + 1));
 		}
 		return transcript;
 	}
@@ -103,7 +106,7 @@ export class Transcript {
 		const lines: string[] = [];
 		let path = this.#path;
 		let parent = this.#parent;
-		for (const line of entries.flatMap(linesOf)) {
+		for (const line of entries.flatMap((entry) => linesOf(this.#id, entry))) {
 			if (path === undefined) {
 				path = join(this.#dir, `${line.timestamp.replace(/[:.]/g, "-")}_${this.#id}.jsonl`);
 				lines.push(JSON.stringify({ type: "session", version: 3, id: this.#id, timestamp: line.timestamp, cwd }));

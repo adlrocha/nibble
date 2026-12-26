@@ -514,8 +514,8 @@ pub fn find_session_by_id(id: &str) -> Option<SessionInfo> {
 /// All sessions whose ID starts with `prefix` (exact or short ID).
 /// Used to resolve short IDs unambiguously instead of silently picking one.
 ///
-/// A Pi Roam subagent's ID is its session's ID plus a suffix, so when one
-/// match's ID starts all the others, that session is the one meant.
+/// A Pi Roam subagent's ID is its session's ID plus `-<conversation>`, so a
+/// prefix that matches only one session and its subagents means the session.
 pub fn find_sessions_by_prefix(prefix: &str) -> Vec<SessionInfo> {
     find_sessions_by_prefix_with_home(prefix, dirs::home_dir().unwrap_or_default().as_ref())
 }
@@ -523,9 +523,15 @@ pub fn find_sessions_by_prefix(prefix: &str) -> Vec<SessionInfo> {
 fn find_sessions_by_prefix_with_home(prefix: &str, home: &Path) -> Vec<SessionInfo> {
     let mut out = list_all_sessions_with_home(home).unwrap_or_default();
     out.retain(|s| s.session_id.starts_with(prefix));
-    let parent = out
-        .iter()
-        .position(|p| out.iter().all(|s| s.session_id.starts_with(&p.session_id)));
+    let parent = out.iter().position(|p| {
+        p.agent == "roam"
+            && out.iter().all(|s| {
+                s.agent == "roam"
+                    && s.session_id
+                        .strip_prefix(&p.session_id)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            })
+    });
     match parent {
         Some(i) => vec![out.swap_remove(i)],
         None => out,
@@ -533,17 +539,12 @@ fn find_sessions_by_prefix_with_home(prefix: &str, home: &Path) -> Vec<SessionIn
 }
 
 fn find_session_by_id_with_home(id: &str, home: &std::path::Path) -> Option<SessionInfo> {
-    if let Ok(sessions) = list_all_sessions_with_home(home) {
-        if let Some(s) = sessions.iter().find(|s| s.session_id == id) {
-            return Some(s.clone());
-        }
-        let matches: Vec<_> = sessions
-            .iter()
-            .filter(|s| s.session_id.starts_with(id))
-            .collect();
-        if matches.len() == 1 {
-            return Some(matches[0].clone());
-        }
+    let mut matches = find_sessions_by_prefix_with_home(id, home);
+    if let Some(i) = matches.iter().position(|s| s.session_id == id) {
+        return Some(matches.swap_remove(i));
+    }
+    if matches.len() == 1 {
+        return matches.pop();
     }
     None
 }
@@ -1469,7 +1470,7 @@ mod tests {
                 format!(
                     r#"{{"type":"session","version":3,"id":"{id}","timestamp":"2026-12-25T20:13:04.262Z","cwd":"/home/u/work"}}"#
                 ),
-                r#"{"type":"message","id":"8.0","parentId":null,"timestamp":"2026-12-25T20:13:04.262Z","message":{"role":"user","content":[{"type":"text","text":"Where is the key?"}]}}"#.to_string(),
+                r#"{"type":"message","id":"01a2aed5-727a-70f1-9530-8b940147f7a9:8","parentId":null,"timestamp":"2026-12-25T20:13:04.262Z","message":{"role":"user","content":[{"type":"text","text":"Where is the key?"}]}}"#.to_string(),
             ]
             .join("\n"),
         );
@@ -1482,6 +1483,9 @@ mod tests {
             let found = find_sessions_by_prefix_with_home(prefix, home.path());
             let ids: Vec<&str> = found.iter().map(|s| s.session_id.as_str()).collect();
             assert_eq!(ids, [id]);
+            // `session read` resolves an ID like `session info` does.
+            let read = find_session_by_id_with_home(prefix, home.path()).unwrap();
+            assert_eq!(read.session_id, id);
         }
         assert_eq!(session.session_id, id);
         assert_eq!(session.workspace.as_deref(), Some("/home/u/work"));

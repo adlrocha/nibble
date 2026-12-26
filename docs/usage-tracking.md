@@ -16,6 +16,11 @@ Because `~/.claude` and `~/.pi` are bind-mounted into every nibble sandbox
 ([AGENTS.md](../AGENTS.md)), a single scanner on the host sees usage from
 every sandbox, no matter where the agent ran.
 
+omp and Pi Roam use pi's log format, so their sessions are scanned the same way
+and count as pi: `~/.omp/agent/sessions/`, and the copies of Pi Roam's sessions
+in `~/.nibble/sessions/roam/` (see
+[session-recovery.md](session-recovery.md#pi-roam-sessions)).
+
 ## Data flow
 
 ```

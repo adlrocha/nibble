@@ -29,8 +29,9 @@ reads those archives transparently, and resumes them by session ID.
 Pi Roam keeps its sessions in databases of its own. When `pi-roam` is
 installed, `install.sh` adds a plugin (`roam-plugin/`) that copies each
 conversation to the folder above, in pi's session format, as it happens. So
-`nibble session` lists, searches and reads them (`--agent roam`), `nibble web`
-and `nibble usage` count them, and every backup includes them.
+`nibble session` lists, searches and reads them (`nibble session list --agent
+roam` shows only them), `nibble web` and `nibble usage` include them, and so
+does every backup.
 
 - A subagent's conversation gets a file of its own next to its session's,
   named `<session-id>-<conversation>`.
@@ -40,6 +41,10 @@ and `nibble usage` count them, and every backup includes them.
   from it with the `pi --fork` command that `nibble session info` prints.
   Restoring a nibble backup brings back the copies, not Pi Roam itself.
 - Deleting a session in Pi Roam keeps its copy.
+- `install.sh` also links `~/.config/pi/skills` to nibble's skills, so Pi Roam's
+  agents can search past sessions and memory. If you already have that folder,
+  it is left alone: link the skills you want into it, for example
+  `ln -s ~/.nibble/skills/nibble-memory ~/.config/pi/skills/`.
 
 ## How nibble knows which session belongs to a sandbox
 
@@ -124,7 +129,8 @@ nibble session info <id-or-prefix>     # e.g. nibble session info e1c337d3
 
 Then run the printed command from the session's repo directory:
 `claude --resume <full-id>`, `omp --resume <full-id>`, or
-`pi --session <full-id>`. A too-short prefix is rejected with the list of
+`pi --session <full-id>`. For a Pi Roam session it is `pi --fork <path>`, which
+continues in a new pi session and leaves the copy alone. A too-short prefix is rejected with the list of
 matching sessions instead of silently picking one.
 
 ## Backing sessions up
@@ -173,7 +179,7 @@ nibble web                                # browser UI on :7878 (search + viewer
 ## Searching all sessions
 
 `nibble session ui` (or `nibble session search`, the same command) opens a
-search over every claude, pi and omp session on this machine. Type to
+search over every claude, pi, omp and roam session on this machine. Type to
 filter; each word must match the session somewhere.
 Results are ranked by where the words appear: the session summary counts
 most, then the title, then the transcript itself, with newer sessions first
