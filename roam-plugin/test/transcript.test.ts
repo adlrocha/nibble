@@ -23,7 +23,14 @@ const entry = (id: number, text: string | undefined, more: object = {}): EntryRe
 		...more,
 	}) as unknown as EntryRecord;
 
-type Line = { id: string; type: string; summary?: string; firstKeptEntryId?: string; targetId?: string };
+type Line = {
+	replacement?: unknown;
+	id: string;
+	type: string;
+	summary?: string;
+	firstKeptEntryId?: string;
+	targetId?: string;
+};
 const files = () => readdirSync(dir).filter((name) => name.endsWith(".jsonl"));
 const read = (name = files()[0]!): Line[] =>
 	readFileSync(join(dir, name), "utf8")
@@ -35,7 +42,10 @@ const ids = (name?: string) => read(name).map((line) => line.id);
 it("records a compaction the way pi does, also one a later worker writes", async () => {
 	await (await Transcript.open(dir, "s")).append([entry(2, "a"), entry(5, "b"), entry(7, "c")], "/w");
 	// Entry 4 is one the file has no line for.
-	await (await Transcript.open(dir, "s")).append([entry(8, "summary", { head: 4 })], "/w");
+	await (await Transcript.open(dir, "s")).append(
+		[entry(8, "Before this:\n\n<summary>\nsummary\n</summary>", { head: 4 })],
+		"/w",
+	);
 	const { type, summary, firstKeptEntryId } = read().at(-1)!;
 	assert.deepEqual(
 		{ type, summary, firstKeptEntryId },
@@ -59,6 +69,12 @@ it("records what an edit takes out of the context", async () => {
 	await (await Transcript.open(dir, "s")).append([entry(2, "a"), entry(3, "b", { edits })], "/w");
 	assert.deepEqual(ids(), ["s", "s:2", "s:3.0", "s:3"]);
 	assert.equal(read()[2]!.targetId, "s:2");
+});
+
+it("records what an edit replaces in the context", async () => {
+	const edits = [{ target: 2, action: "replace", messages: [user("short")] }];
+	await (await Transcript.open(dir, "s")).append([entry(2, "long"), entry(3, undefined, { edits })], "/w");
+	assert.deepEqual(read()[2]!.replacement, { content: user("short").content });
 });
 
 it("keeps a session's conversations apart, each picked up where it stopped", async () => {

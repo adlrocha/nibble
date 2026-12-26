@@ -145,7 +145,7 @@ pub(crate) fn cmd_session_list(
         for s in &group.sessions {
             let time = session::format_time(s.effective_time());
             let title = title_of(s);
-            let sid = &s.session_id[..s.session_id.len().min(8)];
+            let sid = session::short_id(s);
 
             // Resolve workspace: prefer task project_path for sandbox sessions
             let ws = session::format_workspace(links.repo(s).or(s.workspace.as_deref()));
@@ -316,7 +316,7 @@ pub(crate) fn print_session_info(s: &session::SessionInfo) {
         "omp" => format!("omp --resume {}", s.session_id),
         // The transcript is a copy that Pi Roam's plugin keeps writing to, so
         // pi continues from a fork of it, never in the file itself.
-        "roam" => format!("pi --fork {}", s.path.display()),
+        "roam" => format!("pi --fork \"{}\"", s.path.display()),
         _ => format!("pi --session {}", s.session_id),
     };
 
@@ -550,7 +550,7 @@ fn format_search_results(docs: &[session::search::SearchDoc], query: &str, limit
             flag(hit.body_count > 0, 'B'),
             date,
             memory::format::agent_short_name(&d.session.agent),
-            d.session.session_id.chars().take(8).collect::<String>(),
+            session::short_id(&d.session),
             d.title,
             session::format_workspace(d.repo.as_deref()),
         ));

@@ -503,6 +503,7 @@ impl PodmanSandbox {
         if nibble_dir.exists() {
             args.push("-v".to_string());
             args.push(format!("{}:/home/node/.nibble:rw", nibble_dir.display()));
+            args.extend(hidden_roam_args(&nibble_dir)?);
         }
 
         // Mount host gitconfig read-only so git identity and settings carry over.
@@ -684,9 +685,35 @@ impl PodmanSandbox {
     }
 }
 
+/// Hides the copies of Pi Roam's sessions (`roam-plugin/`) from a sandbox: they
+/// are of every repo on the host, and `~/.nibble` is mounted into all sandboxes.
+/// The folder is made first, so that Podman doesn't make it as another user and
+/// copies that start later are hidden too.
+/// Without `notmpcopyup`, Podman fills the empty folder with what it hides.
+fn hidden_roam_args(nibble_dir: &std::path::Path) -> Result<[String; 2]> {
+    let copies = nibble_dir.join("sessions/roam");
+    std::fs::create_dir_all(&copies)
+        .with_context(|| format!("Failed to create {}", copies.display()))?;
+    Ok([
+        "--tmpfs".to_string(),
+        "/home/node/.nibble/sessions/roam:ro,notmpcopyup".to_string(),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_roam_copies_are_hidden_even_before_there_are_any() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = hidden_roam_args(dir.path()).unwrap();
+        assert_eq!(
+            args,
+            ["--tmpfs", "/home/node/.nibble/sessions/roam:ro,notmpcopyup"]
+        );
+        assert!(dir.path().join("sessions/roam").is_dir());
+    }
 
     #[test]
     fn test_browser_mount_args_mounts_when_present() {

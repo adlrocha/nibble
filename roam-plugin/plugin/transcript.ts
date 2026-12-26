@@ -16,7 +16,11 @@ type Message = NonNullable<EntryRecord["model"]>[number];
 /** A line of the file before it has its id. */
 type Draft =
 	| { readonly type: "message"; readonly message: Message }
-	| { readonly type: "context_edit"; readonly targetId: string; readonly replacement: unknown }
+	| {
+			readonly type: "context_edit";
+			readonly targetId: string;
+			readonly replacement: { readonly content: unknown } | null;
+	  }
 	| { readonly type: "compaction"; readonly summary: string; readonly firstKeptEntryId: string | undefined };
 
 /** What the file remembers of a line: which entry it is from. */
@@ -24,6 +28,11 @@ type Known = { readonly id: string; readonly entry: number; readonly type: strin
 
 /** The entry a line's id names: `<conversation>:<entry>`, with `.<n>` after it on all but the entry's last line. */
 const entryOf = (id: string): number => Number.parseInt(id.slice(id.lastIndexOf(":") + 1), 10);
+
+const replacementOf = (message: Message | undefined) => (message === undefined ? null : { content: message.content });
+
+/** A summary without the introduction and tags Pi Roam puts around it: pi adds its own. */
+const bareSummary = (text: string): string => /^[^\n]*\n\n<summary>\n([\s\S]*)\n<\/summary>$/.exec(text)?.[1] ?? text;
 
 const textOf = (messages: readonly Message[]): string =>
 	messages
@@ -47,7 +56,7 @@ function draftsOf(entry: EntryRecord, before: readonly Known[]): Draft[] {
 				({ id }, index): Draft => ({
 					type: "context_edit",
 					targetId: id,
-					replacement: messages[index]?.content ?? null,
+					replacement: replacementOf(messages[index]),
 				}),
 			);
 	});
@@ -55,7 +64,8 @@ function draftsOf(entry: EntryRecord, before: readonly Known[]): Draft[] {
 	if (entry.head !== undefined) {
 		const from = entry.head;
 		const kept = before.find((line) => line.type === "message" && line.entry >= from);
-		const summary = textOf(messages) || "The conversation was reset here: nothing before this point is in context.";
+		const summary =
+			bareSummary(textOf(messages)) || "The conversation was reset here: nothing before this point is in context.";
 		return [...edits, { type: "compaction", summary, firstKeptEntryId: kept?.id }];
 	}
 	return [
@@ -70,17 +80,15 @@ function draftsOf(entry: EntryRecord, before: readonly Known[]): Draft[] {
 	];
 }
 
-/** The records of `bytes` that parse, each with where it starts. */
-function recordsOf(
-	bytes: Buffer,
-): { readonly start: number; readonly end: number; readonly id: string; readonly type: string }[] {
+/** The records of `bytes` that parse, each with where it ends. */
+function recordsOf(bytes: Buffer): { readonly end: number; readonly id: string; readonly type: string }[] {
 	const records = [];
 	for (let start = 0; start < bytes.length; ) {
 		const newline = bytes.indexOf(0x0a, start);
 		if (newline < 0) break;
 		try {
 			const { id, type } = JSON.parse(bytes.toString("utf8", start, newline));
-			if (typeof id === "string" && typeof type === "string") records.push({ start, end: newline + 1, id, type });
+			if (typeof id === "string" && typeof type === "string") records.push({ end: newline + 1, id, type });
 		} catch (error) {
 			if (!(error instanceof SyntaxError)) throw error;
 		}

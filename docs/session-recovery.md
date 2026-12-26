@@ -34,7 +34,11 @@ roam` shows only them), `nibble web` and `nibble usage` include them, and so
 does every backup.
 
 - A subagent's conversation gets a file of its own next to its session's,
-  named `<session-id>-<conversation>`.
+  named `<session-id>-<conversation>`. Lists show that ID whole, and reading it
+  needs it whole: a shorter one means the session.
+- Sandboxes don't see the copies: the folder is empty in them, because it holds
+  sessions from every repo. A sandbox made before this version still sees them
+  until you make it again.
 - Copying runs while a session is open. A session from before the plugin was
   installed is copied when it is next opened.
 - The copy is one-way. Continue a session in Pi Roam, or start a pi session

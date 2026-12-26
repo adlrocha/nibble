@@ -147,6 +147,7 @@ class Copier {
 		const known = this.#files.get(conversation);
 		if (known !== undefined && (await known.unchanged())) return known;
 		// The root conversation goes by the session's id, so nibble and Pi Roam name the session alike.
+		// nibble tells a subagent's copy from its session by the `-<conversation>` (`is_subagent_of` in src/session/mod.rs).
 		const id = conversation === ROOT_CONVERSATION_ID ? this.#session : `${this.#session}-${conversation}`;
 		const file = await Transcript.open(join(sessionsRoot(), this.#session), id);
 		this.#files.set(conversation, file);
