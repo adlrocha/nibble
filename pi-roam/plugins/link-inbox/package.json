@@ -1,0 +1,19 @@
+{
+	"name": "adlrocha-link-inbox",
+	"private": true,
+	"type": "module",
+	"version": "0.1.0",
+	"description": "Pi Roam plugin: a personal read-later link inbox with fetched content, comparable summaries and a Q&A thread per link.",
+	"scripts": {
+		"check": "tsc -p tsconfig.json",
+		"test": "npm run test:unit && npm run test:server",
+		"test:unit": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/fetch.test.ts\"",
+		"test:server": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/server.test.ts\"",
+		"test:page": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-force-exit --test-timeout=120000 \"test/*.test.tsx\""
+	},
+	"devDependencies": {
+		"@earendil-works/pi-roam": "^1.12.0",
+		"@testing-library/dom": "^10.4.2",
+		"typescript": "^5.9.3"
+	}
+}

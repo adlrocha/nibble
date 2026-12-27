@@ -1,0 +1,103 @@
+/* The Link inbox app's layout, on Elanor's design tokens (no new colors). */
+
+.app {
+	max-width: 56rem;
+	margin: 0 auto;
+	padding: var(--semantic-dimension-space-padding-large, 1.5rem);
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium, 1rem);
+}
+
+.header {
+	display: flex;
+	align-items: center;
+}
+
+.tabs {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small, 0.5rem);
+	flex-wrap: wrap;
+}
+
+.list {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small, 0.5rem);
+}
+
+.cardOpen {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	width: 100%;
+	text-align: left;
+	padding: var(--semantic-dimension-space-padding-small, 0.75rem);
+	border: 1px solid var(--semantic-color-border-primary, currentColor);
+	border-radius: var(--semantic-dimension-radius-medium, 0.5rem);
+	background: transparent;
+	cursor: pointer;
+	font: inherit;
+	color: inherit;
+}
+
+.cardTitle {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.cardUrl,
+.cardAuthor,
+.cardStatus {
+	opacity: 0.7;
+	font-size: 0.85em;
+	overflow-wrap: anywhere;
+}
+
+.cardError {
+	color: var(--semantic-color-text-negative, currentColor);
+	font-size: 0.85em;
+}
+
+.cardSummary {
+	white-space: pre-wrap;
+}
+
+.detailHead,
+.fetchActions,
+.sectionHead {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small, 0.5rem);
+	flex-wrap: wrap;
+}
+
+.sectionHead {
+	justify-content: space-between;
+}
+
+.original {
+	overflow-wrap: anywhere;
+}
+
+.summary,
+.turn {
+	padding: var(--semantic-dimension-space-padding-small, 0.75rem) 0;
+	border-top: 1px solid var(--semantic-color-border-primary, currentColor);
+}
+
+.summaryMeta {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small, 0.5rem);
+	justify-content: space-between;
+}
+
+.question {
+	font-weight: 600;
+	white-space: pre-wrap;
+}

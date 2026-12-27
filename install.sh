@@ -172,11 +172,13 @@ cd "$REPO_DIR"
 # ── Parse flags ───────────────────────────────────────────────────────────────
 RUN_BROWSER=false
 REBUILD_IMAGE=false
+RUN_PI_ROAM=true
 RECOVER_ZIP=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --browser)    RUN_BROWSER=true; shift ;;
+        --no-pi-roam) RUN_PI_ROAM=false; shift ;;
         --ref)        die "--ref only applies to the one-command install; in a checkout, check out the ref and re-run" ;;
         --rebuild)    REBUILD_IMAGE=true; shift ;;
         --recover)
@@ -197,6 +199,7 @@ echo -e "${BOLD}=== Nibble — Install / Upgrade ===${NC}"
 echo ""
 echo "  Flags: --browser        set up Chromium CDP integration for agents"
 echo "         --rebuild        force rebuild the sandbox container image"
+echo "         --no-pi-roam     skip installing Pi Roam and its plugins"
 echo "         --recover        restore from a backup zip after install"
 echo "         --ref REF        branch or tag to install (one-command install only)"
 echo ""
@@ -1096,6 +1099,14 @@ else
         warn "Chromium CDP integration not set up. Enable with:"
         warn "  $(rerun_with --browser)"
     fi
+fi
+
+# ── 8.5 Pi Roam and its plugins (default; --no-pi-roam skips) ────────────────
+if [ "$RUN_PI_ROAM" = true ]; then
+    step "Setting up Pi Roam and its plugins"
+    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR"
+else
+    ok "Pi Roam install skipped (--no-pi-roam)"
 fi
 
 # ── 9. Recover from backup (optional) ───────────────────────────────────────

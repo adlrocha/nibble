@@ -1,0 +1,400 @@
+// The link-inbox plugin on the server: the store, the two kinds, and the inbox object the app reads.
+// A saved link's pipeline (fetch content, then summarize) runs as one persisted job per link on a server-local
+// pipeline object, started at the make and by Retry. Progress lands in the store, so pages see each step live and a
+// restart resumes the run. Model calls authorize as the caller; the pipeline's calls run as the plugin (trusted
+// server code), with the owner's model providers.
+
+import {
+	BACKGROUND_CONTEXT,
+	type Ctx,
+	defineFacet,
+	epochNow,
+	type FacetHost,
+	method,
+	nul,
+	obj,
+	opt,
+	type PiRoamPrincipal,
+	PluginError,
+	type Reference,
+	reportError,
+	str,
+	uuidv7,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
+import { admitOwner, makeThing, OneThing, Things, thingAs, thingServer } from "@earendil-works/pi-roam/v1/server";
+import {
+	Inbox,
+	InboxSettingsKind,
+	type LinkId,
+	LinkKind,
+	type LinkRow,
+	SUMMARIES_MAX,
+	THREAD_TURNS_MAX,
+} from "./contract.ts";
+import { assertPublicUrl, fetchLink } from "./fetch.ts";
+import * as model from "./model.ts";
+import { linkInboxPlugin } from "./plugin.ts";
+import { LinksStore, serveStore } from "./store.ts";
+
+/** The pipeline object: one job per link, kept across restarts. Server-local; the kinds and the inbox start runs. */
+const Pipeline = linkInboxPlugin.local("pipeline", {
+	version: 1,
+	params: {},
+	members: {
+		/** Starts (or dedupes) a link's fetch + summary run. */
+		start: method(obj({ link: str(), fullThread: opt(str()) }), nul()),
+	},
+});
+
+/** The pipeline job's args and result. */
+const PipelineJob = linkInboxPlugin.job("run", {
+	version: 1,
+	args: obj({ link: str(), fullThread: opt(str()) }),
+	result: obj({}),
+	persist: { resume: "rerun" },
+});
+
+export default defineFacet((host) => {
+	serveStore(host);
+	servePipeline(host);
+	serveInbox(host);
+	thingServer(host, LinkKind, {
+		implement: ({ thing, workspace, self }) => {
+			const store = self.get(LinksStore, {});
+			const access = { providers: thingAs(self, ModelProvider), things: self.get(Things, {}) };
+			const row = self.liveQuery(store.links.one, { link: thing }, { first: 1 });
+			return {
+				link: () =>
+					self.derive([row], ([{ rows }]) => {
+						if (rows[0] === undefined)
+							throw new PluginError(linkInboxPlugin.id("no-row"), "This link has no row yet.");
+						return rows[0];
+					}),
+				fetch: async ({ fullThread }, ctx) => {
+					const pipeline = await ctx.get(Pipeline, {});
+					try {
+						await pipeline.start({ link: thing, fullThread: fullThread === 1 ? "yes" : undefined }, ctx);
+					} finally {
+						pipeline.release();
+					}
+					return null;
+				},
+				summarize: async ({ model: requested }, ctx) => {
+					const current = await readRow(store, thing, ctx);
+					if (current.source === undefined)
+						throw new PluginError(
+							linkInboxPlugin.id("no-source"),
+							"Fetch this link's content before summarizing.",
+						);
+					const settings = await readSettings(ctx);
+					const resolved = await model.resolveModel(workspace, settings, requested ?? undefined, ctx);
+					const markdown = await model.summarize(current, settings ?? EMPTY_SETTINGS, resolved, access, ctx);
+					const summary = {
+						id: uuidv7(),
+						markdown,
+						model: modelLabelOf(resolved),
+						thinking: resolved.choice.thinking ?? undefined,
+						promptVersion: (settings ?? EMPTY_SETTINGS).promptVersion,
+						createdAt: epochNow(),
+					};
+					await store.update(
+						{ link: thing, summaries: [summary, ...current.summaries].slice(0, SUMMARIES_MAX) },
+						ctx,
+					);
+					return { summary: summary.id };
+				},
+				preferSummary: async ({ summary }, ctx) => {
+					const current = await readRow(store, thing, ctx);
+					await store.update(
+						{
+							link: thing,
+							summaries: current.summaries.map((each) => ({
+								...each,
+								preferred: each.id === summary ? (1 as const) : undefined,
+							})),
+						},
+						ctx,
+					);
+					return null;
+				},
+				ask: async ({ question, model: requested }, ctx) => {
+					const current = await readRow(store, thing, ctx);
+					if (current.source === undefined)
+						throw new PluginError(
+							linkInboxPlugin.id("no-source"),
+							"Fetch this link's content before asking about it.",
+						);
+					if (current.thread.length >= THREAD_TURNS_MAX)
+						throw new PluginError(
+							linkInboxPlugin.id("thread-full"),
+							"This thread is full; start a new link to keep digging.",
+						);
+					const turn = { id: uuidv7(), question, status: "answering", askedAt: epochNow() };
+					await store.update({ link: thing, thread: [...current.thread, turn] }, ctx);
+					try {
+						const settings = await readSettings(ctx);
+						const resolved = await model.resolveModel(workspace, settings, requested ?? undefined, ctx);
+						const answer = await model.answer(current, question, resolved, access, ctx);
+						const latest = await readRow(store, thing, ctx);
+						await store.update(
+							{
+								link: thing,
+								thread: latest.thread.map((each) =>
+									each.id === turn.id
+										? { ...each, status: "answered", answer, model: modelLabelOf(resolved) }
+										: each,
+								),
+							},
+							ctx,
+						);
+					} catch (error) {
+						reportError(`link-inbox: answering ${thing} failed`, error, BACKGROUND_CONTEXT);
+						const latest = await readRow(store, thing, ctx);
+						await store.update(
+							{
+								link: thing,
+								thread: latest.thread.map((each) =>
+									each.id === turn.id ? { ...each, status: "failed", error: messageOf(error) } : each,
+								),
+							},
+							ctx,
+						);
+					}
+					return { turn: turn.id };
+				},
+				setSource: async ({ source }, ctx) => {
+					const current = await readRow(store, thing, ctx);
+					await store.update(
+						{
+							link: thing,
+							source,
+							fetch: { ...current.fetch, status: "fetched", fetcher: "manual", error: undefined },
+						},
+						ctx,
+					);
+					return null;
+				},
+				setArchived: async ({ archived }, ctx) => {
+					await store.update({ link: thing, archived }, ctx);
+					return null;
+				},
+			};
+		},
+		making: async ({ thing, input }, ctx) => {
+			assertPublicUrl(input.url);
+			await (await ctx.get(LinksStore, {})).start(
+				{
+					link: thing,
+					url: input.url,
+					note: input.note,
+					createdAt: epochNow(),
+					fetch: { status: "pending" },
+				},
+				ctx,
+			);
+		},
+		made: async ({ thing }, ctx) => {
+			const pipeline = await ctx.get(Pipeline, {});
+			try {
+				await pipeline.start({ link: thing }, ctx);
+			} finally {
+				pipeline.release();
+			}
+		},
+		deleted: async (thing, ctx) => {
+			await (await ctx.get(LinksStore, {})).clear({ link: thing }, ctx);
+		},
+	});
+	thingServer(host, InboxSettingsKind, {
+		implement: ({ thing, self }) => {
+			const store = self.get(LinksStore, {});
+			const row = self.liveQuery(store.settingsOf.one, { settings: thing as never }, { first: 1 });
+			return {
+				settings: () =>
+					self.derive([row], ([{ rows }]) => {
+						if (rows[0] === undefined)
+							throw new PluginError(linkInboxPlugin.id("no-row"), "The inbox settings have no row yet.");
+						return rows[0].value;
+					}),
+				setModel: async ({ model }, ctx) => {
+					await store.setModel({ settings: thing as never, model }, ctx);
+					return null;
+				},
+				setPrompt: async ({ prompt }, ctx) => {
+					const current = (await store.readSettings({ settings: thing as never }, ctx))?.value;
+					await store.setPrompt(
+						{ settings: thing as never, prompt, promptVersion: (current?.promptVersion ?? 0) + 1 },
+						ctx,
+					);
+					return null;
+				},
+			};
+		},
+		making: async ({ thing, input }, ctx) => {
+			await (await ctx.get(LinksStore, {})).startSettings({ settings: thing as never, value: input.settings }, ctx);
+		},
+	});
+});
+
+/** Serves the pipeline object: its job fetches a link's content and writes a first summary. */
+function servePipeline(host: FacetHost<PiRoamPrincipal>): void {
+	host.serve(Pipeline, (_params, self) => {
+		const things = self.get(Things, {});
+		const access = { providers: thingAs(self, ModelProvider), things: self.get(Things, {}) };
+		const job = self.job(PipelineJob, {
+			run: async ({ link, fullThread }, ctx) => {
+				const pi = await things.pi({}, ctx);
+				await runPipeline(link as LinkId, pi, fullThread === "yes", access, ctx);
+				return {};
+			},
+		});
+		return {
+			start: async ({ link, fullThread }, ctx) => {
+				await job.start({ link, fullThread }, ctx, { key: link });
+				return null;
+			},
+		};
+	});
+}
+
+/** One pipeline run: fetch the content, write it, then summarize it. Failures land on the row, never silently. */
+async function runPipeline(
+	link: LinkId,
+	pi: WorkspaceId,
+	fullThread: boolean,
+	access: model.ProviderAccess,
+	ctx: Ctx<PiRoamPrincipal>,
+): Promise<void> {
+	const store = await ctx.get(LinksStore, {});
+	try {
+		const current = await readRow(store, link, ctx);
+		await store.update({ link, fetch: { ...current.fetch, status: "fetching", error: undefined } }, ctx);
+		let fetched: Awaited<ReturnType<typeof fetchLink>>;
+		try {
+			fetched = await fetchLink(current.url, { fullThread });
+		} catch (error) {
+			await store.update({ link, fetch: { ...current.fetch, status: "failed", error: messageOf(error) } }, ctx);
+			return;
+		}
+		const row = await readRow(store, link, ctx);
+		const nextFetch = {
+			status: "fetched",
+			fetcher: fetched.fetcher,
+			title: fetched.title,
+			author: fetched.author,
+			fetchedAt: epochNow(),
+			threadAvailable: fetched.threadAvailable,
+		};
+		await store.update({ link, source: fetched.text, fetch: nextFetch }, ctx);
+		try {
+			const settings = await readSettings(ctx);
+			const resolved = await model.resolveModel(pi, settings, undefined, ctx);
+			const markdown = await model.summarize(
+				{ ...row, source: fetched.text, fetch: nextFetch },
+				settings ?? EMPTY_SETTINGS,
+				resolved,
+				access,
+				ctx,
+			);
+			const summary = {
+				id: uuidv7(),
+				markdown,
+				model: modelLabelOf(resolved),
+				thinking: resolved.choice.thinking ?? undefined,
+				promptVersion: (settings ?? EMPTY_SETTINGS).promptVersion,
+				createdAt: epochNow(),
+			};
+			await store.update({ link, summaries: [summary, ...row.summaries].slice(0, SUMMARIES_MAX) }, ctx);
+		} catch (error) {
+			reportError(`link-inbox: summarizing ${link} failed`, error, BACKGROUND_CONTEXT);
+			// The content is saved; only the summary failed, and Re-summarize redoes it alone.
+			await store.update(
+				{ link, fetch: { ...nextFetch, error: `Content saved, but the summary failed: ${messageOf(error)}` } },
+				ctx,
+			);
+		}
+	} finally {
+		store.release();
+	}
+}
+
+/** Serves the inbox object: the app's list and the capture box's save. */
+function serveInbox(host: FacetHost<PiRoamPrincipal>): void {
+	host.serve(
+		Inbox,
+		(_params, _principal, _admitted, self) => {
+			const store = self.get(LinksStore, {});
+			const things = self.get(Things, {});
+			return {
+				links: self.list("links", [[store.links.all, {}]]).value,
+				add: async ({ url, note }, ctx) => {
+					assertPublicUrl(url);
+					const workspace = await things.pi({}, ctx);
+					const made = await makeThing(
+						things,
+						LinkKind,
+						{
+							workspace,
+							name: nameOf(url, note),
+							input: { url, note },
+							by: { kind: "plugin", plugin: linkInboxPlugin.name },
+						},
+						ctx,
+					);
+					return { link: made.thing };
+				},
+			};
+		},
+		{ admit: admitOwner },
+	);
+}
+
+/** The settings as stored now (undefined while their seed hasn't committed), for a model call. Read once, never waited on. */
+async function readSettings(ctx: Ctx<PiRoamPrincipal>) {
+	const one = await ctx.get(OneThing, { kind: InboxSettingsKind.name });
+	try {
+		const id = one.thing.value;
+		if (id === undefined) return undefined;
+		const store = await ctx.get(LinksStore, {});
+		try {
+			return (await store.readSettings({ settings: id as never }, ctx))?.value;
+		} finally {
+			store.release();
+		}
+	} finally {
+		one.release();
+	}
+}
+
+/** One link's row, present. */
+async function readRow(store: StoreRef, link: LinkId, ctx: Ctx<PiRoamPrincipal>): Promise<LinkRow> {
+	const row = await store.read({ link }, ctx);
+	if (row === null) throw new PluginError(linkInboxPlugin.id("no-row"), "This link has no row.");
+	return row;
+}
+
+/** The store as the kinds and the pipeline call it. */
+type StoreRef = Reference<typeof LinksStore>;
+
+const EMPTY_SETTINGS = { model: null, prompt: "", promptVersion: 1 } as const;
+
+/** A link's thing name: its note, else the URL's host and path. */
+function nameOf(url: string, note: string | undefined): string {
+	if (note !== undefined && note.trim().length > 0) return note.trim().slice(0, 80);
+	try {
+		const parsed = new URL(url);
+		return `${parsed.hostname.replace(/^www\./, "")}${parsed.pathname}`.slice(0, 80);
+	} catch {
+		return url.slice(0, 80);
+	}
+}
+
+function modelLabelOf(resolved: model.ResolvedModel): string {
+	return `${resolved.choice.provider}/${resolved.choice.model}`;
+}
+
+function messageOf(error: unknown): string {
+	return (error instanceof Error ? error.message : String(error)).slice(0, 300);
+}
