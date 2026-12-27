@@ -105,7 +105,7 @@ async function getBytes(
 			await assertPublicUrl(current);
 			const response = await requestBytes(current, accept, maxBytes, controller.signal);
 			if (response.status >= 300 && response.status < 400) {
-				const location = response.headers["location"];
+				const location = response.headers.location;
 				if (location === undefined) throw new FetchFailure("The site redirected without a target.");
 				current = redirectTarget(current, location).href;
 				continue;

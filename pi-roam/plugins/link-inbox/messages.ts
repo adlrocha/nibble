@@ -50,6 +50,11 @@ export const messages = linkInboxPlugin.messages({
 		saveSource: "Save source",
 		cancel: "Cancel",
 		archive: "Archive",
+		delete: "Delete",
+		deleteConfirm: "Delete this link for good? Its summaries and thread go with it.",
+		deleteArchived: "Delete archived",
+		deleteArchivedConfirm: (count: number) =>
+			`Delete all ${count} archived links for good? Their summaries and threads go with them.`,
 		unarchive: "Unarchive",
 		openOriginal: "Open original",
 		addedAt: "Saved",

@@ -3,7 +3,7 @@
 
 import { Markdown } from "@earendil-works/elanor-markdown/react";
 import { Button, Stack, Text, TextArea } from "@earendil-works/elanor-react";
-import { PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
+import { PI_WORKSPACE, Workspace } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import {
 	type Action,
@@ -38,53 +38,73 @@ export function DetailBody({ held, onBack }: { readonly held: HeldOfLink; readon
 	const [editingSource, setEditingSource] = useState(false);
 	const [override, setOverride] = useState<ModelChoice | null>(null);
 	const models = useSessionModels(PI_WORKSPACE, "new");
+	const place = useHeld(Workspace, { workspace: PI_WORKSPACE }, []);
+	const move = place.kind === "ready" ? place.held.can.move : undefined;
 	return (
-		<Stack gap="medium" data-link-inbox-detail={row.link}>
-			<div className={styles.detailHead}>
-				{onBack !== undefined && (
-					<Button hierarchy="tertiary" onClick={onBack}>
-						← {t("inbox")}
-					</Button>
+		<div className={styles.scroll}>
+			<Stack gap="medium" className={styles.detail} data-link-inbox-detail={row.link}>
+				<div className={styles.detailHead}>
+					{onBack !== undefined && (
+						<Button hierarchy="tertiary" onClick={onBack} data-link-inbox-back>
+							← {t("inbox")}
+						</Button>
+					)}
+					<a href={row.url} target="_blank" rel="noreferrer noopener" className={styles.original}>
+						{t("openOriginal")} ↗
+					</a>
+					{write !== undefined && (
+						<Button
+							hierarchy="tertiary"
+							onClick={() =>
+								void action.run((ctx) => write.setArchived({ archived: row.archived === 1 ? 0 : 1 }, ctx))
+							}
+						>
+							{row.archived === 1 ? t("unarchive") : t("archive")}
+						</Button>
+					)}
+					{move !== undefined && (
+						<Button
+							hierarchy="tertiary"
+							semantic="negative"
+							onClick={() => {
+								if (!window.confirm(t("deleteConfirm"))) return;
+								void action.run(async (ctx) => {
+									await move.removeThing({ thing: row.link as LinkId }, ctx);
+									onBack?.();
+								});
+							}}
+							data-link-inbox-delete
+						>
+							{t("delete")}
+						</Button>
+					)}
+				</div>
+				<Stack gap="small">
+					<span className={styles.detailTitle}>{row.fetch.title ?? row.url}</span>
+					<RowNote>{row.url}</RowNote>
+					{row.note !== undefined && <RowNote>{row.note}</RowNote>}
+					{row.fetch.author !== undefined && <RowNote>{row.fetch.author}</RowNote>}
+				</Stack>
+				<FetchPanel row={row} write={write} action={action} onEditSource={() => setEditingSource(true)} />
+				<ErrorLine text={action.error} />
+				<div className={styles.modelRow}>
+					<ModelPicker
+						models={models.kind === "ready" ? models.rows : undefined}
+						value={override}
+						onChange={(choice) => setOverride(choice)}
+						onNone={() => setOverride(null)}
+						variant="field"
+					/>
+				</div>
+				{editingSource ? (
+					<SourceEditor row={row} write={write} action={action} onClose={() => setEditingSource(false)} />
+				) : (
+					<RowNote>{t("sourceHint")}</RowNote>
 				)}
-				<a href={row.url} target="_blank" rel="noreferrer noopener" className={styles.original}>
-					{t("openOriginal")} ↗
-				</a>
-				{write !== undefined && (
-					<Button
-						hierarchy="tertiary"
-						onClick={() =>
-							void action.run((ctx) => write.setArchived({ archived: row.archived === 1 ? 0 : 1 }, ctx))
-						}
-					>
-						{row.archived === 1 ? t("unarchive") : t("archive")}
-					</Button>
-				)}
-			</div>
-			<Stack gap="small">
-				<Text>{row.fetch.title ?? row.url}</Text>
-				<RowNote>{row.url}</RowNote>
-				{row.note !== undefined && <RowNote>{row.note}</RowNote>}
-				{row.fetch.author !== undefined && <RowNote>{row.fetch.author}</RowNote>}
+				<Summaries row={row} write={write} action={action} override={override} />
+				<Thread row={row} write={write} action={action} override={override} />
 			</Stack>
-			<FetchPanel row={row} write={write} action={action} onEditSource={() => setEditingSource(true)} />
-			<ErrorLine text={action.error} />
-			<div className={styles.modelRow}>
-				<ModelPicker
-					models={models.kind === "ready" ? models.rows : undefined}
-					value={override}
-					onChange={(choice) => setOverride(choice)}
-					onNone={() => setOverride(null)}
-					variant="field"
-				/>
-			</div>
-			{editingSource ? (
-				<SourceEditor row={row} write={write} action={action} onClose={() => setEditingSource(false)} />
-			) : (
-				<RowNote>{t("sourceHint")}</RowNote>
-			)}
-			<Summaries row={row} write={write} action={action} override={override} />
-			<Thread row={row} write={write} action={action} override={override} />
-		</Stack>
+		</div>
 	);
 }
 
@@ -189,7 +209,7 @@ function Summaries({
 	return (
 		<section className={styles.summaries}>
 			<div className={styles.sectionHead}>
-				<Text>{t("summaries")}</Text>
+				<span className={styles.sectionTitle}>{t("summaries")}</span>
 				{write !== undefined && (
 					<Button
 						hierarchy="secondary"
@@ -257,13 +277,14 @@ function Thread({
 	const [question, setQuestion] = useState("");
 	return (
 		<section className={styles.thread}>
-			<Text>{t("thread")}</Text>
+			<span className={styles.sectionTitle}>{t("thread")}</span>
 			<RowNote>{t("threadHint")}</RowNote>
 			{row.thread.map((turn) => (
 				<TurnView key={turn.id} turn={turn} />
 			))}
 			{write !== undefined && (
 				<form
+					className={styles.askBox}
 					onSubmit={(event) => {
 						event.preventDefault();
 						if (question.trim().length === 0) return;

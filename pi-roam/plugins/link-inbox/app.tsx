@@ -1,19 +1,24 @@
 // The Link inbox app: paste a link (and why you're saving it), see every saved link newest first, filter and search,
-// open one to read its summaries and thread. The inbox object is owner-only; the things layer owns each link's access.
+// archive or delete a card right in the list, open one to read its summaries and thread. The list scrolls; the
+// capture box and the tabs stay put. The inbox object is owner-only; the things layer owns each link's access.
 
-import { Button, Input, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, IconButton, Input, Text } from "@earendil-works/elanor-react";
+import { PI_WORKSPACE, Workspace } from "@earendil-works/pi-roam/v1";
 import {
 	type AppProps,
+	ArchiveIcon,
+	DeleteIcon,
 	ErrorLine,
 	InboxIcon,
 	SearchField,
+	UnarchiveIcon,
 	useAction,
 	useHeld,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { useState } from "react";
 import styles from "./app.module.css";
-import { Inbox, type LinkId, type LinkRow } from "./contract.ts";
+import { Inbox, type LinkId, LinkKind, type LinkRow } from "./contract.ts";
 import { LinkDetail } from "./detail.tsx";
 import { messages } from "./messages.ts";
 import type { AppMode } from "./route.ts";
@@ -22,11 +27,6 @@ export function InboxApp({ route }: AppProps<AppMode>) {
 	const mode = route.value;
 	return (
 		<div className={styles.app} data-link-inbox={mode.kind}>
-			<header className={styles.header}>
-				<Button hierarchy="tertiary" onClick={() => route.go({ kind: "inbox" })} iconStart={<InboxIcon />}>
-					Link inbox
-				</Button>
-			</header>
 			{mode.kind === "link" ? (
 				<LinkDetail link={mode.link} onBack={() => route.go({ kind: "inbox" })} />
 			) : (
@@ -43,6 +43,7 @@ function InboxList({ archived, route }: { readonly archived: boolean; readonly r
 	if (hold.kind === "loading") return <Text>…</Text>;
 	if (hold.kind !== "ready") return <ErrorLine text={hold.kind === "failed" ? hold.error : hold.why} />;
 	const rows = hold.held.data.links.rows;
+	const open = rows.filter((row) => row.archived !== 1).length;
 	const shown = rows.filter((row) => {
 		if ((row.archived === 1) !== archived) return false;
 		if (search.trim().length === 0) return true;
@@ -51,41 +52,54 @@ function InboxList({ archived, route }: { readonly archived: boolean; readonly r
 			row.url.toLowerCase().includes(words) ||
 			(row.note ?? "").toLowerCase().includes(words) ||
 			(row.fetch.title ?? "").toLowerCase().includes(words) ||
+			(row.fetch.author ?? "").toLowerCase().includes(words) ||
 			row.summaries.some((summary) => summary.markdown.toLowerCase().includes(words))
 		);
 	});
 	return (
-		<Stack gap="medium">
-			<Capture />
-			<div className={styles.tabs}>
-				<Button hierarchy={archived ? "tertiary" : "secondary"} onClick={() => route.go({ kind: "inbox" })}>
-					{t("openTab")} ({rows.filter((row) => row.archived !== 1).length})
-				</Button>
-				<Button hierarchy={archived ? "secondary" : "tertiary"} onClick={() => route.go({ kind: "archived" })}>
-					{t("archivedTab")} ({rows.filter((row) => row.archived === 1).length})
-				</Button>
-				<SearchField value={search} onChange={setSearch} placeholder={t("search")} aria-label={t("search")} />
+		<>
+			<header className={styles.header}>
+				<span className={styles.brand}>
+					<InboxIcon /> Link inbox
+				</span>
+				<Capture />
+				<div className={styles.tabs}>
+					<Button hierarchy={archived ? "tertiary" : "secondary"} onClick={() => route.go({ kind: "inbox" })}>
+						{t("openTab")} · {open}
+					</Button>
+					<Button hierarchy={archived ? "secondary" : "tertiary"} onClick={() => route.go({ kind: "archived" })}>
+						{t("archivedTab")} · {rows.length - open}
+					</Button>
+					<div className={styles.search}>
+						<SearchField value={search} onChange={setSearch} placeholder={t("search")} />
+					</div>
+					{archived && rows.some((row) => row.archived === 1) && <DeleteArchived />}
+				</div>
+			</header>
+			<div className={styles.scroll}>
+				{shown.length === 0 ? (
+					<div className={styles.empty}>
+						<Text>
+							{rows.length === 0 && !archived
+								? t("emptyInbox")
+								: search.length > 0
+									? t("noResults")
+									: t("emptyArchived")}
+						</Text>
+					</div>
+				) : (
+					<ul className={styles.list}>
+						{shown.map((row) => (
+							<LinkCard
+								key={row.link}
+								row={row}
+								onOpen={() => route.go({ kind: "link", link: row.link as LinkId })}
+							/>
+						))}
+					</ul>
+				)}
 			</div>
-			{shown.length === 0 ? (
-				<Text>
-					{rows.length === 0 && !archived
-						? t("emptyInbox")
-						: search.length > 0
-							? t("noResults")
-							: t("emptyArchived")}
-				</Text>
-			) : (
-				<ul className={styles.list}>
-					{shown.map((row) => (
-						<LinkCard
-							key={row.link}
-							row={row}
-							onOpen={() => route.go({ kind: "link", link: row.link as LinkId })}
-						/>
-					))}
-				</ul>
-			)}
-		</Stack>
+		</>
 	);
 }
 
@@ -113,7 +127,7 @@ function Capture() {
 				});
 			}}
 		>
-			<Stack gap="small">
+			<div className={styles.captureRow}>
 				<Input
 					value={url}
 					onValueChange={(next: string) => setUrl(next)}
@@ -122,46 +136,133 @@ function Capture() {
 					inputMode="url"
 					data-link-inbox-url
 				/>
-				<Input
-					value={note}
-					onValueChange={(next: string) => setNote(next)}
-					placeholder={t("noteLabel")}
-					aria-label={t("noteLabel")}
-					data-link-inbox-note
-				/>
 				<Button type="submit" hierarchy="primary" disabled={!valid} pending={action.pending} data-link-inbox-save>
 					{t("save")}
 				</Button>
-				<ErrorLine text={action.error} />
-			</Stack>
+			</div>
+			<Input
+				value={note}
+				onValueChange={(next: string) => setNote(next)}
+				placeholder={t("noteLabel")}
+				aria-label={t("noteLabel")}
+				data-link-inbox-note
+			/>
+			<ErrorLine text={action.error} />
 		</form>
 	);
 }
 
-/** One link in the list: its title or URL, its state, and the first summary's first lines. */
+/** One link in the list: title or URL, source state, the preferred summary's first lines, and its actions. */
 function LinkCard({ row, onOpen }: { readonly row: LinkRow; readonly onOpen: () => void }) {
 	const { t } = useMessages(messages);
 	const preferred = row.summaries.find((summary) => summary.preferred === 1) ?? row.summaries[0];
-	const status =
-		row.fetch.status === "fetching" || row.fetch.status === "pending"
-			? t("fetching")
-			: row.fetch.status === "failed"
-				? t("fetchFailed")
-				: row.summaries.length === 0
-					? t("summarizing")
-					: undefined;
+	const busy = row.fetch.status === "fetching" || row.fetch.status === "pending";
 	return (
-		<li className="link-inbox-card" data-link-inbox-card={row.link}>
+		<li className={styles.card} data-link-inbox-card={row.link}>
 			<button type="button" className={styles.cardOpen} onClick={onOpen}>
+				<span className={styles.cardTop}>
+					<span className={styles.cardHost}>{hostOf(row.url)}</span>
+					{row.fetch.author !== undefined && <span className={styles.cardAuthor}>{row.fetch.author}</span>}
+					<span className={styles.cardDate}>{dateOf(row.createdAt)}</span>
+				</span>
 				<span className={styles.cardTitle}>{row.fetch.title ?? row.note ?? row.url}</span>
-				<span className={styles.cardUrl}>{row.url}</span>
-				{row.fetch.author !== undefined && <span className={styles.cardAuthor}>{row.fetch.author}</span>}
-				{status !== undefined && <span className={styles.cardStatus}>{status}</span>}
-				{row.fetch.error !== undefined && <span className={styles.cardError}>{row.fetch.error}</span>}
-				{preferred !== undefined && <span className={styles.cardSummary}>{firstLines(preferred.markdown)}</span>}
+				{row.note !== undefined && row.fetch.title !== undefined && (
+					<span className={styles.cardNote}>{row.note}</span>
+				)}
+				{busy && <span className={styles.cardStatus}>{t("fetching")}</span>}
+				{!busy && row.fetch.status === "failed" && <span className={styles.cardError}>{t("fetchFailed")}</span>}
+				{!busy && row.fetch.error !== undefined && <span className={styles.cardError}>{row.fetch.error}</span>}
+				{preferred !== undefined ? (
+					<span className={styles.cardSummary}>{firstLines(preferred.markdown)}</span>
+				) : (
+					!busy && row.source !== undefined && <span className={styles.cardStatus}>{t("summarizing")}</span>
+				)}
 			</button>
+			<CardActions row={row} />
 		</li>
 	);
+}
+
+/** One click empties the Archived tab: every archived link deleted after a confirm. */
+function DeleteArchived() {
+	const { t } = useMessages(messages);
+	const inbox = useHeld(Inbox, {}, ["links"]);
+	const place = useHeld(Workspace, { workspace: PI_WORKSPACE }, []);
+	const action = useAction(place.kind === "ready" ? place.held : undefined);
+	if (inbox.kind !== "ready" || place.kind !== "ready" || place.held.can.move === undefined) return null;
+	const move = place.held.can.move;
+	return (
+		<Button
+			hierarchy="tertiary"
+			semantic="negative"
+			pending={action.pending}
+			onClick={() => {
+				const archived = inbox.held.data.links.rows.filter((row) => row.archived === 1);
+				if (!window.confirm(t("deleteArchivedConfirm", archived.length))) return;
+				void action.run(async (ctx) => {
+					for (const row of archived) await move.removeThing({ thing: row.link as LinkId }, ctx);
+				});
+			}}
+			data-link-inbox-delete-archived
+		>
+			{t("deleteArchived")}
+		</Button>
+	);
+}
+
+/** Archive/unarchive and delete on the card itself, through the link thing's own grants. */
+function CardActions({ row }: { readonly row: LinkRow }) {
+	const { t } = useMessages(messages);
+	const hold = useHeld(LinkKind.contract, { workspace: PI_WORKSPACE, thing: row.link as LinkId }, []);
+	const place = useHeld(Workspace, { workspace: PI_WORKSPACE }, []);
+	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
+	if (hold.kind !== "ready") return null;
+	const write = hold.held.can.write;
+	const move = place.kind === "ready" ? place.held.can.move : undefined;
+	return (
+		<div className={styles.cardActions}>
+			{write !== undefined && (
+				<IconButton
+					aria-label={row.archived === 1 ? t("unarchive") : t("archive")}
+					title={row.archived === 1 ? t("unarchive") : t("archive")}
+					hierarchy="tertiary"
+					onClick={() =>
+						void action.run((ctx) => write.setArchived({ archived: row.archived === 1 ? 0 : 1 }, ctx))
+					}
+					data-link-inbox-card-archive={row.link}
+				>
+					{row.archived === 1 ? <UnarchiveIcon /> : <ArchiveIcon />}
+				</IconButton>
+			)}
+			{move?.removeThing !== undefined && (
+				<IconButton
+					aria-label={t("delete")}
+					title={t("delete")}
+					hierarchy="tertiary"
+					onClick={() => {
+						if (!window.confirm(t("deleteConfirm"))) return;
+						void action.run((ctx) => move.removeThing({ thing: row.link as LinkId }, ctx));
+					}}
+					data-link-inbox-card-delete={row.link}
+				>
+					<DeleteIcon />
+				</IconButton>
+			)}
+			<ErrorLine text={action.error} />
+		</div>
+	);
+}
+
+function hostOf(url: string): string {
+	try {
+		return new URL(url).hostname.replace(/^www\./, "");
+	} catch {
+		return url;
+	}
+}
+
+function dateOf(at: number): string {
+	return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function firstLines(markdown: string): string {
@@ -170,5 +271,6 @@ function firstLines(markdown: string): string {
 		.filter((line) => line.trim().length > 0)
 		.slice(0, 3)
 		.join(" ")
-		.slice(0, 400);
+		.replace(/[*_`#]/g, "")
+		.slice(0, 320);
 }

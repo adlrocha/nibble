@@ -2,7 +2,7 @@
 // and thread, save new links, summarize and ask follow-ups — the same methods the app calls, as the agents, with the
 // tick the things layer grants them. Nothing is held: each tool opens the link for its call.
 
-import { agentTool, defineFacet, obj, opt, str, Workspace, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { agentTool, defineFacet, int, obj, opt, str, Workspace, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { chord } from "@earendil-works/pi-roam/v1/worker";
 import {
 	answered,
@@ -20,7 +20,7 @@ export default defineFacet((_host, self) => {
 	thingTools(self, LinkKind, {
 		description:
 			"Link inbox: saved links (posts, articles, PDFs) with their fetched content, summaries and a Q&A thread per link. The owner reads them in the Link inbox app.",
-		tools: ({ here }) => [save(here), read(), summarize(), ask()],
+		tools: ({ here }) => [save(here), read(), summarize(), ask(), archive()],
 	});
 });
 
@@ -98,6 +98,25 @@ function ask() {
 				turn: await chord(async (ctx) => {
 					const held = await getThingWith(LinkKind, link, "write", ctx);
 					return (await held.ask({ question }, ctx)).turn;
+				}, context),
+			}),
+	});
+}
+
+function archive() {
+	return defineTool({
+		name: "archive",
+		description:
+			`Archives or unarchives a saved link (${LINK_FROM}); archived links leave the Open tab but stay in the inbox. ` +
+			"Answers `{ archived }` (1 archived, 0 open).",
+		parameters: obj({ link: LinkId, archived: int({ min: 0, max: 1 }) }),
+		structuredOutputSchema: obj({ archived: int() }),
+		execute: async ({ link, archived }, _api, context) =>
+			answered({
+				archived: await chord(async (ctx) => {
+					const held = await getThingWith(LinkKind, link, "write", ctx);
+					await held.setArchived({ archived }, ctx);
+					return archived;
 				}, context),
 			}),
 	});
