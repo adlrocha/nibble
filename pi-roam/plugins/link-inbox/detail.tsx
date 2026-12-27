@@ -4,6 +4,7 @@
 import { Markdown } from "@earendil-works/elanor-markdown/react";
 import { Button, Stack, Text, TextArea } from "@earendil-works/elanor-react";
 import { PI_WORKSPACE } from "@earendil-works/pi-roam/v1";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import {
 	type Action,
 	ErrorLine,
@@ -13,6 +14,7 @@ import {
 	useHeld,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
+import { ModelPicker, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useState } from "react";
 import styles from "./app.module.css";
 import { type LinkId, LinkKind, type LinkRow, type Summary, type Turn } from "./contract.ts";
@@ -34,6 +36,8 @@ export function DetailBody({ held, onBack }: { readonly held: HeldOfLink; readon
 	const action = useAction(held);
 	const write = held.can.write;
 	const [editingSource, setEditingSource] = useState(false);
+	const [override, setOverride] = useState<ModelChoice | null>(null);
+	const models = useSessionModels(PI_WORKSPACE, "new");
 	return (
 		<Stack gap="medium" data-link-inbox-detail={row.link}>
 			<div className={styles.detailHead}>
@@ -64,13 +68,22 @@ export function DetailBody({ held, onBack }: { readonly held: HeldOfLink; readon
 			</Stack>
 			<FetchPanel row={row} write={write} action={action} onEditSource={() => setEditingSource(true)} />
 			<ErrorLine text={action.error} />
+			<div className={styles.modelRow}>
+				<ModelPicker
+					models={models.kind === "ready" ? models.rows : undefined}
+					value={override}
+					onChange={(choice) => setOverride(choice)}
+					onNone={() => setOverride(null)}
+					variant="field"
+				/>
+			</div>
 			{editingSource ? (
 				<SourceEditor row={row} write={write} action={action} onClose={() => setEditingSource(false)} />
 			) : (
 				<RowNote>{t("sourceHint")}</RowNote>
 			)}
-			<Summaries row={row} write={write} action={action} />
-			<Thread row={row} write={write} action={action} />
+			<Summaries row={row} write={write} action={action} override={override} />
+			<Thread row={row} write={write} action={action} override={override} />
 		</Stack>
 	);
 }
@@ -164,10 +177,12 @@ function Summaries({
 	row,
 	write,
 	action,
+	override,
 }: {
 	readonly row: LinkRow;
 	readonly write: WriteOfLink | undefined;
 	readonly action: ActionOfLink;
+	readonly override: ModelChoice | null;
 }) {
 	const { t } = useMessages(messages);
 	const ordered = [...row.summaries].sort((a, b) => (b.preferred ?? 0) - (a.preferred ?? 0));
@@ -179,7 +194,7 @@ function Summaries({
 					<Button
 						hierarchy="secondary"
 						disabled={row.source === undefined}
-						onClick={() => void action.run((ctx) => write.summarize({}, ctx))}
+						onClick={() => void action.run((ctx) => write.summarize({ model: override }, ctx))}
 						data-link-inbox-summarize
 					>
 						{row.summaries.length === 0 ? t("summarize") : t("reSummarize")}
@@ -231,10 +246,12 @@ function Thread({
 	row,
 	write,
 	action,
+	override,
 }: {
 	readonly row: LinkRow;
 	readonly write: WriteOfLink | undefined;
 	readonly action: ActionOfLink;
+	readonly override: ModelChoice | null;
 }) {
 	const { t } = useMessages(messages);
 	const [question, setQuestion] = useState("");
@@ -251,7 +268,7 @@ function Thread({
 						event.preventDefault();
 						if (question.trim().length === 0) return;
 						void action.run(async (ctx) => {
-							await write.ask({ question: question.trim() }, ctx);
+							await write.ask({ question: question.trim(), model: override }, ctx);
 							setQuestion("");
 						});
 					}}

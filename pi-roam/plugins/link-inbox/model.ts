@@ -242,13 +242,7 @@ async function complete(
 	const { choice, definition } = resolved;
 	// A model provider thing opens at the place it's used (Pi: the owner's providers), held through the interface.
 	const pi = await access.things.pi({}, ctx);
-	const { auth, requestProvider } = await authorize(
-		resolved,
-		access,
-		pi,
-		choice.provider as ProviderId,
-		ctx,
-	);
+	const { auth, requestProvider } = await authorize(resolved, access, pi, choice.provider as ProviderId, ctx);
 	const effective = definition;
 	const model: Model<Api> = {
 		...effective,
