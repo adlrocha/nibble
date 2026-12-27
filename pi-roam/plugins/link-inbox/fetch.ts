@@ -95,17 +95,28 @@ async function getBytes(
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 	try {
-		const response = await fetch(url, {
-			signal: controller.signal,
-			redirect: "follow",
-			headers: { accept, "user-agent": "PiRoamLinkInbox/0.1 (+personal read-later)" },
-		});
-		if (!response.ok) throw new FetchFailure(`The site answered ${response.status} ${response.statusText}.`);
-		if (response.url !== url) {
-			const final = parseHttpUrl(response.url);
-			if (isPrivateHost(final.hostname))
-				throw new FetchFailure("The link redirects to a local address; not fetched.");
+		// Redirects are followed by hand: every hop is validated (and its DNS resolved) *before* it is
+		// requested, so a public URL can't bounce the request into a private or metadata endpoint.
+		let current = url;
+		let response: Response | undefined;
+		for (let hop = 0; hop < 6; hop += 1) {
+			await assertPublicUrl(current);
+			const answered = await fetch(current, {
+				signal: controller.signal,
+				redirect: "manual",
+				headers: { accept, "user-agent": "PiRoamLinkInbox/0.1 (+personal read-later)" },
+			});
+			if (answered.status >= 300 && answered.status < 400) {
+				const location = answered.headers.get("location");
+				if (location === null) throw new FetchFailure("The site redirected without a target.");
+				current = redirectTarget(current, location).href;
+				continue;
+			}
+			response = answered;
+			break;
 		}
+		if (response === undefined) throw new FetchFailure("Too many redirects.");
+		if (!response.ok) throw new FetchFailure(`The site answered ${response.status} ${response.statusText}.`);
 		const reader = response.body?.getReader();
 		if (reader === undefined) throw new FetchFailure("The site sent no body.");
 		const chunks: Uint8Array[] = [];

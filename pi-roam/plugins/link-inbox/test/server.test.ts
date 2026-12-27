@@ -153,6 +153,19 @@ describe("editing", () => {
 		assert.equal((await store.read({ link }, context))?.summaries.length, 1);
 	});
 
+	it("a pipeline run's summary and run record commit together, so its replay stops", async () => {
+		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
+		const { LinksStore } = await import("../store.ts");
+		const store = await k.host.get(LinksStore, {}, context);
+		const summary = { id: "run-summary", markdown: "A summary.", promptVersion: 1, createdAt: 1 as never };
+		assert.equal(await store.runDone({ link, run: "run-1" }, context), false);
+		await store.appendSummary({ link, summary, key: "run-summary", run: "run-1" }, context);
+		assert.equal(await store.runDone({ link, run: "run-1" }, context), true);
+		// The pipeline's replay guard is this read: a finished run returns before fetching or summarizing.
+		assert.equal(await store.runDone({ link, run: "run-1" }, context), true);
+		assert.equal((await store.read({ link }, context))?.summaries.length, 1);
+	});
+
 	it("deleting the thing clears its row, and clearing again is harmless", async () => {
 		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
 		const { LinksStore } = await import("../store.ts");

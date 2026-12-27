@@ -25,15 +25,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { admitOwner, makeThing, OneThing, Things, thingAs, thingServer } from "@earendil-works/pi-roam/v1/server";
-import {
-	Inbox,
-	InboxSettingsKind,
-	type LinkId,
-	LinkKind,
-	type LinkRow,
-	SUMMARIES_MAX,
-	THREAD_TURNS_MAX,
-} from "./contract.ts";
+import { Inbox, InboxSettingsKind, type LinkId, LinkKind, type LinkRow, THREAD_TURNS_MAX } from "./contract.ts";
 import { assertPublicUrl, fetchLink } from "./fetch.ts";
 import * as model from "./model.ts";
 import { linkInboxPlugin } from "./plugin.ts";
@@ -52,7 +44,7 @@ const Pipeline = linkInboxPlugin.local("pipeline", {
 /** The pipeline job's args and result. */
 const PipelineJob = linkInboxPlugin.job("run", {
 	version: 1,
-	args: obj({ link: str(), fullThread: opt(str()) }),
+	args: obj({ link: str(), fullThread: opt(str()), run: str() }),
 	result: obj({}),
 	persist: { resume: "rerun" },
 });
@@ -100,10 +92,7 @@ export default defineFacet((host) => {
 						promptVersion: (settings ?? EMPTY_SETTINGS).promptVersion,
 						createdAt: epochNow(),
 					};
-					await store.update(
-						{ link: thing, summaries: [summary, ...current.summaries].slice(0, SUMMARIES_MAX) },
-						ctx,
-					);
+					await store.appendSummary({ link: thing, summary }, ctx);
 					return { summary: summary.id };
 				},
 				preferSummary: async ({ summary }, ctx) => {
@@ -225,15 +214,16 @@ function servePipeline(host: FacetHost<PiRoamPrincipal>): void {
 		const things = self.get(Things, {});
 		const access = { providers: thingAs(self, ModelProvider), things: self.get(Things, {}) };
 		const job = self.job(PipelineJob, {
-			run: async ({ link, fullThread }, ctx) => {
+			run: async ({ link, fullThread, run }, ctx) => {
 				const pi = await things.pi({}, ctx);
-				await runPipeline(link as LinkId, pi, fullThread === "yes", access, ctx);
+				await runPipeline(link as LinkId, pi, fullThread === "yes", run, access, ctx);
 				return {};
 			},
 		});
 		return {
 			start: async ({ link, fullThread }, ctx) => {
-				await job.start({ link, fullThread }, ctx, { key: link });
+				// One run id per start: its summary and run record commit together, so a crash's replay stops.
+				await job.start({ link, fullThread, run: uuidv7() }, ctx, { key: link });
 				return null;
 			},
 		};
@@ -245,11 +235,13 @@ async function runPipeline(
 	link: LinkId,
 	pi: WorkspaceId,
 	fullThread: boolean,
+	run: string,
 	access: model.ProviderAccess,
 	ctx: Ctx<PiRoamPrincipal>,
 ): Promise<void> {
 	const store = await ctx.get(LinksStore, {});
 	try {
+		if (await store.runDone({ link, run }, ctx)) return;
 		const current = await readRow(store, link, ctx);
 		await store.update({ link, fetch: { ...current.fetch, status: "fetching", error: undefined } }, ctx);
 		let fetched: Awaited<ReturnType<typeof fetchLink>>;
@@ -257,6 +249,7 @@ async function runPipeline(
 			fetched = await fetchLink(current.url, { fullThread });
 		} catch (error) {
 			await store.writeFetched({ link, fetch: { status: "failed", error: messageOf(error) } }, ctx);
+			await store.finishRun({ link, run }, ctx);
 			return;
 		}
 		const nextFetch = {
@@ -274,9 +267,13 @@ async function runPipeline(
 			const settings = await readSettings(ctx);
 			const resolved = await model.resolveModel(pi, settings, undefined, ctx);
 			const summaryKey = pipelineSummaryId(row, settings ?? EMPTY_SETTINGS, modelLabelOf(resolved));
-			if (row.summaries.some((each) => each.id === summaryKey)) return;
+			if (row.summaries.some((each) => each.id === summaryKey)) {
+				await store.finishRun({ link, run }, ctx);
+				return;
+			}
+			// The summary describes the source that actually landed (a manual edit that won, when there was one).
 			const markdown = await model.summarize(
-				{ ...row, source: fetched.text, fetch: nextFetch },
+				{ ...row, fetch: nextFetch },
 				settings ?? EMPTY_SETTINGS,
 				resolved,
 				access,
@@ -290,7 +287,7 @@ async function runPipeline(
 				promptVersion: (settings ?? EMPTY_SETTINGS).promptVersion,
 				createdAt: epochNow(),
 			};
-			await store.appendSummary({ link, summary, key: summaryKey }, ctx);
+			await store.appendSummary({ link, summary, key: summaryKey, run }, ctx);
 		} catch (error) {
 			reportError(`link-inbox: summarizing ${link} failed`, error, BACKGROUND_CONTEXT);
 			// The content is saved; only the summary failed, and Re-summarize redoes it alone.
@@ -298,6 +295,7 @@ async function runPipeline(
 				{ link, fetch: { ...nextFetch, error: `Content saved, but the summary failed: ${messageOf(error)}` } },
 				ctx,
 			);
+			await store.finishRun({ link, run }, ctx);
 		}
 	} finally {
 		store.release();

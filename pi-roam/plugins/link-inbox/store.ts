@@ -6,6 +6,7 @@ import {
 	arr,
 	bool,
 	EpochMs,
+	epochNow,
 	eq,
 	type FacetHost,
 	int,
@@ -51,6 +52,13 @@ const Rows = linkInboxPlugin.table("links", {
 	key: ["link"],
 });
 
+/** Pipeline runs that finished (summary and this record commit together): a retried run stops here. */
+const Runs = linkInboxPlugin.table("runs", {
+	version: 1,
+	columns: { link: LinkId, run: str(), doneAt: EpochMs },
+	key: ["link", "run"],
+});
+
 /** The inbox settings' one row (the seeded settings thing). */
 const Settings = linkInboxPlugin.table("settings", {
 	version: 1,
@@ -86,7 +94,11 @@ export const LinksStore = linkInboxPlugin.local("store", {
 			nul(),
 		),
 		/** Adds a summary on the latest row (never a stale array); `key` dedupes a pipeline's retried run. */
-		appendSummary: method(obj({ link: LinkId, summary: Summary, key: opt(str()) }), nul()),
+		appendSummary: method(obj({ link: LinkId, summary: Summary, key: opt(str()), run: opt(str()) }), nul()),
+		/** Whether pipeline run `run` of a link already finished (its summary and run record committed). */
+		runDone: method(obj({ link: LinkId, run: str() }), bool()),
+		/** Marks a run finished without a summary (a failed fetch): a crash's replay stops here too. */
+		finishRun: method(obj({ link: LinkId, run: str() }), nul()),
 		/** Marks one summary preferred, on the latest row. */
 		preferSummary: method(obj({ link: LinkId, summary: str() }), nul()),
 		/** Adds a turn on the latest row; answers false when the thread is full. */
@@ -126,6 +138,7 @@ export const LinksStore = linkInboxPlugin.local("store", {
 export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(LinksStore, (_params, self) => {
 		const rows = self.table(Rows);
+		const runs = self.table(Runs);
 		const settings = self.table(Settings);
 		return {
 			links: self.queries(
@@ -174,7 +187,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					await patch(tx, rows, link, parts);
 					return null;
 				}, ctx),
-			appendSummary: ({ link, summary, key }, ctx) =>
+			appendSummary: ({ link, summary, key, run }, ctx) =>
 				self.tx(async (tx) => {
 					const row = await tx.get(rows, { link });
 					if (row === undefined) return null;
@@ -182,6 +195,13 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					if (row.summaries.some((each) => each.id === id)) return null;
 					const next = [{ ...summary, id }, ...row.summaries].slice(0, SUMMARIES_MAX);
 					tx.update(rows, { link }, { summaries: next });
+					if (run !== undefined) tx.put(runs, { link, run, doneAt: epochNow() });
+					return null;
+				}, ctx),
+			runDone: ({ link, run }, ctx) => self.tx(async (tx) => (await tx.get(runs, { link, run })) !== undefined, ctx),
+			finishRun: ({ link, run }, ctx) =>
+				self.tx(async (tx) => {
+					tx.put(runs, { link, run, doneAt: epochNow() });
 					return null;
 				}, ctx),
 			preferSummary: ({ link, summary }, ctx) =>
