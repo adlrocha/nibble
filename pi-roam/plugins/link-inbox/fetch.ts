@@ -4,8 +4,10 @@
 // Every fetch is read-only, bounded in size and time, and never follows a redirect to a local address (SSRF guard).
 
 import { spawn } from "node:child_process";
-import { lookup } from "node:dns/promises";
+import { lookup as dnsLookup, lookup } from "node:dns/promises";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { isIP, isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,49 +97,26 @@ async function getBytes(
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 	try {
-		// Redirects are followed by hand: every hop is validated (and its DNS resolved) *before* it is
-		// requested, so a public URL can't bounce the request into a private or metadata endpoint.
+		// Redirects are followed by hand: every hop is validated *before* it is requested, and the request
+		// itself resolves through `validatingLookup`, so the address validated is the one connected to.
 		let current = url;
-		let response: Response | undefined;
+		let answered: Requested | undefined;
 		for (let hop = 0; hop < 6; hop += 1) {
 			await assertPublicUrl(current);
-			const answered = await fetch(current, {
-				signal: controller.signal,
-				redirect: "manual",
-				headers: { accept, "user-agent": "PiRoamLinkInbox/0.1 (+personal read-later)" },
-			});
-			if (answered.status >= 300 && answered.status < 400) {
-				const location = answered.headers.get("location");
-				if (location === null) throw new FetchFailure("The site redirected without a target.");
+			const response = await requestBytes(current, accept, maxBytes, controller.signal);
+			if (response.status >= 300 && response.status < 400) {
+				const location = response.headers["location"];
+				if (location === undefined) throw new FetchFailure("The site redirected without a target.");
 				current = redirectTarget(current, location).href;
 				continue;
 			}
-			response = answered;
+			answered = response;
 			break;
 		}
-		if (response === undefined) throw new FetchFailure("Too many redirects.");
-		if (!response.ok) throw new FetchFailure(`The site answered ${response.status} ${response.statusText}.`);
-		const reader = response.body?.getReader();
-		if (reader === undefined) throw new FetchFailure("The site sent no body.");
-		const chunks: Uint8Array[] = [];
-		let size = 0;
-		for (;;) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			size += value.byteLength;
-			if (size > maxBytes) {
-				await reader.cancel().catch(() => undefined);
-				throw new FetchFailure("The content is too large to keep.");
-			}
-			chunks.push(value);
-		}
-		const bytes = new Uint8Array(size);
-		let offset = 0;
-		for (const chunk of chunks) {
-			bytes.set(chunk, offset);
-			offset += chunk.byteLength;
-		}
-		return { bytes, contentType: response.headers.get("content-type") ?? "", finalUrl: response.url };
+		if (answered === undefined) throw new FetchFailure("Too many redirects.");
+		if (answered.status < 200 || answered.status >= 300)
+			throw new FetchFailure(`The site answered ${answered.status}.`);
+		return { bytes: answered.bytes, contentType: answered.headers["content-type"] ?? "", finalUrl: current };
 	} catch (error) {
 		if (controller.signal.aborted) throw new FetchFailure("The site took too long to answer.");
 		if (error instanceof FetchFailure) throw error;
@@ -145,6 +124,87 @@ async function getBytes(
 	} finally {
 		clearTimeout(timer);
 	}
+}
+
+/** One response's status, headers and bounded body. */
+type Requested = {
+	readonly status: number;
+	readonly headers: Readonly<Record<string, string | undefined>>;
+	readonly bytes: Uint8Array;
+};
+
+/**
+ * A GET over Node's http(s), with the DNS lookup pinned to validation: `lookup` answers the connection's
+ * address only after checking it is public, so a rebinding DNS server can't give validation a public
+ * address and the connection a private one. The Host header and TLS SNI keep the hostname.
+ */
+function requestBytes(url: string, accept: string, maxBytes: number, signal: AbortSignal): Promise<Requested> {
+	return new Promise((resolve, reject) => {
+		const parsed = parseHttpUrl(url);
+		const request = (parsed.protocol === "https:" ? httpsRequest : httpRequest)(
+			parsed,
+			{
+				method: "GET",
+				headers: { accept, "user-agent": "PiRoamLinkInbox/0.1 (+personal read-later)" },
+				lookup: validatingLookup as unknown as import("node:net").LookupFunction,
+				signal,
+			},
+			(response) => {
+				const chunks: Uint8Array[] = [];
+				let size = 0;
+				response.on("data", (chunk: Buffer) => {
+					size += chunk.byteLength;
+					if (size > maxBytes) {
+						response.destroy(new FetchFailure("The content is too large to keep."));
+						return;
+					}
+					chunks.push(chunk);
+				});
+				response.on("end", () => {
+					const bytes = new Uint8Array(size);
+					let offset = 0;
+					for (const chunk of chunks) {
+						bytes.set(chunk, offset);
+						offset += chunk.byteLength;
+					}
+					resolve({
+						status: response.statusCode ?? 0,
+						headers: response.headers as Record<string, string | undefined>,
+						bytes,
+					});
+				});
+				response.on("error", reject);
+			},
+		);
+		request.on("error", reject);
+		request.end();
+	});
+}
+
+/** `http(s).request`'s `lookup`: only public addresses are offered to the connection. */
+function validatingLookup(
+	hostname: string,
+	options: { all?: boolean },
+	callback: (error: Error | null, address?: string | { address: string; family: number }[], family?: number) => void,
+): void {
+	if (isIP(hostname) !== 0) {
+		if (options.all === true) callback(null, [{ address: hostname, family: isIP(hostname) }]);
+		else callback(null, hostname, isIP(hostname));
+		return;
+	}
+	dnsLookup(hostname, { all: true, verbatim: true }).then(
+		(addresses) => {
+			const good = addresses.filter(({ address }) => !isPrivateHost(address));
+			if (good.length === 0) {
+				callback(new FetchFailure("This link resolves to a local address; not fetched."));
+				return;
+			}
+			// Node's happy-eyeballs path asks for all addresses; a single one otherwise.
+			if (options.all === true) callback(null, good);
+			else callback(null, good[0]!.address, good[0]!.family);
+		},
+		(error: Error) => callback(error),
+	);
 }
 
 /**
