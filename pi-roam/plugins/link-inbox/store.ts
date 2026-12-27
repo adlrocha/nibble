@@ -4,6 +4,7 @@
 
 import {
 	arr,
+	bool,
 	EpochMs,
 	eq,
 	type FacetHost,
@@ -21,7 +22,16 @@ import {
 	union,
 } from "@earendil-works/pi-roam/v1";
 import { ModelChoiceOrNull } from "@earendil-works/pi-roam/v1/sessions";
-import { FetchState, InboxSettings, LinkId, LinkRow, Summary, Turn } from "./contract.ts";
+import {
+	FetchState,
+	InboxSettings,
+	LinkId,
+	LinkRow,
+	SUMMARIES_MAX,
+	Summary,
+	THREAD_TURNS_MAX,
+	Turn,
+} from "./contract.ts";
 import { linkInboxPlugin } from "./plugin.ts";
 
 /** One link's row: the shape of `LinkRow`, kept whole per write of one of its parts. */
@@ -73,6 +83,32 @@ export const LinksStore = linkInboxPlugin.local("store", {
 				thread: opt(arr(Turn)),
 				archived: opt(int()),
 			}),
+			nul(),
+		),
+		/** Adds a summary on the latest row (never a stale array); `key` dedupes a pipeline's retried run. */
+		appendSummary: method(obj({ link: LinkId, summary: Summary, key: opt(str()) }), nul()),
+		/** Marks one summary preferred, on the latest row. */
+		preferSummary: method(obj({ link: LinkId, summary: str() }), nul()),
+		/** Adds a turn on the latest row; answers false when the thread is full. */
+		appendTurn: method(obj({ link: LinkId, turn: Turn }), bool()),
+		/** Writes one turn's outcome on the latest row (a turn another call added meanwhile is kept). */
+		updateTurn: method(
+			obj({
+				link: LinkId,
+				turn: str(),
+				status: str(),
+				answer: opt(str()),
+				model: opt(str()),
+				error: opt(str()),
+			}),
+			nul(),
+		),
+		/**
+		 * Lands a fetch on the latest row: its metadata always; its text only when the source is still
+		 * `ifSource` (undefined: the run started with none), so a manual edit made during the fetch wins.
+		 */
+		writeFetched: method(
+			obj({ link: LinkId, fetch: FetchState, source: opt(str()), ifSource: opt(union([str(), nul()])) }),
 			nul(),
 		),
 		/** Writes the settings' model only. */
@@ -136,6 +172,60 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			update: ({ link, ...parts }, ctx) =>
 				self.tx(async (tx) => {
 					await patch(tx, rows, link, parts);
+					return null;
+				}, ctx),
+			appendSummary: ({ link, summary, key }, ctx) =>
+				self.tx(async (tx) => {
+					const row = await tx.get(rows, { link });
+					if (row === undefined) return null;
+					const id = key ?? summary.id;
+					if (row.summaries.some((each) => each.id === id)) return null;
+					const next = [{ ...summary, id }, ...row.summaries].slice(0, SUMMARIES_MAX);
+					tx.update(rows, { link }, { summaries: next });
+					return null;
+				}, ctx),
+			preferSummary: ({ link, summary }, ctx) =>
+				self.tx(async (tx) => {
+					const row = await tx.get(rows, { link });
+					if (row === undefined) return null;
+					tx.update(
+						rows,
+						{ link },
+						{
+							summaries: row.summaries.map((each) => ({
+								...each,
+								preferred: each.id === summary ? 1 : undefined,
+							})),
+						},
+					);
+					return null;
+				}, ctx),
+			appendTurn: ({ link, turn }, ctx) =>
+				self.tx(async (tx) => {
+					const row = await tx.get(rows, { link });
+					if (row === undefined || row.thread.length >= THREAD_TURNS_MAX) return false;
+					tx.update(rows, { link }, { thread: [...row.thread, turn] });
+					return true;
+				}, ctx),
+			updateTurn: ({ link, turn, ...outcome }, ctx) =>
+				self.tx(async (tx) => {
+					const row = await tx.get(rows, { link });
+					if (row === undefined) return null;
+					tx.update(
+						rows,
+						{ link },
+						{
+							thread: row.thread.map((each) => (each.id === turn ? { ...each, ...outcome } : each)),
+						},
+					);
+					return null;
+				}, ctx),
+			writeFetched: ({ link, fetch, source, ifSource }, ctx) =>
+				self.tx(async (tx) => {
+					const row = await tx.get(rows, { link });
+					if (row === undefined) return null;
+					const writeSource = source !== undefined && (row.source ?? null) === (ifSource ?? null);
+					tx.update(rows, { link }, { fetch: { ...row.fetch, ...fetch }, ...(writeSource ? { source } : {}) });
 					return null;
 				}, ctx),
 			setModel: ({ settings: id, model }, ctx) =>

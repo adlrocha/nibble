@@ -311,11 +311,18 @@ export async function answer(
 		linkContext(row),
 		preferred === undefined ? "" : `\n--- Summary ---\n${preferred.markdown}`,
 	].join("\n");
+	// Every earlier answered turn that fits: newest first into the budget, then oldest first for the model.
+	// Turns beyond the budget are the oldest ones (the thread keeps them all; the content and summary stay in context).
+	const HISTORY_BUDGET = 60_000;
 	const history: { role: "user" | "assistant"; content: string }[] = [];
-	for (const turn of row.thread.slice(-20)) {
+	let used = 0;
+	for (const turn of [...row.thread].reverse()) {
 		if (turn.status !== "answered" || turn.answer === undefined) continue;
-		history.push({ role: "user", content: turn.question });
-		history.push({ role: "assistant", content: turn.answer });
+		const size = turn.question.length + turn.answer.length;
+		if (used + size > HISTORY_BUDGET) break;
+		used += size;
+		history.unshift({ role: "assistant", content: turn.answer });
+		history.unshift({ role: "user", content: turn.question });
 	}
 	history.push({ role: "user", content: question });
 	return complete(resolved, history, system, access, ctx);

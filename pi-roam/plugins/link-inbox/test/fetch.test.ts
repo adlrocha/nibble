@@ -10,6 +10,7 @@ import {
 	htmlToText,
 	isXStatus,
 	parseHttpUrl,
+	redirectTarget,
 	xStatusId,
 } from "../fetch.ts";
 
@@ -21,8 +22,8 @@ describe("link URLs", () => {
 		assert.throws(() => parseHttpUrl("file:///etc/passwd"));
 	});
 
-	it("refuses local addresses, the SSRF guard for a saved arbitrary URL", () => {
-		assert.doesNotThrow(() => assertPublicUrl("https://example.com/post"));
+	it("refuses local addresses, the SSRF guard for a saved arbitrary URL", async () => {
+		await assertPublicUrl("https://example.com/post");
 		for (const url of [
 			"http://localhost:8080/admin",
 			"http://127.0.0.1:9222/json",
@@ -30,10 +31,21 @@ describe("link URLs", () => {
 			"http://192.168.1.10/router",
 			"http://172.16.0.1/internal",
 			"http://169.254.169.254/latest/meta-data",
+			"http://100.64.1.1/cgnat",
 			"http://[::1]/",
+			"http://[::]/",
+			"http://[::ffff:127.0.0.1]/",
+			"http://[fe80::1]/",
+			"http://[fd00::1]/",
 		]) {
-			assert.throws(() => assertPublicUrl(url), url);
+			await assert.rejects(assertPublicUrl(url), url);
 		}
+	});
+
+	it("resolves redirect targets absolutely and refuses non-http targets", () => {
+		assert.equal(redirectTarget("https://a.example/post", "/next").href, "https://a.example/next");
+		assert.equal(redirectTarget("https://a.example/post", "https://b.example/x").href, "https://b.example/x");
+		assert.throws(() => redirectTarget("https://a.example/post", "file:///etc/passwd"));
 	});
 
 	it("recognizes X and Twitter status links and their ids", () => {

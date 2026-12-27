@@ -103,6 +103,56 @@ describe("editing", () => {
 		});
 	});
 
+	it("keeps both questions when two are asked at once", async () => {
+		const ann = await k.person("Ann");
+		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
+		await k.holding(ann, k.pi, link, async (ref, ctx) => {
+			await ref.setSource!({ source: "Some content." }, ctx);
+			const [first, second] = await Promise.all([
+				ref.ask!({ question: "First question?" }, ctx),
+				ref.ask!({ question: "Second question?" }, ctx),
+			]);
+			await until(
+				ref.link!,
+				(row) => row.thread.filter((each) => each.status !== "answering").length === 2,
+				within("both answers settled", ctx),
+			);
+			const questions = ref.link!.value.thread.map((each) => each.question);
+			assert.ok(questions.includes("First question?"), questions.join());
+			assert.ok(questions.includes("Second question?"), questions.join());
+			const ids = ref.link!.value.thread.map((each) => each.id);
+			assert.ok(ids.includes(first.turn) && ids.includes(second.turn));
+		});
+	});
+
+	it("a fetch landing after a manual source edit keeps the manual text", async () => {
+		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
+		const { LinksStore } = await import("../store.ts");
+		const store = await k.host.get(LinksStore, {}, context);
+		await store.writeFetched(
+			{ link, fetch: { status: "fetched" }, source: "Fetched text.", ifSource: null },
+			context,
+		);
+		assert.equal((await store.read({ link }, context))?.source, "Fetched text.");
+		// The owner edits while another fetch is out: that fetch's landing must not overwrite the edit.
+		await store.update({ link, source: "My manual edit." }, context);
+		await store.writeFetched(
+			{ link, fetch: { status: "fetched", fetcher: "web" }, source: "New fetched text.", ifSource: null },
+			context,
+		);
+		assert.equal((await store.read({ link }, context))?.source, "My manual edit.");
+	});
+
+	it("a retried pipeline run does not write its summary twice", async () => {
+		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
+		const { LinksStore } = await import("../store.ts");
+		const store = await k.host.get(LinksStore, {}, context);
+		const summary = { id: "key-1", markdown: "A summary.", promptVersion: 1, createdAt: 1 as never };
+		await store.appendSummary({ link, summary, key: "key-1" }, context);
+		await store.appendSummary({ link, summary, key: "key-1" }, context);
+		assert.equal((await store.read({ link }, context))?.summaries.length, 1);
+	});
+
 	it("deleting the thing clears its row, and clearing again is harmless", async () => {
 		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
 		const { LinksStore } = await import("../store.ts");

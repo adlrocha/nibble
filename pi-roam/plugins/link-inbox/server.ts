@@ -4,6 +4,7 @@
 // restart resumes the run. Model calls authorize as the caller; the pipeline's calls run as the plugin (trusted
 // server code), with the owner's model providers.
 
+import { createHash } from "node:crypto";
 import {
 	BACKGROUND_CONTEXT,
 	type Ctx,
@@ -106,17 +107,7 @@ export default defineFacet((host) => {
 					return { summary: summary.id };
 				},
 				preferSummary: async ({ summary }, ctx) => {
-					const current = await readRow(store, thing, ctx);
-					await store.update(
-						{
-							link: thing,
-							summaries: current.summaries.map((each) => ({
-								...each,
-								preferred: each.id === summary ? (1 as const) : undefined,
-							})),
-						},
-						ctx,
-					);
+					await store.preferSummary({ link: thing, summary }, ctx);
 					return null;
 				},
 				ask: async ({ question, model: requested }, ctx) => {
@@ -132,33 +123,23 @@ export default defineFacet((host) => {
 							"This thread is full; start a new link to keep digging.",
 						);
 					const turn = { id: uuidv7(), question, status: "answering", askedAt: epochNow() };
-					await store.update({ link: thing, thread: [...current.thread, turn] }, ctx);
+					if (!(await store.appendTurn({ link: thing, turn }, ctx)))
+						throw new PluginError(
+							linkInboxPlugin.id("thread-full"),
+							"This thread is full; start a new link to keep digging.",
+						);
 					try {
 						const settings = await readSettings(ctx);
 						const resolved = await model.resolveModel(workspace, settings, requested ?? undefined, ctx);
 						const answer = await model.answer(current, question, resolved, access, ctx);
-						const latest = await readRow(store, thing, ctx);
-						await store.update(
-							{
-								link: thing,
-								thread: latest.thread.map((each) =>
-									each.id === turn.id
-										? { ...each, status: "answered", answer, model: modelLabelOf(resolved) }
-										: each,
-								),
-							},
+						await store.updateTurn(
+							{ link: thing, turn: turn.id, status: "answered", answer, model: modelLabelOf(resolved) },
 							ctx,
 						);
 					} catch (error) {
 						reportError(`link-inbox: answering ${thing} failed`, error, BACKGROUND_CONTEXT);
-						const latest = await readRow(store, thing, ctx);
-						await store.update(
-							{
-								link: thing,
-								thread: latest.thread.map((each) =>
-									each.id === turn.id ? { ...each, status: "failed", error: messageOf(error) } : each,
-								),
-							},
+						await store.updateTurn(
+							{ link: thing, turn: turn.id, status: "failed", error: messageOf(error) },
 							ctx,
 						);
 					}
@@ -183,7 +164,7 @@ export default defineFacet((host) => {
 			};
 		},
 		making: async ({ thing, input }, ctx) => {
-			assertPublicUrl(input.url);
+			await assertPublicUrl(input.url);
 			await (await ctx.get(LinksStore, {})).start(
 				{
 					link: thing,
@@ -275,10 +256,9 @@ async function runPipeline(
 		try {
 			fetched = await fetchLink(current.url, { fullThread });
 		} catch (error) {
-			await store.update({ link, fetch: { ...current.fetch, status: "failed", error: messageOf(error) } }, ctx);
+			await store.writeFetched({ link, fetch: { status: "failed", error: messageOf(error) } }, ctx);
 			return;
 		}
-		const row = await readRow(store, link, ctx);
 		const nextFetch = {
 			status: "fetched",
 			fetcher: fetched.fetcher,
@@ -287,10 +267,14 @@ async function runPipeline(
 			fetchedAt: epochNow(),
 			threadAvailable: fetched.threadAvailable,
 		};
-		await store.update({ link, source: fetched.text, fetch: nextFetch }, ctx);
+		// A manual source edit made while the fetch was out wins over the fetched text.
+		await store.writeFetched({ link, fetch: nextFetch, source: fetched.text, ifSource: current.source ?? null }, ctx);
+		const row = await readRow(store, link, ctx);
 		try {
 			const settings = await readSettings(ctx);
 			const resolved = await model.resolveModel(pi, settings, undefined, ctx);
+			const summaryKey = pipelineSummaryId(row, settings ?? EMPTY_SETTINGS, modelLabelOf(resolved));
+			if (row.summaries.some((each) => each.id === summaryKey)) return;
 			const markdown = await model.summarize(
 				{ ...row, source: fetched.text, fetch: nextFetch },
 				settings ?? EMPTY_SETTINGS,
@@ -299,14 +283,14 @@ async function runPipeline(
 				ctx,
 			);
 			const summary = {
-				id: uuidv7(),
+				id: summaryKey,
 				markdown,
 				model: modelLabelOf(resolved),
 				thinking: resolved.choice.thinking ?? undefined,
 				promptVersion: (settings ?? EMPTY_SETTINGS).promptVersion,
 				createdAt: epochNow(),
 			};
-			await store.update({ link, summaries: [summary, ...row.summaries].slice(0, SUMMARIES_MAX) }, ctx);
+			await store.appendSummary({ link, summary, key: summaryKey }, ctx);
 		} catch (error) {
 			reportError(`link-inbox: summarizing ${link} failed`, error, BACKGROUND_CONTEXT);
 			// The content is saved; only the summary failed, and Re-summarize redoes it alone.
@@ -330,7 +314,7 @@ function serveInbox(host: FacetHost<PiRoamPrincipal>): void {
 			return {
 				links: self.list("links", [[store.links.all, {}]]).value,
 				add: async ({ url, note }, ctx) => {
-					assertPublicUrl(url);
+					await assertPublicUrl(url);
 					const workspace = await things.pi({}, ctx);
 					const made = await makeThing(
 						things,
@@ -389,6 +373,26 @@ function nameOf(url: string, note: string | undefined): string {
 	} catch {
 		return url.slice(0, 80);
 	}
+}
+
+/**
+ * The pipeline summary's deterministic id: the same link content, model, prompt and prompt version give the same id,
+ * so a persisted run retried after a crash skips the summary it already wrote (no duplicate, no second model call).
+ */
+function pipelineSummaryId(
+	row: LinkRow,
+	settings: { prompt: string; promptVersion: number },
+	modelLabel: string,
+): string {
+	const hash = createHash("sha256");
+	hash.update(row.url);
+	hash.update("\n");
+	hash.update(row.source ?? "");
+	hash.update("\n");
+	hash.update(modelLabel);
+	hash.update(settings.prompt);
+	hash.update(String(settings.promptVersion));
+	return hash.digest("hex").slice(0, 40);
 }
 
 function modelLabelOf(resolved: model.ResolvedModel): string {

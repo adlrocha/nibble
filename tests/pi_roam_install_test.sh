@@ -47,15 +47,21 @@ echo 'stale' >"$TARGET/stale.ts"
 [ ! -e "$TARGET/stale.ts" ] || fail "stale file kept"
 pass "stale files removed on re-install"
 
-# The CLI is installed only when missing.
+# The CLI is installed only when missing: no npm call happened so far (a CLI was present).
+[ ! -e "$WORK/npm.log" ] || fail "npm ran although a CLI was present"
 export PI_ROAM_SKIP_CLI=0
 rm "$HOME/bin/pi-roam"
 "$ROOT/scripts/install-pi-roam.sh" "$WORK/repo" >/dev/null
 grep -q 'install -g @earendil-works/pi-roam' "$WORK/npm.log" || fail "npm install not attempted without a CLI"
 pass "CLI installed with npm when missing"
 
-# `apply` is best-effort: a running Pi gets it, no Pi is not an error.
-[ ! -e "$WORK/pi-roam.log" ] || grep -q '^apply' "$WORK/pi-roam.log" || fail "apply not attempted"
+# `apply` is best-effort: a running Pi gets it, no Pi is not an error. The run without a CLI added no call.
+APPLY_BEFORE="$(grep -c '^apply' "$WORK/pi-roam.log")"
+[ "$APPLY_BEFORE" -eq 2 ] || fail "expected one apply per run with a CLI present, got $APPLY_BEFORE"
+printf '#!/bin/sh\necho "$@" >>"%s/pi-roam.log"\nexit 1\n' "$WORK" >"$HOME/bin/pi-roam"
+chmod +x "$HOME/bin/pi-roam"
+"$ROOT/scripts/install-pi-roam.sh" "$WORK/repo" >/dev/null
+[ "$(grep -c '^apply' "$WORK/pi-roam.log")" -eq 3 ] || fail "apply count wrong after the runs (no apply without a CLI)"
 pass "apply attempted only when a CLI is present, failure tolerated"
 
 echo "PASS ($PASSED)"

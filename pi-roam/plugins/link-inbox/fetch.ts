@@ -4,7 +4,9 @@
 // Every fetch is read-only, bounded in size and time, and never follows a redirect to a local address (SSRF guard).
 
 import { spawn } from "node:child_process";
+import { lookup } from "node:dns/promises";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { isIP, isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SOURCE_MAX } from "./contract.ts";
@@ -46,6 +48,11 @@ export async function fetchLink(url: string, options?: { readonly fullThread?: b
 	}
 	if (looksLikePdf(parsed)) return fetchPdf(url);
 	return fetchWeb(url);
+}
+
+/** The absolute target of a redirect's `location`, refused when it is not an http(s) URL. */
+export function redirectTarget(current: string, location: string): URL {
+	return parseHttpUrl(new URL(location, current).href);
 }
 
 /** Parses an http(s) URL, refusing anything else. */
@@ -129,28 +136,69 @@ async function getBytes(
 	}
 }
 
-/** Refuses obvious local targets before the request (a saved link is an arbitrary URL; the Pi's own host is not one). */
-export function assertPublicUrl(url: string): void {
+/**
+ * Refuses local targets before any request: the literal host, every resolved address (a public name that resolves
+ * privately is refused too), and — in `getBytes` — every redirect hop, each checked before it is requested.
+ */
+export async function assertPublicUrl(url: string): Promise<void> {
 	const parsed = parseHttpUrl(url);
 	if (isPrivateHost(parsed.hostname)) throw new FetchFailure("Local addresses can't be saved as links.");
+	// Literal IPs need no lookup; names resolve privately or not at all.
+	const host = parsed.hostname.replace(/^\[|\]$/g, "");
+	if (isIP(host) !== 0) return;
+	let addresses: { address: string }[];
+	try {
+		addresses = await lookup(host, { all: true, verbatim: true });
+	} catch {
+		// An unresolvable host fails the fetch itself with its own error; nothing private to guard here.
+		return;
+	}
+	for (const { address } of addresses) {
+		if (isPrivateHost(address)) throw new FetchFailure("This link resolves to a local address; not fetched.");
+	}
 }
 
-function isPrivateHost(hostname: string): boolean {
-	const host = hostname.toLowerCase();
-	return (
+/** Whether a hostname or IP literal is local, private, link-local or otherwise not a public web target. */
+export function isPrivateHost(hostname: string): boolean {
+	const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+	if (
 		host === "localhost" ||
 		host === "localhost.localdomain" ||
 		host.endsWith(".localhost") ||
 		host.endsWith(".local") ||
+		host.endsWith(".internal") ||
 		host === "0.0.0.0" ||
-		host === "::1" ||
-		host === "[::1]" ||
+		host === "::" ||
+		host === "::1"
+	)
+		return true;
+	if (isIPv6(host)) {
+		// IPv4-mapped and IPv4-compatible forms judge by their embedded v4 address.
+		const mapped = host.match(/^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/)?.[1];
+		if (mapped !== undefined) return isPrivateHost(mapped);
+		const mappedHex = host.match(/^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)?.[0];
+		if (mappedHex !== undefined && /^::(?:ffff:)?[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(host) && !/^::$/.test(host))
+			return true; // ::/96 and ::ffff:0:0/96 space: not a public destination.
+		return (
+			host.startsWith("fe8") || // fe80::/10 link-local (fe8..feb)
+			host.startsWith("fe9") ||
+			host.startsWith("fea") ||
+			host.startsWith("feb") ||
+			host.startsWith("fc") || // fc00::/7 unique local
+			host.startsWith("fd") ||
+			host.startsWith("ff") // multicast
+		);
+	}
+	return (
 		/^127\./.test(host) ||
+		/^0\./.test(host) ||
 		/^10\./.test(host) ||
 		/^192\.168\./.test(host) ||
 		/^169\.254\./.test(host) ||
 		/^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-		/^\[?f[cd]/.test(host)
+		/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) || // CGNAT 100.64/10
+		/^198\.18\./.test(host) ||
+		/^198\.19\./.test(host)
 	);
 }
 
