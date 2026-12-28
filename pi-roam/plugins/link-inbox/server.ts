@@ -41,11 +41,17 @@ const Pipeline = linkInboxPlugin.local("pipeline", {
 	},
 });
 
-/** The pipeline job's args and result. */
+/** The pipeline job's args and result. Version 2 added the run id (v1 runs map to one `legacy` run). */
 const PipelineJob = linkInboxPlugin.job("run", {
-	version: 1,
+	version: 2,
 	args: obj({ link: str(), fullThread: opt(str()), run: str() }),
 	result: obj({}),
+	accepts: {
+		1: {
+			args: (old: { link: string; fullThread?: string }) => ({ ...old, run: "legacy" }),
+			result: (old: Record<string, never>) => old,
+		},
+	},
 	persist: { resume: "rerun" },
 });
 
