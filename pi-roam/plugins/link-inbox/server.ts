@@ -62,7 +62,10 @@ export default defineFacet((host) => {
 	thingServer(host, LinkKind, {
 		implement: ({ thing, workspace, self }) => {
 			const store = self.get(LinksStore, {});
-			const access = { providers: thingAs(self, ModelProvider), things: self.get(Things, {}) };
+			const access = {
+				providers: thingAs(self, ModelProvider),
+				things: self.get(Things, {}),
+			};
 			const row = self.liveQuery(store.links.one, { link: thing }, { first: 1 });
 			return {
 				link: () =>
@@ -88,7 +91,7 @@ export default defineFacet((host) => {
 							"Fetch this link's content before summarizing.",
 						);
 					const settings = await readSettings(ctx);
-					const resolved = await model.resolveModel(workspace, settings, requested ?? undefined, ctx);
+					const resolved = await model.resolveModel(workspace, settings, requested ?? undefined, access, ctx);
 					const markdown = await model.summarize(current, settings ?? EMPTY_SETTINGS, resolved, access, ctx);
 					const summary = {
 						id: uuidv7(),
@@ -125,7 +128,7 @@ export default defineFacet((host) => {
 						);
 					try {
 						const settings = await readSettings(ctx);
-						const resolved = await model.resolveModel(workspace, settings, requested ?? undefined, ctx);
+						const resolved = await model.resolveModel(workspace, settings, requested ?? undefined, access, ctx);
 						const answer = await model.answer(current, question, resolved, access, ctx);
 						await store.updateTurn(
 							{ link: thing, turn: turn.id, status: "answered", answer, model: modelLabelOf(resolved) },
@@ -218,7 +221,10 @@ export default defineFacet((host) => {
 function servePipeline(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(Pipeline, (_params, self) => {
 		const things = self.get(Things, {});
-		const access = { providers: thingAs(self, ModelProvider), things: self.get(Things, {}) };
+		const access = {
+			providers: thingAs(self, ModelProvider),
+			things: self.get(Things, {}),
+		};
 		const job = self.job(PipelineJob, {
 			run: async ({ link, fullThread, run }, ctx) => {
 				const pi = await things.pi({}, ctx);
@@ -271,7 +277,7 @@ async function runPipeline(
 		const row = await readRow(store, link, ctx);
 		try {
 			const settings = await readSettings(ctx);
-			const resolved = await model.resolveModel(pi, settings, undefined, ctx);
+			const resolved = await model.resolveModel(pi, settings, undefined, access, ctx);
 			const summaryKey = pipelineSummaryId(row, settings ?? EMPTY_SETTINGS, modelLabelOf(resolved));
 			if (row.summaries.some((each) => each.id === summaryKey)) {
 				await store.finishRun({ link, run }, ctx);

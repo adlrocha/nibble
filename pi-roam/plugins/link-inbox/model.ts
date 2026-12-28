@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import {
 	type Api,
 	type Ctx,
+	callerKeyOf,
 	type Model,
 	type PiRoamPrincipal,
 	PluginError,
@@ -44,39 +45,69 @@ export type ResolvedModel = {
 	readonly providerName?: string;
 };
 
+/** A provider thing's kind and name, as the server sees them: no answer of the caller's is needed, so the
+ * model resolution never depends on a workspace's presence check (`SessionModels`' "not present"). */
+async function providerInfo(
+	access: ProviderAccess,
+	workspace: WorkspaceId,
+	provider: ProviderId,
+	ctx: Ctx<PiRoamPrincipal>,
+): Promise<{ readonly kind: string; readonly name?: string }> {
+	const answer = await access.things.answerOf(
+		{ workspace, thing: provider, callerKey: callerKeyOf({ kind: "server" } as never) },
+		ctx,
+	);
+	if (answer === null) throw new Error("This model provider isn't installed here.");
+	return { kind: answer.kind, name: answer.name };
+}
+
 /** Resolves the model to use: `requested`, else `settings.model`, else Session defaults, else the first offered. */
 export async function resolveModel(
 	workspace: WorkspaceId,
 	settings: InboxSettings | undefined,
 	requested: ModelChoice | null | undefined,
+	access: ProviderAccess,
 	ctx: Ctx<PiRoamPrincipal>,
 ): Promise<ResolvedModel> {
-	// A session's agents get the models their own session may use; people (and the pipeline) a new session's at Pi.
-	const principal = ctx.principal;
-	const at =
-		principal?.kind === "worker"
-			? { workspace: principal.session as unknown as WorkspaceId, agents: "own" as const }
-			: { workspace, agents: "new" as const };
-	const models = await ctx.get(SessionModels, at);
-	try {
-		await until(models.complete, (value) => value === true, ctx);
-		const choice =
-			requested ?? settings?.model ?? (await sessionDefault(workspace, ctx)) ?? (await firstOffered(models, ctx));
-		if (choice === null || choice === undefined)
-			throw new PluginError(
-				linkInboxPlugin.id("no-model"),
-				"No model is configured. Pick one in Link inbox → Settings, or set one in your Session defaults.",
-			);
-		const definition = (await models.definition?.(
-			{ provider: choice.provider, model: choice.model },
-			ctx,
-		)) as Model<Api>;
-		const rows = (await models.list?.({}, ctx)) ?? [];
-		const providerName = rows.find((row) => row.provider === choice.provider)?.name;
-		return { choice, definition, providerName };
-	} finally {
-		models.release();
+	const choice =
+		requested ?? settings?.model ?? (await sessionDefault(workspace, ctx)) ?? (await firstOffered(workspace, ctx));
+	if (choice === null || choice === undefined)
+		throw new PluginError(
+			linkInboxPlugin.id("no-model"),
+			"No model is configured. Pick one in Link inbox → Settings, or set one in your Session defaults.",
+		);
+	const info = await providerInfo(access, workspace, choice.provider as ProviderId, ctx);
+	const providerType =
+		info.kind.startsWith("pi.providers.") && info.kind !== "pi.providers.compatible"
+			? info.kind.slice("pi.providers.".length)
+			: undefined;
+	// The definition comes from the owner's own models.json (a compatible endpoint's model entry, with its
+	// baseUrl and limits), else pi-ai's catalog of a built-in provider. No SessionModels, no presence check.
+	const files = await fileProviders();
+	const fileKey = info.name !== undefined && files[info.name] !== undefined ? info.name : providerType;
+	const entry = fileKey === undefined ? undefined : files[fileKey];
+	const fromFile = entry?.models?.find((each) => each.id === choice.model);
+	let definition: Model<Api> | undefined;
+	if (fromFile !== undefined && entry !== undefined) {
+		definition = {
+			...fromFile,
+			provider: entry.api === undefined ? fileKey! : compatibleProvider(entry.api),
+			api: fromFile.api ?? entry.api ?? "openai-completions",
+			baseUrl: entry.baseUrl ?? "",
+			name: fromFile.name ?? fromFile.id,
+			input: fromFile.input ?? ["text"],
+			cost: fromFile.cost ?? { input: 0, output: 0 },
+			contextWindow: fromFile.contextWindow ?? 128_000,
+			maxTokens: fromFile.maxTokens ?? 8_192,
+			reasoning: fromFile.reasoning ?? false,
+		} as Model<Api>;
+	} else if (providerType !== undefined) {
+		const pi = await loadProvider(providerType);
+		definition = pi?.getModels().find((each) => each.id === choice.model) as Model<Api> | undefined;
 	}
+	if (definition === undefined)
+		throw new Error(`The provider doesn't offer the model ${choice.model} (pick another in Settings).`);
+	return { choice, definition, providerName: fileKey ?? info.name };
 }
 
 /** The nearest Session defaults' model (null when they name none): the last not-hidden row of its things list. */
@@ -98,17 +129,24 @@ async function sessionDefault(workspace: WorkspaceId, ctx: Ctx<PiRoamPrincipal>)
 	}
 }
 
-/** The first model any offered provider lists: the same fallback the coding app's start composer uses. */
-async function firstOffered(
-	models: Reference<typeof SessionModels>,
-	ctx: Ctx<PiRoamPrincipal>,
-): Promise<ModelChoice | null> {
-	const listed = (await models.list?.({}, ctx)) ?? [];
-	const row = listed.findLast((each) => each.models.length > 0);
-	const info = row?.models[0];
-	return row === undefined || info === undefined
-		? null
-		: { provider: row.provider, model: info.model, thinking: "medium" };
+/** The first model any offered provider lists, when the caller may list them (none otherwise). */
+async function firstOffered(workspace: WorkspaceId, ctx: Ctx<PiRoamPrincipal>): Promise<ModelChoice | null> {
+	try {
+		const models = await ctx.get(SessionModels, { workspace, agents: "new" });
+		try {
+			await until(models.complete, (value) => value === true, ctx);
+			const listed = (await models.list?.({}, ctx)) ?? [];
+			const row = listed.findLast((each) => each.models.length > 0);
+			const info = row?.models[0];
+			return row === undefined || info === undefined
+				? null
+				: { provider: row.provider, model: info.model, thinking: "medium" };
+		} finally {
+			models.release();
+		}
+	} catch {
+		return null; // No models listed here: the no-model error tells the owner to pick one.
+	}
 }
 
 const execFile = promisify(execFileCallback);
@@ -120,6 +158,18 @@ type FileProvider = {
 	readonly apiKey?: string;
 	readonly headers?: Record<string, string>;
 	readonly authHeader?: boolean;
+	readonly models?: {
+		readonly id: string;
+		readonly name?: string;
+		readonly api?: Model<Api>["api"];
+		readonly input?: Model<Api>["input"];
+		readonly contextWindow?: number;
+		readonly maxTokens?: number;
+		readonly reasoning?: boolean;
+		readonly cost?: Model<Api>["cost"];
+		readonly thinkingLevelMap?: Model<Api>["thinkingLevelMap"];
+		readonly compat?: Record<string, unknown>;
+	}[];
 };
 
 /** Every `models.json` of this machine's Pis (usually one), merged: the providers by their entry key. */
@@ -311,19 +361,20 @@ export async function answer(
 		linkContext(row),
 		preferred === undefined ? "" : `\n--- Summary ---\n${preferred.markdown}`,
 	].join("\n");
-	// Every earlier answered turn that fits: newest first into the budget, then oldest first for the model.
-	// Turns beyond the budget are the oldest ones (the thread keeps them all; the content and summary stay in context).
+	// Earlier turns go into the prompt as plain text, not as assistant messages: a provider maps assistant
+	// messages with their usage metadata, which a stored Q&A turn doesn't carry. Every answered turn that fits
+	// the budget is included (oldest dropped first); the thread keeps them all.
 	const HISTORY_BUDGET = 60_000;
-	const history: { role: "user" | "assistant"; content: string }[] = [];
+	const earlier: string[] = [];
 	let used = 0;
 	for (const turn of [...row.thread].reverse()) {
 		if (turn.status !== "answered" || turn.answer === undefined) continue;
 		const size = turn.question.length + turn.answer.length;
 		if (used + size > HISTORY_BUDGET) break;
 		used += size;
-		history.unshift({ role: "assistant", content: turn.answer });
-		history.unshift({ role: "user", content: turn.question });
+		earlier.unshift(`Q: ${turn.question}\nA: ${turn.answer}`);
 	}
-	history.push({ role: "user", content: question });
-	return complete(resolved, history, system, access, ctx);
+	const prompt =
+		earlier.length === 0 ? system : `${system}\n\n--- Earlier questions on this link ---\n${earlier.join("\n\n")}`;
+	return complete(resolved, [{ role: "user", content: question }], prompt, access, ctx);
 }
