@@ -1,7 +1,14 @@
-// The two chat-row actions and their shared persistent mark write.
-import { type Context, type Host, MyMarks, type PiRoamPrincipal, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { ChatBubbleIcon, TaskAltIcon, useHost } from "@earendil-works/pi-roam/v1/web";
+// The two chat-row actions and their shared persistent mark writes.
+import {
+	type Context,
+	type Host,
+	isChordError,
+	MyMarks,
+	type PiRoamPrincipal,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
+import { ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { ChatBubbleIcon, messageOf, TaskAltIcon, useHost } from "@earendil-works/pi-roam/v1/web";
 import type { RailAction, RailRow } from "@earendil-works/pi-roam/v1/web/coding";
 import { useEffect } from "react";
 import { ManuallyUnread } from "./contract.ts";
@@ -53,31 +60,65 @@ export function isManuallyUnread(row: RailRow): boolean {
 	);
 }
 
-/** Sets the reader's own mark; `false` is the fallback and removes the stored row. */
-async function setUnread(row: RailRow, value: boolean, ctx: Context): Promise<void> {
+/** The newest answer's time when it is beyond the reader's automatic read mark. */
+function automaticAnsweredAt(row: RailRow): number | undefined {
+	if (row.kind !== "workspace" || row.workspaceKind !== SessionWorkspace.name || row.presence.kind !== "present")
+		return undefined;
+	const read = row.presence.marks[ReadAt.name];
+	const answered = row.presence.summary?.answeredAt;
+	return typeof read === "number" && typeof answered === "number" && read < answered ? answered : undefined;
+}
+
+/** Whether either the automatic response state or the manual marker makes this row unread. */
+function isUnread(row: RailRow): boolean {
+	return isManuallyUnread(row) || automaticAnsweredAt(row) !== undefined;
+}
+
+/** Adds the reader's manual marker to an already-read session. */
+async function setUnread(row: RailRow, ctx: Context): Promise<void> {
 	if (!isSession(row) || actionHost === undefined) return;
 	await actionHost.root(async (ctx) => {
 		const marks = await ctx.get(MyMarks, {});
-		await marks.set({ workspace: row.workspace, row: row.workspace, mark: ManuallyUnread.name, value }, ctx);
+		await marks.set({ workspace: row.workspace, row: row.workspace, mark: ManuallyUnread.name, value: true }, ctx);
 	}, ctx);
 }
 
-/** Mark unread on an ordinary session row; Mark read on one carrying the manual mark. */
+/** Advances the automatic read mark and removes the manual one, leaving newer reads from other tabs intact. */
+async function setRead(row: RailRow, ctx: Context): Promise<void> {
+	if (!isSession(row) || actionHost === undefined) return;
+	const answeredAt = automaticAnsweredAt(row);
+	await actionHost.root(async (ctx) => {
+		const marks = await ctx.get(MyMarks, {});
+		if (answeredAt !== undefined)
+			try {
+				await marks.set(
+					{ workspace: row.workspace, row: row.workspace, mark: ReadAt.name, value: answeredAt },
+					ctx,
+				);
+			} catch (error) {
+				// Another tab or device has already read further, so this read is done too.
+				if (!(isChordError(error, "invalid") && messageOf(error)?.key === "markBelow")) throw error;
+			}
+		await marks.set({ workspace: row.workspace, row: row.workspace, mark: ManuallyUnread.name, value: false }, ctx);
+	}, ctx);
+}
+
+/** Mark unread on a read session; Mark read on an automatically or manually unread one. */
 export const railActions: readonly RailAction[] = [
 	{
 		id: unreadPlugin.id("mark-unread"),
 		title: messages.message("markUnread"),
 		icon: ChatBubbleIcon,
 		order: 70,
-		appliesTo: (row) => actionHost !== undefined && isSession(row) && canListUnread(row) && !isManuallyUnread(row),
-		run: (row, ctx) => setUnread(row, true, ctx),
+		appliesTo: (row) => actionHost !== undefined && isSession(row) && canListUnread(row) && !isUnread(row),
+		run: (row, ctx) => setUnread(row, ctx),
 	},
 	{
 		id: unreadPlugin.id("mark-read"),
 		title: messages.message("markRead"),
 		icon: TaskAltIcon,
 		order: 70,
-		appliesTo: (row) => actionHost !== undefined && isManuallyUnread(row),
-		run: (row, ctx) => setUnread(row, false, ctx),
+		appliesTo: (row) => actionHost !== undefined && isUnread(row),
+		run: (row, ctx) => setRead(row, ctx),
 	},
 ];

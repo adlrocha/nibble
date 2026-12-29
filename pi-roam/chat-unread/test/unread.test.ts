@@ -12,8 +12,15 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { makeWorkspace, Things } from "@earendil-works/pi-roam/v1/server";
-import { ReadAt, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
-import { owner as machineOwner, person, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
+import { ReadAt, ROOT_MAIN, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import {
+	owner as machineOwner,
+	person,
+	type TestServer,
+	testServer,
+	thingsStore,
+	within,
+} from "@earendil-works/pi-roam/v1/testing";
 import { ManuallyUnread, UnreadSessions } from "../plugin/contract.ts";
 
 const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
@@ -88,6 +95,29 @@ it("stays unread after the ordinary read mark advances, until explicitly marked 
 		await shown([]);
 		await mark(ManuallyUnread.name, true);
 		await shown(["Follow up"]);
+		await mark(ReadAt.name, 123);
+		await shown(["Follow up"]);
+		await mark(ManuallyUnread.name, false);
+		await shown([]);
+	});
+	assert.deepEqual(t.errors, []);
+});
+
+it("lists automatic unread responses and clears automatic and manual state independently", async () => {
+	const store = await thingsStore(t.host, context);
+	await store.setFacts(
+		{
+			row: session,
+			kind: SessionWorkspace.name,
+			summary: { run: "idle", busy: 0, answeredAt: 123, main: ROOT_MAIN },
+		},
+		context,
+	);
+	await reading(owner, async ({ shown, mark }) => {
+		await shown([]);
+		await mark(ReadAt.name, 1);
+		await shown(["Follow up"]);
+		await mark(ManuallyUnread.name, true);
 		await mark(ReadAt.name, 123);
 		await shown(["Follow up"]);
 		await mark(ManuallyUnread.name, false);

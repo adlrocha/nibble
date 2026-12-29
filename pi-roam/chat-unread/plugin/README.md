@@ -1,11 +1,11 @@
 # Chat unread
 
-A Pi Roam plugin for chats that need a later look. **Mark unread** in any session row's menu adds a per-person unread
-mark and puts the session in the rail's **Unread** section with the standard unread dot. Opening the chat clears the
-mark and removes that row. **Mark read** does the same without opening it.
+The rail's **Unread** section is a complete list of automatic unread responses and chats marked unread by hand, with
+the standard unread dot. Opening a chat clears both kinds and removes that row. **Mark read** does the same without
+opening it. **Mark unread** adds a per-person manual marker to a chat that is already read.
 
-The normal automatic unread state is unchanged. Manual marks are private to each signed-in person and synchronize
-through Pi Roam's `MyMarks` store.
+Automatic unread responses use Pi Roam's normal read timestamps. Manual marks are private to each signed-in person
+and synchronize through Pi Roam's `MyMarks` store.
 
 ## Development
 
