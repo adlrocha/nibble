@@ -1,5 +1,7 @@
-// A real Pi Roam server and session worker with a scripted model: what lands in nibble's sessions folder.
+// A real Pi Roam server and session worker with a scripted model: what lands in nibble's sessions folder, and what
+// the real nibble binary lists, reads and indexes from it.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +19,7 @@ import {
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-roam/v1/worker";
 
 const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
+const NIBBLE = process.env.NIBBLE_BIN ?? fileURLToPath(new URL("../../target/debug/nibble", import.meta.url));
 const realHome = process.env.HOME;
 
 let home: string;
@@ -84,6 +87,38 @@ async function ask(question: string, answer: string): Promise<void> {
 	h!.respond([fauxAssistantMessage([fauxText(answer)])]);
 	assert.equal((await h!.ask(question, context)).status, "done");
 }
+
+/** Runs nibble against this test's home, never the machine's real sessions or search cache. */
+function nibble(...args: string[]): string {
+	const result = spawnSync(NIBBLE, args, {
+		encoding: "utf8",
+		timeout: 10_000,
+		env: { ...process.env, HOME: home, XDG_CACHE_HOME: join(home, ".cache"), PAGER: "cat" },
+	});
+	assert.equal(result.error, undefined);
+	assert.equal(result.status, 0, `nibble ${args.join(" ")} failed:\n${result.stderr}`);
+	return result.stdout;
+}
+
+it("round-trips a live conversation through nibble list, read and search", async () => {
+	const question = "Where does the quixotic quokka keep its key?";
+	const answer = "Under the zephyr-proof mat.";
+	await ask(question, answer);
+	await holds([`user: ${question}`, `assistant: ${answer}`]);
+	const id = lines()[0]!.id;
+
+	const listed = nibble("session", "list", "--agent", "roam");
+	assert.ok(listed.includes(id.slice(0, 8)), listed);
+	assert.ok(listed.includes("quixotic quokka"), listed);
+
+	const read = nibble("session", "read", id);
+	assert.ok(read.includes(question), read);
+	assert.ok(read.includes(answer), read);
+
+	const searched = nibble("session", "search", "zephyr");
+	const hit = searched.split("\n").find((line) => line.includes(id.slice(0, 8)));
+	assert.ok(hit?.startsWith("··B"), searched);
+});
 
 it("writes the conversation as a pi session named by the Pi Roam session", async () => {
 	await ask("Where is the key?", "Under the mat.");
