@@ -21,8 +21,13 @@ function fixture(rows: NativeSession[] = [session]) {
 	const calls: string[] = [];
 	let roster = rows;
 	let offline = false;
+	let rosterFailures = 0;
 	const cli = new ClaudeCli("unused", async (args) => {
 		if (offline) throw new Error("offline");
+		if (args[0] === "agents" && rosterFailures > 0) {
+			rosterFailures--;
+			throw new Error("roster unavailable");
+		}
 		calls.push(args.join(" "));
 		if (args[0] === "agents") return JSON.stringify(roster.map((row) => ({ ...row, kind: "background" })));
 		if (args[0] === "stop") {
@@ -32,11 +37,12 @@ function fixture(rows: NativeSession[] = [session]) {
 	});
 	const adopted: string[] = [];
 	const manager = new ClaudeManager(cli, {
-		adopt: async (row) => {
-			adopted.push(row.sessionId);
+		prepare: async (id) => {
+			adopted.push(id);
+			return "thing" as ClaudeSessionId;
 		},
+		abandon: async () => {},
 		prune: async () => {},
-		thingFor: async (id) => (id === session.sessionId ? ("thing" as ClaudeSessionId) : undefined),
 	});
 	return {
 		manager,
@@ -44,6 +50,9 @@ function fixture(rows: NativeSession[] = [session]) {
 		adopted,
 		setOffline: (value: boolean) => {
 			offline = value;
+		},
+		failRoster: (count: number) => {
+			rosterFailures = count;
 		},
 	};
 }
@@ -74,6 +83,19 @@ it("resumes a stopped session with its full UUID", async () => {
 	const { manager, calls } = fixture([{ ...session, state: "stopped" }]);
 	await manager.resume(session.sessionId, "Continue", context);
 	assert.ok(calls.some((call) => call === `--bg --resume ${session.sessionId} -- Continue`));
+});
+
+it("returns the prepared wrapper after a native start even when the first roster read fails", async () => {
+	const { manager, calls, adopted, failRoster } = fixture();
+	failRoster(1);
+	const thing = await manager.start(
+		{ sessionId: session.sessionId, cwd: session.cwd, prompt: "Start once", name: "Native" },
+		context,
+	);
+	assert.equal(thing, "thing");
+	assert.equal(calls.filter((call) => call.startsWith("--bg --session-id")).length, 1);
+	await manager.poll(context);
+	assert.ok(adopted.includes(session.sessionId));
 });
 
 it("stops by the short native id and reconciles the resulting state", async () => {

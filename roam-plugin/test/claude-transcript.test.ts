@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
+import { mergeTranscriptPages, preserveEvictedMessages } from "../plugin/claude-message-utils.ts";
 import { parseTranscript, transcriptPage } from "../plugin/claude-transcript.ts";
 
 const message = (uuid: string, parentUuid: string | null, text: string, extra = {}) =>
@@ -67,19 +68,41 @@ it("handles tool results, unknown records and an empty transcript", () => {
 	assert.deepEqual(parseTranscript("null\n[]\n42\n{}"), []);
 });
 
-it("pages backwards in chronological order without duplicates", () => {
+it("pages backwards with stable message-ID cursors", () => {
 	const messages = Array.from({ length: 205 }, (_, index) => ({ id: `${index}`, role: "user", text: `${index}` }));
-	const newest = transcriptPage(messages);
+	const document = { messages, branch: "204" };
+	const newest = transcriptPage(document);
 	assert.equal(newest.messages.length, 100);
 	assert.equal(newest.messages.at(-1)!.text, "204");
-	assert.equal(newest.nextBefore, 105);
-	const older = transcriptPage(messages, newest.nextBefore);
+	assert.equal(newest.nextBeforeId, "105");
+	const older = transcriptPage(document, newest.nextBeforeId);
 	assert.equal(older.messages[0]!.text, "5");
-	assert.equal(older.nextBefore, 5);
-	const oldest = transcriptPage(messages, older.nextBefore);
+	assert.equal(older.nextBeforeId, "5");
+	const oldest = transcriptPage(document, older.nextBeforeId);
 	assert.deepEqual(
 		oldest.messages.map(({ text }) => text),
 		["0", "1", "2", "3", "4"],
 	);
-	assert.equal(oldest.nextBefore, undefined);
+	assert.equal(oldest.nextBeforeId, undefined);
+	assert.throws(() => transcriptPage(document, "not-on-this-branch"), /no longer on the current branch/);
+});
+
+it("keeps every message after an append moves the newest page boundary", () => {
+	const messages = Array.from({ length: 205 }, (_, index) => ({ id: `${index}`, role: "user", text: `${index}` }));
+	const previousLatest = messages.slice(105);
+	const nextMessages = [...messages, { id: "205", role: "user", text: "205" }];
+	const nextLatest = nextMessages.slice(106);
+	const evicted = preserveEvictedMessages([], previousLatest, nextLatest);
+	const olderPage = transcriptPage({ messages: nextMessages, branch: "205" }, "105");
+	const shown = mergeTranscriptPages([...olderPage.messages, ...evicted], nextLatest);
+	assert.deepEqual(
+		shown.map(({ id }) => Number(id)),
+		Array.from({ length: 201 }, (_, index) => index + 5),
+	);
+	const oldestPage = transcriptPage({ messages: nextMessages, branch: "205" }, olderPage.nextBeforeId);
+	const whole = mergeTranscriptPages([...oldestPage.messages, ...olderPage.messages, ...evicted], nextLatest);
+	assert.deepEqual(
+		whole.map(({ id }) => Number(id)),
+		Array.from({ length: 206 }, (_, index) => index),
+	);
 });

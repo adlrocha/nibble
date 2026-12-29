@@ -12,14 +12,14 @@ import {
 	useLinks,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
 	ClaudeConversationView,
 	type ClaudeMessage,
 	type ClaudeSessionKind,
 	ClaudeTerminalView,
 } from "./claude-contract.ts";
-import { mergeTranscriptPages } from "./claude-message-utils.ts";
+import { mergeTranscriptPages, preserveEvictedMessages } from "./claude-message-utils.ts";
 import { messages } from "./claude-messages.ts";
 import styles from "./claude-view.module.css";
 
@@ -35,7 +35,10 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 	const { t } = useMessages(messages);
 	const [older, setOlder] = useState<Static<typeof ClaudeMessage>[]>([]);
 	const [latest, setLatest] = useState<Static<typeof ClaudeMessage>[]>([]);
-	const [nextBefore, setNextBefore] = useState<number | undefined>();
+	const [nextBeforeId, setNextBeforeId] = useState<string | undefined>();
+	const [branch, setBranch] = useState("");
+	const latestRef = useRef(latest);
+	const branchRef = useRef(branch);
 	const [draft, setDraft] = useState("");
 
 	useEffect(() => {
@@ -44,8 +47,16 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 		if (read === undefined) return;
 		void transcriptOverlap((ctx) => read.transcript({}, ctx)).then((page) => {
 			if (!current || requestedRevision !== record.revision || page.kind !== "done") return;
-			setLatest(page.value.messages);
-			setNextBefore((currentBefore) => currentBefore ?? page.value.nextBefore);
+			const next = page.value;
+			const branchChanged = branchRef.current !== "" && next.branch !== branchRef.current;
+			setOlder((currentOlder) =>
+				branchChanged ? [] : preserveEvictedMessages(currentOlder, latestRef.current, next.messages),
+			);
+			setLatest(next.messages);
+			latestRef.current = next.messages;
+			setBranch(next.branch);
+			branchRef.current = next.branch;
+			setNextBeforeId((currentBefore) => (branchChanged ? next.nextBeforeId : (currentBefore ?? next.nextBeforeId)));
 		});
 		return () => {
 			current = false;
@@ -53,11 +64,11 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 	}, [transcriptOverlap, read, record]);
 
 	const loadOlder = async () => {
-		if (read === undefined || nextBefore === undefined) return;
-		const page = await transcriptRun((ctx) => read.transcript({ before: nextBefore }, ctx));
+		if (read === undefined || nextBeforeId === undefined) return;
+		const page = await transcriptRun((ctx) => read.transcript({ beforeId: nextBeforeId }, ctx));
 		if (page.kind !== "done") return;
 		setOlder((current) => [...page.value.messages, ...current]);
-		setNextBefore(page.value.nextBefore);
+		setNextBeforeId(page.value.nextBeforeId);
 	};
 
 	const resume = async () => {
@@ -67,7 +78,7 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 		if (result.kind === "done") {
 			setDraft("");
 			setOlder([]);
-			setNextBefore(undefined);
+			setNextBeforeId(undefined);
 		}
 	};
 
@@ -97,7 +108,7 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 					</Button>
 				</div>
 			</div>
-			{nextBefore !== undefined && (
+			{nextBeforeId !== undefined && (
 				<Button pending={transcriptAction.pending} onClick={loadOlder}>
 					{t("loadOlder")}
 				</Button>

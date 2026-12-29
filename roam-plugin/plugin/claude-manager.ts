@@ -1,14 +1,14 @@
 // Reconciles native sessions and serializes lifecycle operations per conversation. Failed discovery preserves the last
 // good snapshot; resume never guesses that an active or unknown conversation is safe to start again.
 import { type Ctx, invalid } from "@earendil-works/pi-roam/v1";
-import type { ClaudeCli, NativeSession } from "./claude-cli.ts";
+import type { ClaudeCli } from "./claude-cli.ts";
 import type { ClaudeRecord, ClaudeSessionId } from "./claude-contract.ts";
 import { messages } from "./claude-messages.ts";
 
 export type DirectoryHooks = {
-	adopt(session: NativeSession, ctx: Ctx): Promise<void>;
+	prepare(sessionId: string, name: string, ctx: Ctx): Promise<ClaudeSessionId>;
+	abandon(thing: ClaudeSessionId, ctx: Ctx): Promise<void>;
 	prune(present: ReadonlySet<string>, ctx: Ctx): Promise<void>;
-	thingFor(sessionId: string, ctx: Ctx): Promise<ClaudeSessionId | undefined>;
 };
 
 const RESUMABLE = new Set(["done", "failed", "stopped"]);
@@ -48,27 +48,29 @@ export class ClaudeManager {
 
 	async #poll(ctx: Ctx): Promise<void> {
 		const sessions = await this.cli.list();
-		for (const session of sessions) await this.hooks.adopt(session, ctx);
+		for (const session of sessions) await this.hooks.prepare(session.sessionId, session.name, ctx);
 		await this.hooks.prune(new Set(sessions.map(({ sessionId }) => sessionId)), ctx);
 		this.#revision += 1;
 		this.#records = new Map(sessions.map((session) => [session.sessionId, { ...session, revision: this.#revision }]));
 		this.changed(this.#records);
 	}
 
-	/** Starts and reconciles a new native session, returning the Pi wrapper adopted for its preselected UUID. */
+	/** Starts after persisting the preselected UUID's wrapper, so a later discovery failure cannot invite a duplicate. */
 	async start(
 		input: { sessionId: string; cwd: string; prompt: string; name?: string },
 		ctx: Ctx,
 	): Promise<ClaudeSessionId> {
 		return this.#one(input.sessionId, async () => {
-			await this.cli.start(input);
-			for (let attempt = 0; attempt < 20; attempt++) {
-				await this.poll(ctx);
-				const thing = await this.hooks.thingFor(input.sessionId, ctx);
-				if (thing !== undefined) return thing;
-				await new Promise((resolve) => setTimeout(resolve, 100));
+			const thing = await this.hooks.prepare(input.sessionId, input.name ?? "Claude Code", ctx);
+			try {
+				await this.cli.start(input);
+			} catch (error) {
+				await this.hooks.abandon(thing, ctx);
+				throw error;
 			}
-			throw new Error("Claude started, but its native session has not appeared in the roster yet");
+			// The wrapper already exists and is returned to the person. A failed roster read retries on the normal poll.
+			await this.poll(ctx).catch(() => {});
+			return thing;
 		});
 	}
 

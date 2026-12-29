@@ -33,7 +33,8 @@ export type ClaudeMessage = Static<typeof ClaudeMessage>;
 
 export const ClaudeTranscriptPage = obj({
 	messages: arr(ClaudeMessage),
-	nextBefore: opt(int({ min: 0 })),
+	branch: str(),
+	nextBeforeId: opt(str()),
 });
 
 /** A native Claude conversation. Only owners may read transcripts or control the host's Claude installation. */
@@ -42,7 +43,7 @@ export const ClaudeSessionKind = nibblePlugin.thing("claude-session", {
 	input: obj({ sessionId: str({ min: 1 }) }),
 	state: { record: ClaudeRecord },
 	methods: {
-		transcript: method(obj({ before: opt(int({ min: 0 })) }), ClaudeTranscriptPage),
+		transcript: method(obj({ beforeId: opt(str()) }), ClaudeTranscriptPage),
 		resume: method(obj({ prompt: str({ min: 1, max: 50_000 }) })),
 		stop: method(),
 		attach: method(obj({}), obj({ url: str() })),

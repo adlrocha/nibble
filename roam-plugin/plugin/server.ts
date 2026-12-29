@@ -4,6 +4,7 @@ import { isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { defineFacet, invalid, reportError, uuidv7 } from "@earendil-works/pi-roam/v1";
 import { admitOwner, makeThing, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { persistClaudeMapping } from "./claude-adoption.ts";
 import { ClaudeCli } from "./claude-cli.ts";
 import { ClaudeController, type ClaudeRecord, ClaudeSessionKind } from "./claude-contract.ts";
 import { ClaudeManager } from "./claude-manager.ts";
@@ -24,24 +25,29 @@ export default defineFacet((host) => {
 			const manager = new ClaudeManager(
 				new ClaudeCli(),
 				{
-					adopt: async (session, ctx) => {
+					prepare: async (sessionId, name, ctx) => {
 						const store = await ctx.get(ClaudeStore, {});
-						if ((await store.find({ sessionId: session.sessionId }, ctx)) !== null) return;
+						const existing = await store.find({ sessionId }, ctx);
+						if (existing !== null) return existing.thing;
 						const things = await ctx.get(Things, {});
 						const workspace = await things.pi({}, ctx);
-						const { thing } = await makeThing(
-							things,
-							ClaudeSessionKind,
-							{
-								workspace,
-								name: session.name,
-								input: { sessionId: session.sessionId },
-								by: BY,
-								fixed: true,
+						return persistClaudeMapping({
+							make: async () =>
+								(
+									await makeThing(
+										things,
+										ClaudeSessionKind,
+										{ workspace, name, input: { sessionId }, by: BY, fixed: true },
+										ctx,
+									)
+								).thing,
+							put: async (thing) => {
+								await store.put({ thing, sessionId }, ctx);
 							},
-							ctx,
-						);
-						await store.put({ thing, sessionId: session.sessionId }, ctx);
+							remove: async (thing) => {
+								await things.remove({ thing }, ctx);
+							},
+						});
 					},
 					prune: async (present, ctx) => {
 						const store = await ctx.get(ClaudeStore, {});
@@ -53,9 +59,11 @@ export default defineFacet((host) => {
 							await store.remove({ thing }, ctx);
 						}
 					},
-					thingFor: async (sessionId, ctx) => {
+					abandon: async (thing, ctx) => {
+						const things = await ctx.get(Things, {});
+						await things.remove({ thing }, ctx);
 						const store = await ctx.get(ClaudeStore, {});
-						return (await store.find({ sessionId }, ctx))?.thing;
+						await store.remove({ thing }, ctx);
 					},
 				},
 				(value) => records.set([...value.values()]),
@@ -126,7 +134,7 @@ export default defineFacet((host) => {
 							revision: 0,
 						};
 					}),
-				transcript: async ({ before }) => transcriptPage(await readTranscript(sessionId()), before),
+				transcript: async ({ beforeId }) => transcriptPage(await readTranscript(sessionId()), beforeId),
 				resume: ({ prompt }, ctx) => controller.resume({ sessionId: sessionId(), prompt }, ctx),
 				stop: (ctx) => controller.stop({ sessionId: sessionId() }, ctx),
 				attach: async (_args, ctx) => ({ url: await attachUrl(thing, ctx) }),

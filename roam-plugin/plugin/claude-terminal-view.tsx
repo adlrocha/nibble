@@ -8,9 +8,8 @@ import { ErrorLine, useAction } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef } from "react";
 import { type ClaudeSessionKind, ClaudeTerminalView } from "./claude-contract.ts";
 import { messages } from "./claude-messages.ts";
+import { finalTerminalClose, terminalRetryDelay } from "./claude-terminal-utils.ts";
 import styles from "./claude-view.module.css";
-
-const FINAL_CLOSE_CODES = new Set([1000, 1008]);
 
 export function ClaudeTerminal({ held }: ThingViewProps<typeof ClaudeSessionKind, ["record"]>) {
 	const host = useRef<HTMLDivElement>(null);
@@ -29,7 +28,12 @@ export function ClaudeTerminal({ held }: ThingViewProps<typeof ClaudeSessionKind
 		let socket: WebSocket | undefined;
 		let disposed = false;
 		let retry: ReturnType<typeof setTimeout> | undefined;
+		let stable: ReturnType<typeof setTimeout> | undefined;
 		let failures = 0;
+		const schedule = () => {
+			if (disposed) return;
+			retry = setTimeout(() => void connect(), terminalRetryDelay(failures++));
+		};
 		const resize = () => {
 			fit.fit();
 			if (socket?.readyState === WebSocket.OPEN) {
@@ -47,14 +51,20 @@ export function ClaudeTerminal({ held }: ThingViewProps<typeof ClaudeSessionKind
 		const connect = async () => {
 			if (disposed) return;
 			const answer = await run((ctx) => attach({}, ctx));
-			if (answer.kind !== "done" || disposed) return;
+			if (answer.kind !== "done") {
+				schedule();
+				return;
+			}
+			if (disposed) return;
 			const url = new URL(answer.value.url, window.location.href);
 			url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 			const connection = new WebSocket(url);
 			socket = connection;
 			connection.binaryType = "arraybuffer";
 			connection.addEventListener("open", () => {
-				failures = 0;
+				stable = setTimeout(() => {
+					failures = 0;
+				}, 5000);
 				resize();
 			});
 			connection.addEventListener("message", (event) => {
@@ -72,16 +82,17 @@ export function ClaudeTerminal({ held }: ThingViewProps<typeof ClaudeSessionKind
 				}
 			});
 			connection.addEventListener("close", (event) => {
-				if (disposed || FINAL_CLOSE_CODES.has(event.code)) return;
+				if (stable !== undefined) clearTimeout(stable);
+				if (disposed || finalTerminalClose(event.code, event.reason)) return;
 				term.writeln("\r\n[terminal detached; reconnecting]\r\n");
-				const wait = Math.min(10_000, 500 * 2 ** failures++);
-				retry = setTimeout(() => void connect(), wait);
+				schedule();
 			});
 		};
 		void connect();
 		return () => {
 			disposed = true;
 			if (retry !== undefined) clearTimeout(retry);
+			if (stable !== undefined) clearTimeout(stable);
 			observer.disconnect();
 			socket?.close();
 			term.dispose();

@@ -359,6 +359,45 @@ out=$(ROAM_PATH="$WORK/roam-no-npm" roam install_roam_plugin "$RHOME") || fail "
 [ "$(cat "$RHOME/.config/pi/plugins/nibble-sessions/keep-me")" = working ] || fail "missing npm replaced the working plugin"
 pass "failed or missing npm leaves the previous Pi Roam plugin working"
 
+# Cleanup and rollback failures are reported without aborting or losing the old copy.
+mkdir -p "$WORK/roam-fail-bin"
+for tool in bash cp mv node uname npm pi-roam; do ln -s "$(command -v "$tool")" "$WORK/roam-fail-bin/$tool"; done
+cat >"$WORK/roam-fail-bin/rm" <<'STUB'
+#!/bin/sh
+count=0
+if [ -f "$ROAM_RM_COUNT" ]; then count="$(cat "$ROAM_RM_COUNT")"; fi
+count=$((count + 1))
+printf '%s\n' "$count" >"$ROAM_RM_COUNT"
+if [ "${ROAM_RM_FAIL:-}" = initial ]; then exit 1; fi
+if [ "${ROAM_RM_FAIL:-}" = post ] && [ "$count" -gt 1 ]; then
+    for path in "$@"; do case "$path" in *.previous) exit 1;; esac; done
+fi
+exec /bin/rm "$@"
+STUB
+chmod +x "$WORK/roam-fail-bin/rm"
+out=$(ROAM_PATH="$WORK/roam-fail-bin:/usr/bin:/bin" ROAM_RM_COUNT="$WORK/rm-count" ROAM_RM_FAIL=initial \
+    roam install_roam_plugin "$RHOME") || fail "initial rm failure aborted the install: $out"
+[ "$(cat "$RHOME/.config/pi/plugins/nibble-sessions/keep-me")" = working ] || fail "initial rm failure moved the old plugin"
+: >"$WORK/rm-count"
+out=$(ROAM_PATH="$WORK/roam-fail-bin:/usr/bin:/bin" ROAM_RM_COUNT="$WORK/rm-count" ROAM_RM_FAIL=post \
+    roam install_roam_plugin "$RHOME") || fail "post-upgrade rm failure aborted the install: $out"
+grep -q 'old copy remains' <<<"$out" || fail "post-upgrade cleanup failure was not reported: $out"
+# Both the staged move and the restoration move fail: the old copy stays named for manual recovery.
+rm -f "$WORK/roam-fail-bin/mv"
+cat >"$WORK/roam-fail-bin/mv" <<'STUB'
+#!/bin/sh
+case "$1" in
+    *.install|*.previous) exit 1;;
+esac
+exec /bin/mv "$@"
+STUB
+chmod +x "$WORK/roam-fail-bin/mv"
+out=$(ROAM_PATH="$WORK/roam-fail-bin:/usr/bin:/bin" ROAM_RM_COUNT="$WORK/rm-count" \
+    roam install_roam_plugin "$RHOME") || fail "rollback failure aborted the install: $out"
+[ -e "$RHOME/.config/pi/plugins/.nibble-sessions.previous" ] || fail "rollback failure lost the previous copy"
+grep -q 'previous plugin is preserved' <<<"$out" || fail "rollback failure was not reported: $out"
+pass "cleanup and rollback failures are best-effort and preserve recovery paths"
+
 # Retiring the nibble agents panel (what installs before the retirement left
 # on a machine) stops and removes its timers and binaries, removes the panel
 # clone and hands the bar back to the stock widget, and deletes nibble's own

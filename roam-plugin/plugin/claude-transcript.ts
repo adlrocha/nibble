@@ -99,8 +99,10 @@ function rendered(raw: Raw): ClaudeMessage[] {
 	});
 }
 
+export type TranscriptDocument = { readonly messages: ClaudeMessage[]; readonly branch: string };
+
 /** Reconstructs the newest main conversation branch, including unrendered parent records needed to cross metadata. */
-export function parseTranscript(text: string): ClaudeMessage[] {
+export function parseTranscriptDocument(text: string): TranscriptDocument {
 	const entries: Entry[] = [];
 	const byId = new Map<string, Entry>();
 	for (const [index, line] of text.split("\n").entries()) {
@@ -119,7 +121,7 @@ export function parseTranscript(text: string): ClaudeMessage[] {
 	}
 	const main = entries.filter(({ raw }) => raw.isSidechain !== true && typeof raw.uuid === "string");
 	const newest = main.at(-1);
-	if (newest === undefined) return [];
+	if (newest === undefined) return { messages: [], branch: "" };
 	const chain: Entry[] = [];
 	const seen = new Set<string>();
 	let current: Entry | undefined = newest;
@@ -131,23 +133,31 @@ export function parseTranscript(text: string): ClaudeMessage[] {
 		const parent: unknown = current.raw.parentUuid;
 		current = typeof parent === "string" ? byId.get(parent) : undefined;
 	}
-	return chain.reverse().flatMap(({ raw }) => rendered(raw));
+	const messages = chain.reverse().flatMap(({ raw }) => rendered(raw));
+	return { messages, branch: typeof newest.raw.uuid === "string" ? newest.raw.uuid : "" };
 }
 
-export async function readTranscript(sessionId: string, home?: string): Promise<ClaudeMessage[]> {
+export function parseTranscript(text: string): ClaudeMessage[] {
+	return parseTranscriptDocument(text).messages;
+}
+
+export async function readTranscript(sessionId: string, home?: string): Promise<TranscriptDocument> {
 	const path = await transcriptPath(sessionId, home);
-	return path === undefined ? [] : parseTranscript(await readFile(path, "utf8"));
+	return path === undefined ? { messages: [], branch: "" } : parseTranscriptDocument(await readFile(path, "utf8"));
 }
 
-/** A chronological page. `before` is an exclusive message index; `nextBefore` requests the next older page. */
+/** A chronological page with a stable message-ID cursor and the current branch's leaf identity. */
 export function transcriptPage(
-	messages: readonly ClaudeMessage[],
-	before?: number,
-): { messages: ClaudeMessage[]; nextBefore?: number } {
-	const end = before === undefined ? messages.length : Math.max(0, Math.min(before, messages.length));
-	const start = Math.max(0, end - TRANSCRIPT_PAGE_SIZE);
+	document: TranscriptDocument,
+	beforeId?: string,
+): { messages: ClaudeMessage[]; branch: string; nextBeforeId?: string } {
+	const { messages } = document;
+	const before = beforeId === undefined ? messages.length : messages.findIndex(({ id }) => id === beforeId);
+	if (before < 0) throw new Error("The transcript cursor is no longer on the current branch");
+	const start = Math.max(0, before - TRANSCRIPT_PAGE_SIZE);
 	return {
-		messages: messages.slice(start, end),
-		...(start > 0 ? { nextBefore: start } : {}),
+		messages: messages.slice(start, before),
+		branch: document.branch,
+		...(start > 0 ? { nextBeforeId: messages[start]!.id } : {}),
 	};
 }

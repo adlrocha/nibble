@@ -537,36 +537,36 @@ install_roam_plugin() {
         warn "Could not install the Pi Roam plugin in $config_dir/plugins; nibble won't see Pi Roam's sessions"
         return 0
     fi
-    # Additional nibble plugins keep their development package outside the installed plugin folder.
-    for plugin_src in "$REPO_DIR"/pi-roam/*/plugin; do
-        [ -f "$plugin_src/plugin.json" ] || continue
-        plugin_name="$(basename "$(dirname "$plugin_src")")"
-        plugin="$config_dir/plugins/$plugin_name"
-        if rm -rf "$plugin" && cp -r "$plugin_src" "$plugin"; then
-            ok "pi roam plugin: $plugin_name → $config_dir/plugins/"
-        else
-            warn "Could not install the Pi Roam plugin $plugin_name in $config_dir/plugins"
-        fi
-    done
-    rm -rf "$staged" "$previous"
+    if ! rm -rf "$staged" "$previous"; then
+        warn "Could not clear Pi Roam's staging folders; the previous install was left alone"
+        return 0
+    fi
     if ! cp -r "$REPO_DIR/roam-plugin/plugin" "$staged" \
         || ! cp "$REPO_DIR/roam-plugin/package.json" "$REPO_DIR/roam-plugin/package-lock.json" "$staged/" \
         || ! npm install --omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefix "$staged"; then
-        rm -rf "$staged"
+        rm -rf "$staged" || warn "Could not clear $staged"
         warn "Could not stage the Pi Roam plugin and its dependencies; the previous install was left alone"
         return 0
     fi
     if [ -e "$plugin" ] && ! mv "$plugin" "$previous"; then
-        rm -rf "$staged"
+        rm -rf "$staged" || warn "Could not clear $staged"
         warn "Could not replace the Pi Roam plugin; the previous install was left alone"
         return 0
     fi
     if ! mv "$staged" "$plugin"; then
-        [ ! -e "$previous" ] || mv "$previous" "$plugin"
-        rm -rf "$staged"
-        warn "Could not replace the Pi Roam plugin; the previous install was restored"
+        if [ -e "$previous" ]; then
+            if mv "$previous" "$plugin"; then
+                warn "Could not replace the Pi Roam plugin; the previous install was restored"
+            else
+                warn "Pi Roam's previous plugin is preserved at $previous; restore it manually"
+            fi
+        else
+            warn "Could not replace the Pi Roam plugin; no previous install was available to restore"
+        fi
+        rm -rf "$staged" || warn "Could not clear $staged"
         return 0
     fi
+    rm -rf "$previous" || warn "Pi Roam was upgraded, but its old copy remains at $previous"
     ok "pi roam plugin: nibble-sessions → $config_dir/plugins/"
     # Additional nibble plugins keep their development package outside the installed plugin folder.
     for plugin_src in "$REPO_DIR"/pi-roam/*/plugin; do
