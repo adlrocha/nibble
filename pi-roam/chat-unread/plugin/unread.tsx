@@ -1,4 +1,4 @@
-// The manually unread sessions above Pinned and the ordinary chat tree.
+// Every automatic or manually unread session above Pinned and the ordinary chat tree.
 import { Button, SideNavigation } from "@earendil-works/elanor-react";
 import type { SelectionRow, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { CodingApp } from "@earendil-works/pi-roam/v1/coding";
@@ -16,7 +16,7 @@ type UnreadRow = Pick<
 	"row" | "kind" | "name" | "parent" | "touchedAt" | "attention" | "summary" | "marks"
 >;
 
-/** The reader's Unread group, hidden until they mark a chat unread. */
+/** The reader's complete Unread group, hidden while nothing is unread. */
 export function UnreadSection({ root, model }: { readonly root: WorkspaceId; readonly model: RailModel }) {
 	const { t } = useMessages(messages);
 	const label = useId();

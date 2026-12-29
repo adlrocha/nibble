@@ -2,7 +2,7 @@
 	"name": "nibble-chat-unread",
 	"version": "0.1.0",
 	"private": true,
-	"description": "Keeps chats marked unread in a dedicated rail section until they are marked read.",
+	"description": "Lists automatic and manually unread chats in a dedicated rail section until opened or marked read.",
 	"keywords": [
 		"pi-roam-plugin"
 	],

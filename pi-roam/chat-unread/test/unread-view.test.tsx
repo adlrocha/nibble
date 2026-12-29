@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context, MyMarks, NO_TIME, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { ReadAt, ROOT_MAIN, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { componentOf, useLinks } from "@earendil-works/pi-roam/v1/web";
 import { type RailModel, type RailRow, RailRowView } from "@earendil-works/pi-roam/v1/web/coding";
@@ -35,10 +35,15 @@ function OpenSession({ session }: { readonly session: WorkspaceId }) {
 	);
 }
 
-async function mark(page: Awaited<ReturnType<typeof componentPage>>, session: WorkspaceId, value: boolean) {
+async function mark(
+	page: Awaited<ReturnType<typeof componentPage>>,
+	session: WorkspaceId,
+	value: boolean | number,
+	name = ManuallyUnread.name,
+) {
 	await page.host.root(async (ctx) => {
 		const marks = await ctx.get(MyMarks, {});
-		await marks.set({ workspace: session, row: session, mark: ManuallyUnread.name, value }, ctx);
+		await marks.set({ workspace: session, row: session, mark: name, value }, ctx);
 	}, context);
 }
 
@@ -52,7 +57,7 @@ async function makeSession(page: Awaited<ReturnType<typeof componentPage>>): Pro
 	});
 }
 
-function rowFor(session: WorkspaceId, root: WorkspaceId, manuallyUnread = false): RailRow {
+function rowFor(session: WorkspaceId, root: WorkspaceId, manuallyUnread = false, automaticallyUnread = false): RailRow {
 	return {
 		kind: "workspace",
 		workspace: session,
@@ -63,8 +68,11 @@ function rowFor(session: WorkspaceId, root: WorkspaceId, manuallyUnread = false)
 			kind: "present",
 			touchedAt: NO_TIME,
 			attention: "none",
-			summary: null,
-			marks: manuallyUnread ? { [ManuallyUnread.name]: true } : {},
+			summary: automaticallyUnread ? { run: "idle", busy: 0, answeredAt: 123, main: ROOT_MAIN } : null,
+			marks: {
+				...(manuallyUnread ? { [ManuallyUnread.name]: true } : {}),
+				...(automaticallyUnread ? { [ReadAt.name]: 1 } : {}),
+			},
 		},
 		access: undefined,
 	};
@@ -101,6 +109,36 @@ it("clears the manual unread mark when the chat is opened", async () => {
 	);
 	await page.screen.findByText("Follow up");
 	await page.user.click(await page.screen.findByRole("button", { name: "Open chat" }));
+	await waitFor(() => assert.ok(page.screen.queryByText("Follow up") === null));
+});
+
+it("lists automatic unread responses and marks them read through the row action", async () => {
+	const page = await componentPage({
+		as: "owner",
+		components: [componentOf(RailRowView, TestRow, { replaces: true })],
+	});
+	const session = await makeSession(page);
+	await page.things.setFacts({
+		row: session,
+		kind: SessionWorkspace.name,
+		summary: { run: "idle", busy: 0, answeredAt: 123, main: ROOT_MAIN },
+	});
+	await mark(page, session, 1, ReadAt.name);
+	page.render(
+		<>
+			<UnreadActionHost />
+			<UnreadSection root={page.team} model={model} />
+		</>,
+	);
+	await page.screen.findByText("Follow up");
+	await page.loaded();
+	const markUnread = railActions.find((action) => action.id === unreadPlugin.id("mark-unread"));
+	const markRead = railActions.find((action) => action.id === unreadPlugin.id("mark-read"));
+	assert.ok(markUnread && markRead);
+	const row = rowFor(session, page.team, false, true);
+	assert.equal(markUnread.appliesTo?.(row), false);
+	assert.equal(markRead.appliesTo?.(row), true);
+	await markRead.run(row, context, { open: async () => {} });
 	await waitFor(() => assert.ok(page.screen.queryByText("Follow up") === null));
 });
 
