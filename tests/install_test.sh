@@ -291,6 +291,16 @@ out=$(roam remove_roam_plugin "$RHOME") || fail "roam uninstall: $out"
 [ ! -L "$RHOME/.config/pi/skills" ] || fail "uninstall left Pi Roam's skills link"
 pass "the Pi Roam plugins and skills link are installed, refreshed, applied and removed"
 
+# A rollback left only a recovery copy: uninstall removes it and reloads the running server.
+RHOME="$WORK/roam-uninstall-recovery"
+mkdir -p "$RHOME/.config/pi/plugins/.nibble-sessions.replaced.123"
+touch "$RHOME/.config/pi/plugins/.nibble-sessions.replaced.123/plugin.json"
+: >"$WORK/roam.log"
+out=$(roam remove_roam_plugin "$RHOME") || fail "recovery uninstall: $out"
+[ ! -e "$RHOME/.config/pi/plugins/.nibble-sessions.replaced.123" ] || fail "uninstall left a recovery copy"
+grep -q '^apply$' "$WORK/roam.log" || fail "uninstall did not apply recovery removal"
+pass "uninstall removes rollback recovery copies and applies their removal"
+
 mkdir -p "$WORK/roam-own/.config/pi/skills/mine"
 out=$(roam install_roam_plugin "$WORK/roam-own" && roam remove_roam_plugin "$WORK/roam-own") || fail "own skills: $out"
 [ -d "$WORK/roam-own/.config/pi/skills/mine" ] || fail "the user's own Pi Roam skills were touched"
