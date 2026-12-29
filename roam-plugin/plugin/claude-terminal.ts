@@ -21,7 +21,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import { MachineConnections, reachMachine } from "@earendil-works/pi-roam/v1/server/environments";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
-import { ClaudeController, ClaudeSessionId, ClaudeSessionKind } from "./claude-contract.ts";
+import { ClaudeDirectory, ClaudeSessionId, ClaudeSessionKind } from "./claude-contract.ts";
 import { messages } from "./claude-messages.ts";
 import { ClaudeStore } from "./claude-store.ts";
 import { nibblePlugin } from "./plugin.ts";
@@ -85,11 +85,11 @@ async function attach(socket: WebSocketHandle, request: HttpRequest, self: Serve
 		}
 		const store = await ctx.get(ClaudeStore, {});
 		const stored = await store.findThing({ thing }, ctx);
-		const controller = await ctx.get(ClaudeController, {});
+		const directory = await ctx.get(ClaudeDirectory, {});
 		const record =
 			stored === null
 				? undefined
-				: controller.records.value.find((candidate) => candidate.sessionId === stored.sessionId);
+				: directory.records.value.find((candidate) => candidate.sessionId === stored.sessionId);
 		if (record === undefined || record.id === "") {
 			socket.close(1008, "gone");
 			detach();

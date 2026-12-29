@@ -16,6 +16,7 @@ import {
 import { useState } from "react";
 import { ClaudeController } from "./claude-contract.ts";
 import { messages } from "./claude-messages.ts";
+import styles from "./claude-view.module.css";
 import { nibblePlugin } from "./plugin.ts";
 
 const NO_READ = [] as const;
@@ -67,19 +68,35 @@ function StartForm({
 	};
 	return (
 		<Stack gap="small">
-			<Input aria-label={t("name")} value={name} onChange={(event) => setName(event.currentTarget.value)} />
-			<Input
-				aria-label={t("folder")}
-				placeholder="/home/you/workspace/project"
-				value={folder}
-				onChange={(event) => setFolder(event.currentTarget.value)}
-			/>
-			<TextArea
-				aria-label={t("prompt")}
-				value={prompt}
-				rows={8}
-				onChange={(event) => setPrompt(event.currentTarget.value)}
-			/>
+			<label className={styles.field} htmlFor="claude-name">
+				{t("name")}
+				<Input
+					id="claude-name"
+					aria-label={t("name")}
+					value={name}
+					onChange={(event) => setName(event.currentTarget.value)}
+				/>
+			</label>
+			<label className={styles.field} htmlFor="claude-folder">
+				{t("folder")}
+				<Input
+					id="claude-folder"
+					aria-label={t("folder")}
+					placeholder="/home/you/workspace/project"
+					value={folder}
+					onChange={(event) => setFolder(event.currentTarget.value)}
+				/>
+			</label>
+			<label className={styles.field} htmlFor="claude-prompt">
+				{t("prompt")}
+				<TextArea
+					id="claude-prompt"
+					aria-label={t("prompt")}
+					value={prompt}
+					rows={8}
+					onChange={(event) => setPrompt(event.currentTarget.value)}
+				/>
+			</label>
 			<Button
 				hierarchy="primary"
 				pending={action.pending}

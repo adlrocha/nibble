@@ -65,6 +65,26 @@ export const ClaudeSessionKind = nibblePlugin.thing("claude-session", {
 export type ClaudeSessionId = IdOf<typeof ClaudeSessionKind>;
 export const ClaudeSessionId = str<ClaudeSessionId>();
 
+const ClaudeStartArgs = obj({
+	folder: str({ min: 1, max: 4096 }),
+	prompt: str({ min: 1, max: 50_000 }),
+	name: opt(str({ max: 200 })),
+});
+const ClaudeResumeArgs = obj({ sessionId: str(), prompt: str({ min: 1, max: 50_000 }) });
+const ClaudeStopArgs = obj({ sessionId: str() });
+
+/** The one host-lifetime reconciler shared by every owner and thing. Only trusted server code reaches it directly. */
+export const ClaudeDirectory = nibblePlugin.local("claude-directory", {
+	version: 1,
+	params: {},
+	members: {
+		records: arr(ClaudeRecord),
+		start: method(ClaudeStartArgs, ClaudeSessionId),
+		resume: method(ClaudeResumeArgs),
+		stop: method(ClaudeStopArgs),
+	},
+});
+
 /** Starts native sessions in Pi. Kept separate from the things because discovery alone creates their entries. */
 export const ClaudeController = nibblePlugin.remote("claude-controller", {
 	version: 1,
@@ -73,15 +93,8 @@ export const ClaudeController = nibblePlugin.remote("claude-controller", {
 	admission: obj({}),
 	state: { records: arr(ClaudeRecord) },
 	methods: {
-		start: method(
-			obj({
-				folder: str({ min: 1, max: 4096 }),
-				prompt: str({ min: 1, max: 50_000 }),
-				name: opt(str({ max: 200 })),
-			}),
-			ClaudeSessionId,
-		),
-		resume: method(obj({ sessionId: str(), prompt: str({ min: 1, max: 50_000 }) })),
-		stop: method(obj({ sessionId: str() })),
+		start: method(ClaudeStartArgs, ClaudeSessionId),
+		resume: method(ClaudeResumeArgs),
+		stop: method(ClaudeStopArgs),
 	},
 });
