@@ -59,17 +59,30 @@ async function attach(socket: WebSocketHandle, request: HttpRequest, self: Serve
 	const thing = asked as ClaudeSessionId;
 	let terminal: RemoteTerminal | undefined;
 	let release = () => {};
+	let closed = socket.readyState !== socket.OPEN;
 	const detach = () => {
-		release();
-		terminal?.detach();
+		const releaseHeld = release;
+		release = () => {};
+		releaseHeld();
+		const opened = terminal;
+		terminal = undefined;
+		opened?.detach();
 	};
-	socket.once("close", detach);
+	const closedNow = () => closed || socket.readyState !== socket.OPEN;
+	socket.once("close", () => {
+		closed = true;
+		detach();
+	});
 	try {
 		const things = await ctx.get(Things, {});
 		const pi = await things.pi({}, ctx);
 		// Holding the thing as the signed-in person applies the kind's owner-only admission for the whole connection.
 		const held = await ctx.get(ClaudeSessionKind.contract, { workspace: pi, thing });
 		release = () => held.release();
+		if (closedNow()) {
+			detach();
+			return;
+		}
 		const store = await ctx.get(ClaudeStore, {});
 		const stored = await store.findThing({ thing }, ctx);
 		const controller = await ctx.get(ClaudeController, {});
@@ -88,6 +101,10 @@ async function attach(socket: WebSocketHandle, request: HttpRequest, self: Serve
 		socket.once("close", () => lost.abort());
 		const device = (await ctx.get(OneThing, { kind: ThisDevice.name })).thing.value;
 		const machine = await reachMachine(things, self.registry(MachineConnections).value, pi, device, ctx);
+		if (closedNow()) {
+			detach();
+			return;
+		}
 		if (machine?.terminals === undefined) {
 			socket.send(JSON.stringify({ type: "error", text: messages.render(messages.message("terminalUnavailable")) }));
 			socket.close(1011, "unavailable");
@@ -109,6 +126,10 @@ async function attach(socket: WebSocketHandle, request: HttpRequest, self: Serve
 				socket.send(bytes, { binary: true });
 			},
 		});
+		if (closedNow()) {
+			detach();
+			return;
+		}
 		void terminal.exited.then(
 			() => socket.close(1000, "ended"),
 			() => socket.close(1011, "ended"),

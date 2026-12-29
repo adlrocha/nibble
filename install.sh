@@ -522,25 +522,52 @@ install_roam_plugin() {
         fi
     fi
     # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. uninstall.sh has the same rule.
-    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin plugin_src plugin_name
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin plugin_src plugin_name staged previous
     [ "$(uname -s)" != Darwin ] || config_dir="$HOME/.config/pi"
     plugin="$config_dir/plugins/nibble-sessions"
-    # That folder can be read-only, for example when home-manager made it.
-    if mkdir -p "$config_dir/plugins" && rm -rf "$plugin" && cp -r "$REPO_DIR/roam-plugin/plugin" "$plugin" \
-        && cp "$REPO_DIR/roam-plugin/package.json" "$REPO_DIR/roam-plugin/package-lock.json" "$plugin/"; then
-        ok "pi roam plugin: nibble-sessions → $config_dir/plugins/"
-    else
-        warn "Could not install the Pi Roam plugin in $config_dir/plugins; nibble won't see Pi Roam's sessions"
-        return 0
-    fi
+    staged="$config_dir/plugins/.nibble-sessions.install"
+    previous="$config_dir/plugins/.nibble-sessions.previous"
+    # Dependencies are installed and checked before the working copy is touched. Hidden staging folders are not
+    # discovered as plugins, and every failure leaves the previous installation in place.
     if ! command -v npm &>/dev/null; then
         warn "Could not install the Pi Roam plugin's dependencies: npm is missing"
         return 0
     fi
-    if ! npm install --omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefix "$plugin"; then
-        warn "Could not install the Pi Roam plugin's dependencies; run: npm install --omit=dev --legacy-peer-deps --ignore-scripts --prefix $plugin"
+    if ! mkdir -p "$config_dir/plugins"; then
+        warn "Could not install the Pi Roam plugin in $config_dir/plugins; nibble won't see Pi Roam's sessions"
         return 0
     fi
+    # Additional nibble plugins keep their development package outside the installed plugin folder.
+    for plugin_src in "$REPO_DIR"/pi-roam/*/plugin; do
+        [ -f "$plugin_src/plugin.json" ] || continue
+        plugin_name="$(basename "$(dirname "$plugin_src")")"
+        plugin="$config_dir/plugins/$plugin_name"
+        if rm -rf "$plugin" && cp -r "$plugin_src" "$plugin"; then
+            ok "pi roam plugin: $plugin_name → $config_dir/plugins/"
+        else
+            warn "Could not install the Pi Roam plugin $plugin_name in $config_dir/plugins"
+        fi
+    done
+    rm -rf "$staged" "$previous"
+    if ! cp -r "$REPO_DIR/roam-plugin/plugin" "$staged" \
+        || ! cp "$REPO_DIR/roam-plugin/package.json" "$REPO_DIR/roam-plugin/package-lock.json" "$staged/" \
+        || ! npm install --omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefix "$staged"; then
+        rm -rf "$staged"
+        warn "Could not stage the Pi Roam plugin and its dependencies; the previous install was left alone"
+        return 0
+    fi
+    if [ -e "$plugin" ] && ! mv "$plugin" "$previous"; then
+        rm -rf "$staged"
+        warn "Could not replace the Pi Roam plugin; the previous install was left alone"
+        return 0
+    fi
+    if ! mv "$staged" "$plugin"; then
+        [ ! -e "$previous" ] || mv "$previous" "$plugin"
+        rm -rf "$staged"
+        warn "Could not replace the Pi Roam plugin; the previous install was restored"
+        return 0
+    fi
+    ok "pi roam plugin: nibble-sessions → $config_dir/plugins/"
     # Additional nibble plugins keep their development package outside the installed plugin folder.
     for plugin_src in "$REPO_DIR"/pi-roam/*/plugin; do
         [ -f "$plugin_src/plugin.json" ] || continue

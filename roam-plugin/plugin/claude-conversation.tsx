@@ -19,6 +19,7 @@ import {
 	type ClaudeSessionKind,
 	ClaudeTerminalView,
 } from "./claude-contract.ts";
+import { mergeTranscriptPages } from "./claude-message-utils.ts";
 import { messages } from "./claude-messages.ts";
 import styles from "./claude-view.module.css";
 
@@ -27,6 +28,9 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 	const read = held.can.read;
 	const write = held.can.write;
 	const action = useAction(held);
+	const transcriptAction = useAction(held);
+	const transcriptRun = transcriptAction.run;
+	const transcriptOverlap = transcriptAction.overlap;
 	const links = useLinks();
 	const { t } = useMessages(messages);
 	const [older, setOlder] = useState<Static<typeof ClaudeMessage>[]>([]);
@@ -38,21 +42,19 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 		let current = true;
 		const requestedRevision = record.revision;
 		if (read === undefined) return;
-		void action
-			.run((ctx) => read.transcript({}, ctx))
-			.then((page) => {
-				if (!current || requestedRevision !== record.revision || page.kind !== "done") return;
-				setLatest(page.value.messages);
-				setNextBefore(page.value.nextBefore);
-			});
+		void transcriptOverlap((ctx) => read.transcript({}, ctx)).then((page) => {
+			if (!current || requestedRevision !== record.revision || page.kind !== "done") return;
+			setLatest(page.value.messages);
+			setNextBefore((currentBefore) => currentBefore ?? page.value.nextBefore);
+		});
 		return () => {
 			current = false;
 		};
-	}, [action, read, record]);
+	}, [transcriptOverlap, read, record]);
 
 	const loadOlder = async () => {
 		if (read === undefined || nextBefore === undefined) return;
-		const page = await action.run((ctx) => read.transcript({ before: nextBefore }, ctx));
+		const page = await transcriptRun((ctx) => read.transcript({ before: nextBefore }, ctx));
 		if (page.kind !== "done") return;
 		setOlder((current) => [...page.value.messages, ...current]);
 		setNextBefore(page.value.nextBefore);
@@ -65,10 +67,12 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 		if (result.kind === "done") {
 			setDraft("");
 			setOlder([]);
+			setNextBefore(undefined);
 		}
 	};
 
 	const active = record.state === "working" || record.state === "blocked";
+	const shown = mergeTranscriptPages(older, latest);
 	const canResume = write !== undefined && ["done", "failed", "stopped"].includes(record.state);
 	return (
 		<Stack className={styles.page} gap="small">
@@ -94,13 +98,13 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 				</div>
 			</div>
 			{nextBefore !== undefined && (
-				<Button pending={action.pending} onClick={loadOlder}>
+				<Button pending={transcriptAction.pending} onClick={loadOlder}>
 					{t("loadOlder")}
 				</Button>
 			)}
 			<div className={styles.messages} aria-live="polite">
-				{[...older, ...latest].length === 0 && <Text>{t("noMessages")}</Text>}
-				{[...older, ...latest].map((message) => (
+				{shown.length === 0 && <Text>{t("noMessages")}</Text>}
+				{shown.map((message) => (
 					<Message key={message.id} message={message} />
 				))}
 			</div>
@@ -132,7 +136,7 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 			) : (
 				<Text className={styles.notice}>{t(record.state === "blocked" ? "permissionReply" : "activeReply")}</Text>
 			)}
-			<ErrorLine text={action.error} />
+			<ErrorLine text={action.error ?? transcriptAction.error} />
 		</Stack>
 	);
 }

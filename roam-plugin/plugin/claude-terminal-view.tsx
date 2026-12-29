@@ -1,5 +1,5 @@
-// The official Claude TUI in a browser terminal. The socket is single-use signed by the server; this component owns
-// only the attach client, never the native session's lifetime.
+// The official Claude TUI in a browser terminal. Each connection gets a fresh single-use URL; transient disconnects
+// recreate only the attach client, never the native session.
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -10,10 +10,13 @@ import { type ClaudeSessionKind, ClaudeTerminalView } from "./claude-contract.ts
 import { messages } from "./claude-messages.ts";
 import styles from "./claude-view.module.css";
 
+const FINAL_CLOSE_CODES = new Set([1000, 1008]);
+
 export function ClaudeTerminal({ held }: ThingViewProps<typeof ClaudeSessionKind, ["record"]>) {
 	const host = useRef<HTMLDivElement>(null);
 	const attach = held.can.write?.attach;
 	const action = useAction(held);
+	const run = action.run;
 
 	useEffect(() => {
 		if (host.current === null || attach === undefined) return;
@@ -25,6 +28,8 @@ export function ClaudeTerminal({ held }: ThingViewProps<typeof ClaudeSessionKind
 		fit.fit();
 		let socket: WebSocket | undefined;
 		let disposed = false;
+		let retry: ReturnType<typeof setTimeout> | undefined;
+		let failures = 0;
 		const resize = () => {
 			fit.fit();
 			if (socket?.readyState === WebSocket.OPEN) {
@@ -39,38 +44,49 @@ export function ClaudeTerminal({ held }: ThingViewProps<typeof ClaudeSessionKind
 		term.onBinary((text) => {
 			if (socket?.readyState === WebSocket.OPEN) socket.send(Uint8Array.from(text, (char) => char.charCodeAt(0)));
 		});
-		void action
-			.run((ctx) => attach({}, ctx))
-			.then((answer) => {
-				if (answer.kind !== "done" || disposed) return;
-				const url = new URL(answer.value.url, window.location.href);
-				url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-				socket = new WebSocket(url);
-				socket.binaryType = "arraybuffer";
-				socket.addEventListener("open", resize);
-				socket.addEventListener("message", (event) => {
-					if (typeof event.data === "string") {
-						try {
-							const message = JSON.parse(event.data) as { type?: string; text?: string };
-							if (message.type === "error") term.writeln(`\r\n${message.text ?? "Terminal unavailable"}\r\n`);
-						} catch {
-							// Control messages that are not JSON have no terminal representation.
-						}
-					} else if (event.data instanceof ArrayBuffer) {
-						term.write(new Uint8Array(event.data));
-					} else if (event.data instanceof Blob) {
-						void event.data.arrayBuffer().then((bytes) => term.write(new Uint8Array(bytes)));
-					}
-				});
-				socket.addEventListener("close", () => term.writeln("\r\n[terminal detached]\r\n"));
+		const connect = async () => {
+			if (disposed) return;
+			const answer = await run((ctx) => attach({}, ctx));
+			if (answer.kind !== "done" || disposed) return;
+			const url = new URL(answer.value.url, window.location.href);
+			url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+			const connection = new WebSocket(url);
+			socket = connection;
+			connection.binaryType = "arraybuffer";
+			connection.addEventListener("open", () => {
+				failures = 0;
+				resize();
 			});
+			connection.addEventListener("message", (event) => {
+				if (typeof event.data === "string") {
+					try {
+						const message = JSON.parse(event.data) as { type?: string; text?: string };
+						if (message.type === "error") term.writeln(`\r\n${message.text ?? "Terminal unavailable"}\r\n`);
+					} catch {
+						// Control messages that are not JSON have no terminal representation.
+					}
+				} else if (event.data instanceof ArrayBuffer) {
+					term.write(new Uint8Array(event.data));
+				} else if (event.data instanceof Blob) {
+					void event.data.arrayBuffer().then((bytes) => term.write(new Uint8Array(bytes)));
+				}
+			});
+			connection.addEventListener("close", (event) => {
+				if (disposed || FINAL_CLOSE_CODES.has(event.code)) return;
+				term.writeln("\r\n[terminal detached; reconnecting]\r\n");
+				const wait = Math.min(10_000, 500 * 2 ** failures++);
+				retry = setTimeout(() => void connect(), wait);
+			});
+		};
+		void connect();
 		return () => {
 			disposed = true;
+			if (retry !== undefined) clearTimeout(retry);
 			observer.disconnect();
 			socket?.close();
 			term.dispose();
 		};
-	}, [action, attach]);
+	}, [run, attach]);
 
 	return (
 		<div className={styles.page}>

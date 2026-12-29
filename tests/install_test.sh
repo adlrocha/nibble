@@ -257,6 +257,7 @@ STUB
 cat >"$WORK/roam-bin/npm" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$*" >>"$ROAM_NPM_LOG"
+[ "${ROAM_NPM:-}" != fail ]
 STUB
 chmod +x "$WORK/roam-bin/pi-roam" "$WORK/roam-bin/uname" "$WORK/roam-bin/npm"
 # Runs function $1 with $2 as HOME, under the scripts' own shell options.
@@ -337,11 +338,26 @@ out=$(ROAM_PATH="$WORK/roam-npm-bin:/usr/bin:/bin" ROAM_NPM_LOG="$WORK/npm.log" 
     roam install_roam_plugin "$WORK/roam-fresh") || fail "fresh Pi Roam install: $out"
 grep -Fq -- "-g --prefix $WORK/roam-fresh/.local @earendil-works/pi-roam@1.12.0" "$WORK/npm.log" \
     || fail "the tested Pi Roam version was not installed: $(cat "$WORK/npm.log")"
-grep -Fq -- "--omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefix $WORK/roam-fresh/.config/pi/plugins/nibble-sessions" "$WORK/npm.log" \
+grep -Fq -- "--omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefix $WORK/roam-fresh/.config/pi/plugins/.nibble-sessions.install" "$WORK/npm.log" \
     || fail "the plugin's production dependencies were not installed: $(cat "$WORK/npm.log")"
 [ -x "$WORK/roam-fresh/.local/bin/pi-roam" ] || fail "the local Pi Roam binary was not installed"
 [ -f "$WORK/roam-fresh/.config/pi/plugins/nibble-sessions/package.json" ] || fail "the plugin's dependency manifest was not installed"
 pass "a fresh machine gets the tested Pi Roam release in its user prefix"
+
+# A failed production-dependency install never takes the working plugin down.
+RHOME="$WORK/roam-preserve"
+out=$(roam install_roam_plugin "$RHOME") || fail "preparing the installed plugin: $out"
+printf 'working\n' >"$RHOME/.config/pi/plugins/nibble-sessions/keep-me"
+out=$(ROAM_NPM=fail roam install_roam_plugin "$RHOME") || fail "a dependency failure aborted the install: $out"
+[ "$(cat "$RHOME/.config/pi/plugins/nibble-sessions/keep-me")" = working ] || fail "a failed npm install replaced the working plugin"
+[ ! -e "$RHOME/.config/pi/plugins/.nibble-sessions.install" ] || fail "a failed install left staging behind"
+mkdir -p "$WORK/roam-no-npm"
+ln -s "$WORK/roam-bin/pi-roam" "$WORK/roam-no-npm/pi-roam"
+ln -s "$WORK/roam-bin/uname" "$WORK/roam-no-npm/uname"
+for tool in bash cp rm mkdir mv node; do ln -s "$(command -v "$tool")" "$WORK/roam-no-npm/$tool"; done
+out=$(ROAM_PATH="$WORK/roam-no-npm" roam install_roam_plugin "$RHOME") || fail "missing npm aborted the install: $out"
+[ "$(cat "$RHOME/.config/pi/plugins/nibble-sessions/keep-me")" = working ] || fail "missing npm replaced the working plugin"
+pass "failed or missing npm leaves the previous Pi Roam plugin working"
 
 # Retiring the nibble agents panel (what installs before the retirement left
 # on a machine) stops and removes its timers and binaries, removes the panel
