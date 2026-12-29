@@ -498,7 +498,7 @@ fi
 install_roam_plugin() {
     command -v pi-roam &>/dev/null || return 0
     # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. uninstall.sh has the same rule.
-    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin plugin_src plugin_name
     [ "$(uname -s)" != Darwin ] || config_dir="$HOME/.config/pi"
     plugin="$config_dir/plugins/nibble-sessions"
     # That folder can be read-only, for example when home-manager made it.
@@ -508,6 +508,17 @@ install_roam_plugin() {
         warn "Could not install the Pi Roam plugin in $config_dir/plugins; nibble won't see Pi Roam's sessions"
         return 0
     fi
+    # Additional nibble plugins keep their development package outside the installed plugin folder.
+    for plugin_src in "$REPO_DIR"/pi-roam/*/plugin; do
+        [ -f "$plugin_src/plugin.json" ] || continue
+        plugin_name="$(basename "$(dirname "$plugin_src")")"
+        plugin="$config_dir/plugins/$plugin_name"
+        if rm -rf "$plugin" && cp -r "$plugin_src" "$plugin"; then
+            ok "pi roam plugin: $plugin_name → $config_dir/plugins/"
+        else
+            warn "Could not install the Pi Roam plugin $plugin_name in $config_dir/plugins"
+        fi
+    done
     # The agents read skills from ~/.config/pi whatever XDG_CONFIG_HOME says.
     if [ ! -e "$HOME/.config/pi/skills" ] && [ ! -L "$HOME/.config/pi/skills" ]; then
         if mkdir -p "$HOME/.config/pi" && ln -s "$NIBBLE_SKILLS_DIR" "$HOME/.config/pi/skills"; then

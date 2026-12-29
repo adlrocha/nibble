@@ -207,19 +207,20 @@ step "Removing the Pi Roam plugin"
 
 remove_roam_plugin() {
     # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. install.sh has the same rule.
-    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin removed=false
     [ "$(uname -s)" != Darwin ] || config_dir="$HOME/.config/pi"
-    plugin="$config_dir/plugins/nibble-sessions"
-    if [ -d "$plugin" ]; then
+    for plugin in "$config_dir/plugins/nibble-sessions" "$config_dir/plugins/chat-unread"; do
+        [ -d "$plugin" ] || continue
         if rm -rf "$plugin"; then
             ok "Removed $plugin"
+            removed=true
         else
             warn "Could not remove $plugin"
         fi
-        # A running server keeps the plugin loaded until it is told.
-        if command -v pi-roam &>/dev/null && pi-roam status &>/dev/null; then
-            pi-roam apply >/dev/null || warn "Pi Roam still runs the plugin; run: pi-roam apply"
-        fi
+    done
+    # A running server keeps removed plugins loaded until it is told.
+    if [ "$removed" = true ] && command -v pi-roam &>/dev/null && pi-roam status &>/dev/null; then
+        pi-roam apply >/dev/null || warn "Pi Roam still runs the plugins; run: pi-roam apply"
     fi
     if [ "$(readlink "$HOME/.config/pi/skills" 2>/dev/null)" = "$HOME/.nibble/skills" ]; then
         rm -f "$HOME/.config/pi/skills"
