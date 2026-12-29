@@ -329,7 +329,15 @@ pass "Pi Roam starts when stopped and can be skipped"
 
 # A machine without the CLI gets the plugin's tested Pi Roam version in ~/.local.
 mkdir -p "$WORK/roam-npm-bin"
-ln -s "$(command -v node)" "$WORK/roam-npm-bin/node"
+REAL_NODE="$(command -v node)"
+cat >"$WORK/roam-npm-bin/node" <<'STUB'
+#!/bin/sh
+if [ "$1" = -e ]; then
+    echo true
+else
+    exec "$REAL_NODE" "$@"
+fi
+STUB
 cat >"$WORK/roam-npm-bin/npm" <<'STUB'
 #!/bin/sh
 printf '%s\n' "$*" >>"$ROAM_NPM_LOG"
@@ -342,9 +350,9 @@ mkdir -p "$prefix/bin"
 cp "$ROAM_STUB" "$prefix/bin/pi-roam"
 chmod +x "$prefix/bin/pi-roam"
 STUB
-chmod +x "$WORK/roam-npm-bin/npm"
+chmod +x "$WORK/roam-npm-bin/node" "$WORK/roam-npm-bin/npm"
 : >"$WORK/npm.log"
-out=$(ROAM_PATH="$WORK/roam-npm-bin:/usr/bin:/bin" ROAM_NPM_LOG="$WORK/npm.log" ROAM_STUB="$WORK/roam-bin/pi-roam" \
+out=$(ROAM_PATH="$WORK/roam-npm-bin:/usr/bin:/bin" REAL_NODE="$REAL_NODE" ROAM_NPM_LOG="$WORK/npm.log" ROAM_STUB="$WORK/roam-bin/pi-roam" \
     roam install_roam_plugin "$WORK/roam-fresh") || fail "fresh Pi Roam install: $out"
 grep -Fq -- "-g --prefix $WORK/roam-fresh/.local @earendil-works/pi-roam@1.12.0" "$WORK/npm.log" \
     || fail "the tested Pi Roam version was not installed: $(cat "$WORK/npm.log")\n$out\nnode=$(node --version)"
