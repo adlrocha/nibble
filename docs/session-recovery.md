@@ -27,9 +27,10 @@ reads those archives transparently, and resumes them by session ID.
 
 ### Pi Roam sessions
 
-Pi Roam keeps its sessions in databases of its own. When `pi-roam` is
-installed, `install.sh` adds a plugin (`roam-plugin/`) that copies each
-conversation to the folder above, in pi's session format, as it happens. So
+Pi Roam keeps its sessions in databases of its own. `install.sh` installs
+Pi Roam when needed and adds the `nibble-sessions` plugin (`roam-plugin/`),
+which copies each conversation to the folder above, in pi's session format,
+as it happens. So
 `nibble session` lists, searches and reads them (`nibble session list --agent
 roam` shows only them), `nibble web` and `nibble usage` include them, and so
 does every backup.

@@ -496,16 +496,49 @@ fi
 # this folder. Pi Roam's agents get nibble's skills too, so they can search
 # past sessions and memory.
 install_roam_plugin() {
-    command -v pi-roam &>/dev/null || return 0
+    [ "${NIBBLE_SKIP_PI_ROAM:-0}" != 1 ] || {
+        warn "Skipping Pi Roam and its nibble plugins (NIBBLE_SKIP_PI_ROAM=1)"
+        return 0
+    }
+    local roam version node_ok
+    roam="$(command -v pi-roam 2>/dev/null || true)"
+    if [ -z "$roam" ]; then
+        if ! command -v node &>/dev/null || ! command -v npm &>/dev/null; then
+            warn "Pi Roam needs Node 26.15.1+ and npm; install them, then rerun nibble's installer"
+            return 0
+        fi
+        node_ok="$(node -e 'const [a,b,c]=process.versions.node.split(".").map(Number); console.log(a>26||(a===26&&(b>15||(b===15&&c>=1))))' 2>/dev/null || echo false)"
+        if [ "$node_ok" != true ]; then
+            warn "Pi Roam needs Node 26.15.1+; upgrade Node, then rerun nibble's installer"
+            return 0
+        fi
+        version="$(node -p 'require(process.argv[1]).devDependencies["@earendil-works/pi-roam"]' "$REPO_DIR/roam-plugin/package.json")"
+        if npm install -g --prefix "$HOME/.local" "@earendil-works/pi-roam@$version"; then
+            roam="$HOME/.local/bin/pi-roam"
+            ok "pi roam: @earendil-works/pi-roam@$version → ~/.local/"
+        else
+            warn "Could not install Pi Roam; run: npm install -g --prefix ~/.local @earendil-works/pi-roam@$version"
+            return 0
+        fi
+    fi
     # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. uninstall.sh has the same rule.
     local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin plugin_src plugin_name
     [ "$(uname -s)" != Darwin ] || config_dir="$HOME/.config/pi"
     plugin="$config_dir/plugins/nibble-sessions"
     # That folder can be read-only, for example when home-manager made it.
-    if mkdir -p "$config_dir/plugins" && rm -rf "$plugin" && cp -r "$REPO_DIR/roam-plugin/plugin" "$plugin"; then
+    if mkdir -p "$config_dir/plugins" && rm -rf "$plugin" && cp -r "$REPO_DIR/roam-plugin/plugin" "$plugin" \
+        && cp "$REPO_DIR/roam-plugin/package.json" "$REPO_DIR/roam-plugin/package-lock.json" "$plugin/"; then
         ok "pi roam plugin: nibble-sessions → $config_dir/plugins/"
     else
         warn "Could not install the Pi Roam plugin in $config_dir/plugins; nibble won't see Pi Roam's sessions"
+        return 0
+    fi
+    if ! command -v npm &>/dev/null; then
+        warn "Could not install the Pi Roam plugin's dependencies: npm is missing"
+        return 0
+    fi
+    if ! npm install --omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefix "$plugin"; then
+        warn "Could not install the Pi Roam plugin's dependencies; run: npm install --omit=dev --legacy-peer-deps --ignore-scripts --prefix $plugin"
         return 0
     fi
     # Additional nibble plugins keep their development package outside the installed plugin folder.
@@ -527,12 +560,16 @@ install_roam_plugin() {
             warn "Could not link nibble's skills to ~/.config/pi/skills"
         fi
     fi
-    if pi-roam status &>/dev/null; then
-        if pi-roam apply >/dev/null; then
-            ok "pi roam: plugin applied to the running server"
+    if "$roam" status &>/dev/null; then
+        if "$roam" apply >/dev/null; then
+            ok "pi roam: plugins applied to the running server"
         else
-            warn "Pi Roam did not take the plugin; run: pi-roam apply"
+            warn "Pi Roam did not take the plugins; run: pi-roam apply"
         fi
+    elif "$roam"; then
+        ok "pi roam: started with the nibble plugins"
+    else
+        warn "Pi Roam is installed but did not start; run: pi-roam"
     fi
 }
 install_roam_plugin

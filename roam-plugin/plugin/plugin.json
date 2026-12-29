@@ -3,6 +3,7 @@
 	"name": "nibble.sessions",
 	"version": "0.1.0",
 	"title": "Nibble sessions",
-	"description": "Keeps a copy of every conversation where nibble searches and backs up sessions.",
-	"icon": "search"
+	"description": "Keeps nibble's conversation history and drives native Claude Code sessions from Pi Roam.",
+	"icon": "smart_toy",
+	"requires": ["pi.environments", "pi.sign-in"]
 }
