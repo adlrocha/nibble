@@ -379,7 +379,8 @@ pass "failed or missing npm leaves the previous Pi Roam plugin working"
 
 # Cleanup and rollback failures are reported without aborting or losing the old copy.
 mkdir -p "$WORK/roam-fail-bin"
-for tool in bash cp mv node uname npm pi-roam; do ln -s "$(command -v "$tool")" "$WORK/roam-fail-bin/$tool"; done
+for tool in bash cp mv node uname npm; do ln -s "$(command -v "$tool")" "$WORK/roam-fail-bin/$tool"; done
+ln -s "$WORK/roam-bin/pi-roam" "$WORK/roam-fail-bin/pi-roam"
 cat >"$WORK/roam-fail-bin/rm" <<'STUB'
 #!/bin/sh
 count=0
