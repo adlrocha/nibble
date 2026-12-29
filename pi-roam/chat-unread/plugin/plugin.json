@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "nibble.unread",
+	"version": "0.1.0",
+	"title": "Chat unread",
+	"description": "Keeps chats marked unread in a dedicated rail section until they are marked read.",
+	"icon": "chat_bubble",
+	"requires": ["pi.coding", "pi.sessions"]
+}
