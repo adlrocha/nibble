@@ -347,7 +347,7 @@ chmod +x "$WORK/roam-npm-bin/npm"
 out=$(ROAM_PATH="$WORK/roam-npm-bin:/usr/bin:/bin" ROAM_NPM_LOG="$WORK/npm.log" ROAM_STUB="$WORK/roam-bin/pi-roam" \
     roam install_roam_plugin "$WORK/roam-fresh") || fail "fresh Pi Roam install: $out"
 grep -Fq -- "-g --prefix $WORK/roam-fresh/.local @earendil-works/pi-roam@1.12.0" "$WORK/npm.log" \
-    || fail "the tested Pi Roam version was not installed: $(cat "$WORK/npm.log")"
+    || fail "the tested Pi Roam version was not installed: $(cat "$WORK/npm.log")\n$out\nnode=$(node --version)"
 grep -Fq -- "--omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefix $WORK/roam-fresh/.config/pi/plugins/.nibble-sessions.install" "$WORK/npm.log" \
     || fail "the plugin's production dependencies were not installed: $(cat "$WORK/npm.log")"
 [ -x "$WORK/roam-fresh/.local/bin/pi-roam" ] || fail "the local Pi Roam binary was not installed"
