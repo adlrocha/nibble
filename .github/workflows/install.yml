@@ -46,6 +46,7 @@ jobs:
       - name: Pi Roam plugin checks and tests
         working-directory: roam-plugin
         run: |
+          cargo build --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --bin nibble
           npm ci --ignore-scripts
           npm run check
           npm test

@@ -672,7 +672,7 @@ tests/install_test.sh    # install.sh / uninstall.sh end-to-end (no real install
 tests/claude_hooks_test.sh  # Claude Code hooks report the right status (needs jq)
 tests/browser_test.sh    # browser CDP script and PAGE_TEXT_JS fixture (needs node)
 pytest -q tests/skills_sync_test.py  # skill sync and PR tests
-(cd roam-plugin && npm ci --ignore-scripts && npm run check && npm test)  # Pi Roam plugin (Node 26.15.1+)
+(cargo build --bin nibble && cd roam-plugin && npm ci --ignore-scripts && npm run check && npm test)  # Pi Roam plugin (Node 26.15.1+)
 scripts/skills-lock.sh --check      # skill manifest drift
 cargo build         # dev build
 cargo build --release
