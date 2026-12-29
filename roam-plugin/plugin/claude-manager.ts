@@ -19,6 +19,7 @@ export class ClaudeManager {
 	#revision = 0;
 	#polling: Promise<void> = Promise.resolve();
 	readonly #queues = new Map<string, Promise<unknown>>();
+	readonly #pendingStarts = new Set<string>();
 
 	readonly cli: ClaudeCli;
 	readonly hooks: DirectoryHooks;
@@ -49,7 +50,10 @@ export class ClaudeManager {
 	async #poll(ctx: Ctx): Promise<void> {
 		const sessions = await this.cli.list();
 		for (const session of sessions) await this.hooks.prepare(session.sessionId, session.name, ctx);
-		await this.hooks.prune(new Set(sessions.map(({ sessionId }) => sessionId)), ctx);
+		const present = new Set(sessions.map(({ sessionId }) => sessionId));
+		for (const sessionId of present) this.#pendingStarts.delete(sessionId);
+		for (const sessionId of this.#pendingStarts) present.add(sessionId);
+		await this.hooks.prune(present, ctx);
 		this.#revision += 1;
 		this.#records = new Map(sessions.map((session) => [session.sessionId, { ...session, revision: this.#revision }]));
 		this.changed(this.#records);
@@ -61,10 +65,18 @@ export class ClaudeManager {
 		ctx: Ctx,
 	): Promise<ClaudeSessionId> {
 		return this.#one(input.sessionId, async () => {
-			const thing = await this.hooks.prepare(input.sessionId, input.name ?? "Claude Code", ctx);
+			this.#pendingStarts.add(input.sessionId);
+			let thing: ClaudeSessionId;
+			try {
+				thing = await this.hooks.prepare(input.sessionId, input.name ?? "Claude Code", ctx);
+			} catch (error) {
+				this.#pendingStarts.delete(input.sessionId);
+				throw error;
+			}
 			try {
 				await this.cli.start(input);
 			} catch (error) {
+				this.#pendingStarts.delete(input.sessionId);
 				await this.hooks.abandon(thing, ctx);
 				throw error;
 			}
@@ -85,7 +97,7 @@ export class ClaudeManager {
 				});
 			}
 			await this.cli.resume(session, prompt);
-			await this.poll(ctx);
+			await this.poll(ctx).catch(() => {});
 		});
 	}
 
@@ -95,7 +107,7 @@ export class ClaudeManager {
 			const session = sessions.find((row) => row.sessionId === sessionId);
 			if (session === undefined || session.state === "done" || session.state === "stopped") return;
 			await this.cli.stop(session);
-			await this.poll(ctx);
+			await this.poll(ctx).catch(() => {});
 		});
 	}
 

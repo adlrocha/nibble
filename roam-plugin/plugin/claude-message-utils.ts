@@ -19,3 +19,13 @@ export function preserveEvictedMessages(
 	const stillShown = new Set(nextLatest.map(({ id }) => id));
 	return mergeTranscriptPages(older, previousLatest).filter(({ id }) => !stillShown.has(id));
 }
+
+/** Prepends an older page without repeating messages a refresh or another page already retained. */
+export function prependOlderMessages(
+	current: readonly ClaudeMessage[],
+	latest: readonly ClaudeMessage[],
+	incoming: readonly ClaudeMessage[],
+): ClaudeMessage[] {
+	const known = new Set([...current, ...latest].map(({ id }) => id));
+	return [...incoming.filter(({ id }) => !known.has(id)), ...current];
+}

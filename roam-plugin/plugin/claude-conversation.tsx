@@ -19,7 +19,7 @@ import {
 	type ClaudeSessionKind,
 	ClaudeTerminalView,
 } from "./claude-contract.ts";
-import { mergeTranscriptPages, preserveEvictedMessages } from "./claude-message-utils.ts";
+import { mergeTranscriptPages, prependOlderMessages, preserveEvictedMessages } from "./claude-message-utils.ts";
 import { messages } from "./claude-messages.ts";
 import styles from "./claude-view.module.css";
 
@@ -65,9 +65,12 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 
 	const loadOlder = async () => {
 		if (read === undefined || nextBeforeId === undefined) return;
-		const page = await transcriptRun((ctx) => read.transcript({ beforeId: nextBeforeId }, ctx));
-		if (page.kind !== "done") return;
-		setOlder((current) => [...page.value.messages, ...current]);
+		const requestedBranch = branchRef.current;
+		const requestedCursor = nextBeforeId;
+		const page = await transcriptRun((ctx) => read.transcript({ beforeId: requestedCursor }, ctx));
+		if (page.kind !== "done" || page.value.branch !== requestedBranch || branchRef.current !== requestedBranch)
+			return;
+		setOlder((current) => prependOlderMessages(current, latestRef.current, page.value.messages));
 		setNextBeforeId(page.value.nextBeforeId);
 	};
 

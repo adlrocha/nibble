@@ -522,11 +522,26 @@ install_roam_plugin() {
         fi
     fi
     # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. uninstall.sh has the same rule.
-    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin plugin_src plugin_name staged previous
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin plugin_src plugin_name staged previous replaced recovery candidate
     [ "$(uname -s)" != Darwin ] || config_dir="$HOME/.config/pi"
     plugin="$config_dir/plugins/nibble-sessions"
     staged="$config_dir/plugins/.nibble-sessions.install"
     previous="$config_dir/plugins/.nibble-sessions.previous"
+    replaced="$config_dir/plugins/.nibble-sessions.replaced.$$"
+    # A previous rollback failure is recovered before anything else; an npm failure on this rerun still leaves it working.
+    recovery=""
+    if [ ! -e "$plugin" ]; then
+        [ ! -e "$previous" ] || recovery="$previous"
+        if [ -z "$recovery" ]; then
+            for candidate in "$config_dir/plugins/.nibble-sessions.replaced."*; do
+                [ ! -e "$candidate" ] || recovery="$candidate"
+            done
+        fi
+        if [ -n "$recovery" ] && ! mv "$recovery" "$plugin"; then
+            warn "Pi Roam's previous plugin is preserved at $recovery; restore it manually"
+            return 0
+        fi
+    fi
     # Dependencies are installed and checked before the working copy is touched. Hidden staging folders are not
     # discovered as plugins, and every failure leaves the previous installation in place.
     if ! command -v npm &>/dev/null; then
@@ -537,7 +552,7 @@ install_roam_plugin() {
         warn "Could not install the Pi Roam plugin in $config_dir/plugins; nibble won't see Pi Roam's sessions"
         return 0
     fi
-    if ! rm -rf "$staged" "$previous"; then
+    if ! rm -rf "$staged"; then
         warn "Could not clear Pi Roam's staging folders; the previous install was left alone"
         return 0
     fi
@@ -548,17 +563,18 @@ install_roam_plugin() {
         warn "Could not stage the Pi Roam plugin and its dependencies; the previous install was left alone"
         return 0
     fi
-    if [ -e "$plugin" ] && ! mv "$plugin" "$previous"; then
+    # Both the last recovery copy and this upgrade's pre-upgrade copy stay until the staged move succeeds.
+    if [ -e "$plugin" ] && ! mv "$plugin" "$replaced"; then
         rm -rf "$staged" || warn "Could not clear $staged"
         warn "Could not replace the Pi Roam plugin; the previous install was left alone"
         return 0
     fi
     if ! mv "$staged" "$plugin"; then
-        if [ -e "$previous" ]; then
-            if mv "$previous" "$plugin"; then
+        if [ -e "$replaced" ]; then
+            if mv "$replaced" "$plugin"; then
                 warn "Could not replace the Pi Roam plugin; the previous install was restored"
             else
-                warn "Pi Roam's previous plugin is preserved at $previous; restore it manually"
+                warn "Pi Roam's previous plugin is preserved at $replaced; restore it manually"
             fi
         else
             warn "Could not replace the Pi Roam plugin; no previous install was available to restore"
@@ -567,6 +583,7 @@ install_roam_plugin() {
         return 0
     fi
     rm -rf "$previous" || warn "Pi Roam was upgraded, but its old copy remains at $previous"
+    rm -rf "$replaced" || warn "Pi Roam was upgraded, but its pre-upgrade copy remains at $replaced"
     ok "pi roam plugin: nibble-sessions → $config_dir/plugins/"
     # Additional nibble plugins keep their development package outside the installed plugin folder.
     for plugin_src in "$REPO_DIR"/pi-roam/*/plugin; do

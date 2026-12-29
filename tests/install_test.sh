@@ -387,15 +387,24 @@ rm -f "$WORK/roam-fail-bin/mv"
 cat >"$WORK/roam-fail-bin/mv" <<'STUB'
 #!/bin/sh
 case "$1" in
-    *.install|*.previous) exit 1;;
+    *.install|*.previous|*.replaced.*) exit 1;;
 esac
 exec /bin/mv "$@"
 STUB
 chmod +x "$WORK/roam-fail-bin/mv"
+RHOME="$WORK/roam-rollback"
+out=$(roam install_roam_plugin "$RHOME") || fail "preparing rollback coverage: $out"
+printf 'working\n' >"$RHOME/.config/pi/plugins/nibble-sessions/keep-me"
 out=$(ROAM_PATH="$WORK/roam-fail-bin:/usr/bin:/bin" ROAM_RM_COUNT="$WORK/rm-count" \
     roam install_roam_plugin "$RHOME") || fail "rollback failure aborted the install: $out"
-[ -e "$RHOME/.config/pi/plugins/.nibble-sessions.previous" ] || fail "rollback failure lost the previous copy"
+find "$RHOME/.config/pi/plugins" -maxdepth 2 -name keep-me | grep -q . || fail "rollback failure lost the previous copy"
 grep -q 'previous plugin is preserved' <<<"$out" || fail "rollback failure was not reported: $out"
+out=$(ROAM_NPM=fail roam install_roam_plugin "$RHOME") || fail "recovery rerun aborted the install: $out"
+if [ ! -f "$RHOME/.config/pi/plugins/nibble-sessions/keep-me" ]; then
+    find "$RHOME/.config/pi/plugins" -maxdepth 2 -type f -name keep-me -print
+    printf '%s\n' "$out"
+    fail "recovery rerun lost the working plugin"
+fi
 pass "cleanup and rollback failures are best-effort and preserve recovery paths"
 
 # Retiring the nibble agents panel (what installs before the retirement left
