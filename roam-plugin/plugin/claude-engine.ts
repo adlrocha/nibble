@@ -11,12 +11,18 @@ import {
 	contribute,
 	type defineFacet,
 	type FacetHost,
+	idOf,
 	type PiRoamPrincipal,
 	type Reference,
 	type RegistryValue,
 	reportError,
+	ThingsList,
+	until,
+	type WorkspaceId,
+	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	CompactionTask,
 	type ConversationId,
@@ -49,6 +55,7 @@ import {
 	CLAUDE_API,
 	CLAUDE_NAME,
 	CLAUDE_TYPE,
+	type ClaudeAsked,
 	ClaudeLinks,
 	ClaudeProvider,
 	DEFAULT_MODEL,
@@ -56,6 +63,16 @@ import {
 	SETTINGS_ENV,
 	STEP_TOOL,
 } from "./claude-contract.ts";
+import {
+	FolderRefused,
+	folderAsked,
+	folderStep,
+	foldersIn,
+	fullPath,
+	isFolder,
+	shortPath,
+	whyNot,
+} from "./claude-folder.ts";
 import { beforeIn, isSame, newsIn, toldOf, untypedIn, wordsIn } from "./claude-prompt.ts";
 import { claudeStepTool } from "./claude-step.ts";
 import { ClaudeTurn, sessionIdOf, sleep } from "./claude-turn.ts";
@@ -70,6 +87,8 @@ const QUIET_MS = 6_000;
 const TAKEN_MS = 45_000;
 /** How long a Stop may take to be written. */
 const STOPPED_MS = 5_000;
+/** How long a chat's move to another folder may take to reach its worker. */
+const MOVED_MS = 10_000;
 
 /** A conversation's native session. `told`: the time of the newest message it was given; a fork starts with none. */
 type Kept = {
@@ -125,6 +144,7 @@ export function serveClaudeEngine(
 							steps = count;
 							tellBusy();
 						},
+						engine,
 					),
 				],
 				hooks: [
@@ -175,6 +195,8 @@ class Engine {
 	readonly #turns = new Map<ConversationId, ClaudeTurn>();
 	/** Stops under way: the next message waits for them. */
 	readonly #stops = new Map<ConversationId, Promise<void>>();
+	/** Why the last answer about a conversation's folder was of no use. */
+	readonly #useless = new Map<ConversationId, string>();
 	/** This code goes (a reload, the worker's end) while Claude goes on. */
 	#isEnding = false;
 
@@ -304,6 +326,9 @@ class Engine {
 				await this.interrupt(conversation);
 			}
 			await this.#follow(conversation, turn, out, signal);
+		} catch (error) {
+			if (!(error instanceof FolderRefused) || signal?.aborted === true) throw error;
+			out.steps([folderStep()]);
 		} finally {
 			signal?.removeEventListener("abort", abort);
 		}
@@ -338,6 +363,11 @@ class Engine {
 		// Until Pi says that this chat works, the server must not take what is typed now for the terminal's.
 		const { typed } = await this.#links((links, ctx) => links.hold({}, ctx));
 		if (turn === undefined) {
+			const last = messages.at(-1);
+			if (last?.role === "toolResult" && last.toolName === STEP_TOOL && last.isError)
+				throw new Error(
+					"Claude Code needs a folder it may work in. Send again to choose one, or change this chat's folder.",
+				);
 			const cwd = await this.#folder(conversation, settings.device);
 			const text = news.map(toldOf).join("\n\n");
 			const prompt = `${beforeIn(messages, news, ARGUMENT_MAX - Buffer.byteLength(text))}${text}`;
@@ -459,14 +489,58 @@ class Engine {
 
 	/** Where a new session works. */
 	async #folder(conversation: ConversationId, device: string): Promise<string> {
-		const location = await this.#pi().location(conversationKey(conversation), BACKGROUND_CONTEXT);
-		if (location === null || location === undefined)
-			throw new Error("Claude Code needs a folder to work in. Choose one for this session, then send again.");
+		const location = await this.#location(conversation);
 		if (device !== "" && location.machine !== device)
 			throw new Error("Claude Code runs on the device Pi runs on. Choose a folder there, then send again.");
 		const folder = await stat(location.folder).catch(() => undefined);
 		if (folder?.isDirectory() !== true) throw new Error(`There is no folder ${location.folder}.`);
 		return location.folder;
+	}
+
+	/** What a person is asked where Claude can't start in the chat's folder. */
+	async ask(conversation: ConversationId): Promise<ClaudeAsked> {
+		const { folder } = await this.#location(conversation);
+		const why = this.#useless.get(conversation) ?? whyNot(folder);
+		return folderAsked(why, await foldersIn(await this.#cli.list(), folder));
+	}
+
+	/** Moves the chat to the folder a person chose. One that is none leaves it, and the next question says so. */
+	async move(conversation: ConversationId, written: string): Promise<string> {
+		this.#useless.delete(conversation);
+		const folder = fullPath(written);
+		if (folder === undefined || !(await isFolder(folder))) {
+			const why = folder === undefined ? "That isn't a full path." : `There is no folder ${shortPath(folder)}.`;
+			this.#useless.set(conversation, why);
+			return why;
+		}
+		const key = conversationKey(conversation);
+		const { machine } = await this.#location(conversation);
+		const { session, host } = this.#runtime.value;
+		const placed = await chord(
+			async (ctx) => {
+				const workspace = session as string as WorkspaceId;
+				const { list } = await ctx.get(ThingsList, { workspace, kind: AgentKind.name, from: "" });
+				const [row] = (await until(list, ({ rows }) => rows.length > 0, ctx)).rows;
+				const thing = row === undefined ? undefined : idOf(AgentKind, row);
+				if (thing === undefined) throw new Error("This chat has no agent.");
+				const agent = withTicks(await ctx.get(AgentKind.contract, { workspace, thing }), "configure");
+				if (agent === undefined) throw new Error("This chat's folder can't be changed.");
+				return agent.moveLocation({ conversation: key, location: { machine, folder } }, ctx);
+			},
+			withChordHost(host, BACKGROUND_CONTEXT),
+		);
+		// The choice reaches the worker a moment later, and Claude must not be started where it was refused.
+		for (const end = Date.now() + MOVED_MS; Date.now() < end; await sleep(POLL_MS))
+			if ((await this.#location(conversation)).folder === placed?.folder)
+				return `Claude Code works in ${shortPath(folder)}.`;
+		throw new Error(`This chat could not be moved to ${shortPath(folder)}.`);
+	}
+
+	async #location(conversation: ConversationId) {
+		const location = await this.#pi().location(conversationKey(conversation), BACKGROUND_CONTEXT);
+		if (location === null || location === undefined)
+			throw new Error("Claude Code needs a folder to work in. Choose one for this session, then send again.");
+		return location;
 	}
 
 	#pi(): OpenHarness {

@@ -111,7 +111,10 @@ export function definitionOf(model: string): JsonObject | undefined {
 	};
 }
 
-/** The tool whose calls are Claude's own steps: Pi shows them and asks for them, Claude makes them. */
+/**
+ * The tool whose calls are Claude's own steps: Pi shows them and asks for them, Claude makes them. One is the plugin's:
+ * where to work, before Claude starts (`claude-folder.ts`).
+ */
 export const STEP_TOOL = "claude__step";
 
 /** The longest text of an ask that is shown. */

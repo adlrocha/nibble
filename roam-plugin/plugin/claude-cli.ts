@@ -5,6 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { FolderRefused, isRefusal } from "./claude-folder.ts";
 
 const execFileAsync = promisify(execFile);
 const MAX_OUTPUT = 4 * 1024 * 1024;
@@ -133,12 +134,19 @@ export class ClaudeCli {
 		return parseRoster(await this.#run(["agents", "--json", "--all"]));
 	}
 
-	/** Starts a background session; its short id. */
+	/** Starts a background session; its short id. Fails with `FolderRefused` where Claude doesn't work in `cwd`. */
 	async start(cwd: string, prompt: string, choice: ClaudeChoice): Promise<string> {
-		return startedId(await this.#withPrompt(["--bg", ...choiceArgs(choice)], prompt, cwd));
+		try {
+			return startedId(await this.#withPrompt(["--bg", ...choiceArgs(choice)], prompt, cwd));
+		} catch (error) {
+			throw error instanceof Error && isRefusal(error.message) ? new FolderRefused(error.message) : error;
+		}
 	}
 
-	/** Goes on with a session that has no process; its short id, another one where Claude had to start a copy. */
+	/**
+	 * Goes on with a session that has no process. It belongs to its folder: where Claude refuses that one, its own words
+	 * say what to do, and another folder wouldn't help. Its short id, another one where Claude had to start a copy.
+	 */
 	async resume(sessionId: string, cwd: string, prompt: string, choice: ClaudeChoice): Promise<string> {
 		return startedId(await this.#withPrompt(["--bg", "--resume", sessionId, ...choiceArgs(choice)], prompt, cwd));
 	}
