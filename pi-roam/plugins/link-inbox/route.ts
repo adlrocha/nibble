@@ -5,7 +5,9 @@ import type { LinkId } from "./contract.ts";
 
 /** What the app shows. */
 export type AppMode =
-	{ readonly kind: "inbox" } | { readonly kind: "archived" } | { readonly kind: "link"; readonly link: LinkId };
+	| { readonly kind: "inbox" }
+	| { readonly kind: "archived" }
+	| { readonly kind: "link"; readonly link: LinkId };
 
 export const appRoute: RouteShape<AppMode> = {
 	parse: (segments) => {

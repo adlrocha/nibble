@@ -675,6 +675,8 @@ tests/browser_test.sh    # browser CDP script and PAGE_TEXT_JS fixture (needs no
 pytest -q tests/skills_sync_test.py  # skill sync and PR tests
 (cargo build --bin nibble && cd roam-plugin && npm ci --ignore-scripts && npm run check && npm test)  # Pi Roam sessions plugin (Node 26.15.1+)
 (cd pi-roam/chat-unread && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Chat unread plugin
+tests/pi_roam_link_inbox_test.sh  # Link inbox strict, server and standalone browser checks
+tests/pi_roam_install_test.sh  # Pi Roam installer / plugin sync (no real install)
 scripts/skills-lock.sh --check      # skill manifest drift
 cargo build         # dev build
 cargo build --release
