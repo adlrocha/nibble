@@ -918,6 +918,9 @@ pub enum SessionAction {
     Info {
         /// Session ID or unambiguous prefix (from `nibble session list`)
         id: String,
+        /// Output machine-readable session details
+        #[arg(long)]
+        json: bool,
     },
 
     /// Search every session interactively: fuzzy over summaries and titles,
@@ -936,6 +939,9 @@ pub enum SessionAction {
         /// Maximum results in piped output
         #[arg(short, long, default_value = "20")]
         limit: usize,
+        /// Output ranked results as JSON (implies non-interactive output)
+        #[arg(long)]
+        json: bool,
     },
 
     /// Read and display a session transcript by its ID

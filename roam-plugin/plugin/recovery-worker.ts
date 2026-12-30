@@ -1,0 +1,94 @@
+// The one write path for native recovery: a fresh session's main Durable conversation, never the source JSONL.
+import type { Context, FacetHost, PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
+import { invalid, until } from "@earendil-works/pi-roam/v1";
+import {
+	admitBySessionAccess,
+	type EntryDraft,
+	type EntryId,
+	type Message,
+	ROOT_CONVERSATION_ID,
+} from "@earendil-works/pi-roam/v1/worker";
+import { SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { SessionImporter } from "./recovery-contract.ts";
+import { importedEntriesError } from "./recovery-transcript.ts";
+
+const BATCH = 50;
+
+/** Serves structured native import. The server reads host files; no path or file read is available through this remote. */
+export function serveSessionImporter(host: FacetHost<PiRoamPrincipal>): void {
+	host.serve(
+		SessionImporter,
+		(_params, _principal, _admitted, self) => {
+			const harness = self.registry(SessionHarness);
+			let writing = false;
+			return {
+				write: async ({ entries }, ctx: Context) => {
+					if (writing) throw invalid("args", "nibble: this session is already being recovered");
+					writing = true;
+					try {
+						const malformed = importedEntriesError(entries);
+						if (malformed !== undefined) throw invalid("args", `nibble: ${malformed}`);
+						const open = (await until(harness, (value) => value !== undefined, ctx))!;
+						const conversation = await open.durable.conversation(ROOT_CONVERSATION_ID, ctx);
+						if (conversation === undefined) throw invalid("args", "nibble: the session has no main conversation");
+						const existing = await conversation.entries({ order: "ascending" }, 1, undefined, ctx);
+						if (existing.items.length > 0)
+							throw invalid("args", "nibble: native recovery requires an empty Pi Roam session");
+						const ids = new Map<string, EntryId>();
+						const warnings: string[] = [];
+						let count = 0;
+						// pi-ai has no single wire schema for its provider-native Message union. The catalog's converter produces
+						// these values; a direct session caller can affect only its own transcript and can read no host path.
+						for (let start = 0; start < entries.length; start += BATCH) {
+							const batch = entries.slice(start, start + BATCH);
+							await open.durable.commit(async (tx) => {
+								for (const imported of batch) {
+									let head: EntryId | "self" | undefined;
+									if (imported.kind === "pi.compaction") {
+										head = "self";
+										if (imported.firstKeptId !== undefined) {
+											const kept = ids.get(imported.firstKeptId);
+											if (kept === undefined)
+												warnings.push(
+													`Compaction kept-entry ${imported.firstKeptId} was not imported; starting a new context.`,
+												);
+											else head = kept;
+										}
+									}
+									const edits = (imported.edits ?? []).flatMap((edit) => {
+										const target = ids.get(edit.targetId);
+										if (target === undefined) {
+											warnings.push(
+												`Skipped a context edit whose target ${edit.targetId} was not imported.`,
+											);
+											return [];
+										}
+										return [
+											edit.action === "omit"
+												? { target, action: "omit" as const }
+												: { target, action: "replace" as const, messages: [edit.message as Message] },
+										];
+									});
+									const draft: EntryDraft = {
+										kind: imported.kind,
+										...(imported.model === undefined ? {} : { model: imported.model as Message[] }),
+										...(imported.kind === "pi.tool-result" ? { data: { diagnostics: [] } } : {}),
+										...(imported.kind === "pi.compaction" ? { data: { reason: "manual" }, head } : {}),
+										...(edits.length === 0 ? {} : { edits }),
+									};
+									const appended = await tx.appendEntry(ROOT_CONVERSATION_ID, draft);
+									ids.set(imported.sourceId, appended.id);
+									count += 1;
+								}
+							}, ctx);
+						}
+						return { entries: count, warnings };
+					} finally {
+						writing = false;
+					}
+				},
+			};
+		},
+		{ admit: admitBySessionAccess(SessionImporter) },
+	);
+}

@@ -34,6 +34,7 @@ import { ClaudeStore, serveClaudeStore } from "./claude-store.ts";
 import { attachUrl, serveClaudeTerminal } from "./claude-terminal.ts";
 import { readTranscript, transcriptPage } from "./claude-transcript.ts";
 import { nibblePlugin } from "./plugin.ts";
+import { serveNibbleCatalog } from "./recovery-server.ts";
 
 const BY = { kind: "plugin", plugin: nibblePlugin.name } as const;
 const POLL_MS = 3000;
@@ -41,6 +42,7 @@ const POLL_MS = 3000;
 export default defineFacet((host) => {
 	serveClaudeStore(host);
 	serveSelections(host, [ClaudeUnreadSessions]);
+	serveNibbleCatalog(host);
 	serveDirectory(host);
 	serveOwnerController(host);
 	serveKind(host);

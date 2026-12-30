@@ -431,10 +431,15 @@ fn main() -> Result<()> {
             } => session::cli::cmd_session_list(
                 &db, agent, repo, sandbox, today, yesterday, week, month, last, limit,
             )?,
-            cli::SessionAction::Info { id } => session::cli::cmd_session_info(&id)?,
-            cli::SessionAction::Search { query, repo, limit } => {
-                session::cli::cmd_session_search(&db, &query, repo.as_deref(), limit)?
+            cli::SessionAction::Info { id, json } => {
+                session::cli::cmd_session_info(&db, &id, json)?
             }
+            cli::SessionAction::Search {
+                query,
+                repo,
+                limit,
+                json,
+            } => session::cli::cmd_session_search(&db, &query, repo.as_deref(), limit, json)?,
             cli::SessionAction::Read { id, raw } => session::cli::cmd_session_read(&id, raw)?,
         },
         Commands::Backup { output, sessions } => {

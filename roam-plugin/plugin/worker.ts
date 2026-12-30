@@ -16,9 +16,11 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { nibblePlugin } from "./plugin.ts";
+import { serveSessionImporter } from "./recovery-worker.ts";
 import { sessionsRoot, Transcript } from "./transcript.ts";
 
 export default defineFacet((host) => {
+	serveSessionImporter(host);
 	contribute(host, nibblePlugin.id("copier"), (self) => {
 		const runtime = self.registry(WorkerRuntime);
 		const harness = self.registry(SessionHarness);

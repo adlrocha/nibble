@@ -1,7 +1,7 @@
 // Pi Roam's native Claude dashboard on the page. The existing worker facet remains a one-way copier into nibble.
 
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import { SmartToyIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
+import { appView, HistoryIcon, SmartToyIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
 import { CodingRailActions, CodingRailRows, CodingRailSections } from "@earendil-works/pi-roam/v1/web/coding";
 import { CLAUDE_ARCHIVE_SECTION } from "./claude-archive.tsx";
 import { CLAUDE_ROWS } from "./claude-coding.tsx";
@@ -11,8 +11,16 @@ import { messages } from "./claude-messages.ts";
 import { NEW_CLAUDE_SECTION } from "./claude-new-session.tsx";
 import { TERMINAL_VIEW } from "./claude-terminal-view.tsx";
 import { CLAUDE_UNREAD_SECTION, MARK_CLAUDE_READ, MARK_CLAUDE_UNREAD } from "./claude-unread.tsx";
+import { NibbleSessionsAppView } from "./recovery-app.tsx";
+import { NibbleSessionsApp } from "./recovery-contract.ts";
 
 export default defineFacet((_host, self) => {
+	appView(self, {
+		id: NibbleSessionsApp,
+		title: messages.message("appTitle"),
+		icon: HistoryIcon,
+		component: NibbleSessionsAppView,
+	});
 	thingPage(self, ClaudeSessionKind, {
 		title: messages.message("kindTitle"),
 		icon: SmartToyIcon,
