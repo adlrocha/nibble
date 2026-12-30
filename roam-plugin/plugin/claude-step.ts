@@ -90,8 +90,8 @@ export function claudeStepTool(
 			const turn = await turnOf(api.conversationId);
 			if (turn === undefined) return failed("The Claude Code session behind this step is gone.");
 			// After a restart nothing else says that its turn goes on, and Stop must reach it.
-			turn.isRunning = true;
-			const call = turn.open.get(step) ?? { id: step, name: tool, input: undefined };
+			turn.begin();
+			const call = turn.call(step) ?? { id: step, name: tool, input: undefined };
 			const details: JsonObject = codeOf(tool, call.input);
 			let asked = api.checkpoint as Asked | undefined;
 			if (asked === undefined && call.input !== undefined) await api.details(details, context);
@@ -104,7 +104,7 @@ export function claudeStepTool(
 				await turn.pump();
 				const result = turn.results.get(step);
 				if (result !== undefined) {
-					turn.open.delete(step);
+					turn.finished(step);
 					const output = [{ type: "text" as const, text: result.text }];
 					return { output, structuredOutput: result.text, isError: result.isError, details };
 				}

@@ -88,7 +88,7 @@ PERMISSIONREQ_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYP
 # counts. Only sessions a person sits at or Pi shows ask (entrypoint `cli`):
 # `claude -p` in a script must never wait for anyone. The payload is written
 # as it came: it is Claude's JSON, and only Pi's server reads it.
-ROAMASK_CMD=': nibble roam-ask; D="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/nibble-claude-asks"; [ -d "$D" ] && [ -O "$D" ] && [ "${CLAUDE_CODE_ENTRYPOINT:-}" = cli ] || exit 0; umask 077; F="$D/$$.$(date +%s%3N)"; trap "rm -f \"$F.json\" \"$F.part\" \"$F.answer\"" EXIT; trap "exit 0" HUP INT TERM; cat > "$F.part" && mv "$F.part" "$F.json" || exit 0; P=$PPID; while [ ! -f "$F.answer" ]; do [ -d "$D" ] && kill -0 "$P" 2>/dev/null || exit 0; sleep 0.3; done; cat "$F.answer"'
+ROAMASK_CMD=': nibble roam-ask; R="$XDG_RUNTIME_DIR"; [ -n "$R" ] || [ "$(uname -s)" != Darwin ] || R="$TMPDIR"; D="${R:-/run/user/$(id -u)}/nibble-claude-asks"; [ -d "$D" ] && [ -O "$D" ] && [ "${CLAUDE_CODE_ENTRYPOINT:-}" = cli ] || exit 0; umask 077; F="$D/$$.$(date +%s)"; trap "rm -f \"$F.json\" \"$F.part\" \"$F.answer\"" EXIT; trap "exit 0" HUP INT TERM; cat > "$F.part" && mv "$F.part" "$F.json" || exit 0; P=$PPID; while [ ! -f "$F.answer" ]; do [ -d "$D" ] && kill -0 "$P" 2>/dev/null || exit 0; sleep 0.3; done; cat "$F.answer"'
 
 # SubagentStop — a subagent finished. A subagent whose tool was denied gets
 # no PostToolUse, so the block it raised would outlive it: `released --by`

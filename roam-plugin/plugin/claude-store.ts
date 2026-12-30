@@ -36,6 +36,7 @@ export const ClaudeStore = nibblePlugin.local("claude-store-v2", {
 		of: method(obj({ workspace: WorkspaceId }), union([ClaudeLink, nul()])),
 		list: method(obj({}), arr(ClaudeLink)),
 		put: method(ClaudeLink),
+		forget: method(obj({ sessionId: str() })),
 		/** Chats without their first read mark. */
 		fresh: arr(NewChat),
 		bring: method(NewChat),
@@ -104,11 +105,19 @@ export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
 			put: async (link, ctx) => {
 				const before = link.isMain ? await implementation.of({ workspace: link.workspace }, ctx) : null;
 				return self.tx(async (tx) => {
+					// A chat's own link outlives what another conversation tells of the same session.
+					const kept = await tx.get(links, { sessionId: link.sessionId });
+					if (!link.isMain && kept?.isMain === true && !kept.isGone) return null;
 					if (before !== null && before.sessionId !== link.sessionId) tx.put(links, { ...before, isMain: false });
 					tx.put(links, link);
 					return null;
 				}, ctx);
 			},
+			forget: ({ sessionId }, ctx) =>
+				self.tx(async (tx) => {
+					tx.delete(links, { sessionId });
+					return null;
+				}, ctx),
 			old: self.queries(
 				old,
 				{ map: (row) => ({ ...row }), reads: ["thing", "sessionId"] },

@@ -2,7 +2,7 @@
 //
 // The provider must never become a new session's model by itself. While no default is set, Pi takes the first model of
 // the provider it lists last, and lists equally near ones by their ids. So this one is kept under a key whose id sorts
-// first, and it offers nothing until this Pi has a model of another provider.
+// first, and it offers nothing until this Pi has a model of another provider, or its owner says to do without one.
 import { setTimeout as delay } from "node:timers/promises";
 import {
 	allow,
@@ -17,6 +17,7 @@ import {
 	obj,
 	type PiRoamPrincipal,
 	reportError,
+	type Static,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
@@ -62,6 +63,7 @@ const LOOK_MS = 3_000;
 const BY = { kind: "plugin", plugin: nibblePlugin.name } as const;
 
 const Kept = obj({ settings: ClaudeSettings, isOffered: bool() });
+const isOffered = (kept: Static<typeof Kept>): boolean => kept.isOffered || kept.settings.alone;
 const Settings = nibblePlugin.thingValue(ClaudeProvider, "claude-settings", {
 	version: 1,
 	schema: Kept,
@@ -128,7 +130,8 @@ export function serveClaude(
 						);
 						if (others.some((row) => row.models.length > 0)) await rows.offer(ctx);
 					}
-					if (rows.kept.value.isOffered) await mirror.look(services, thing, rows.kept.value.settings.mirrors, ctx);
+					if (isOffered(rows.kept.value))
+						await mirror.look(services, thing, rows.kept.value.settings.mirrors, ctx);
 				} catch (error) {
 					if (ctx.abortSignal?.aborted === true) return;
 					reportError("nibble: Claude Code's sessions could not be read", error, ctx);
@@ -185,7 +188,7 @@ function serveProvider(host: FacetHost<PiRoamPrincipal>): void {
 			kept: kept.value,
 			rows: modelRows(
 				self,
-				self.derive([kept.value], ([{ isOffered }]): ModelInfo[] => (isOffered ? [...CLAUDE_MODELS] : [])),
+				self.derive([kept.value], ([now]): ModelInfo[] => (isOffered(now) ? [...CLAUDE_MODELS] : [])),
 			),
 			set: async (settings, ctx) => {
 				await kept.update((now) => ({ ...now, settings }), ctx);

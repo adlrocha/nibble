@@ -118,10 +118,10 @@ export function askedOf({ tool, input }: ClaudeAsk): ClaudeAsked | undefined {
 		};
 	}
 	if (tool === "ExitPlanMode") {
-		const plan = text(input.plan) || JSON.stringify(input, null, 2);
-		return plan.length > DETAIL_MAX
+		const detail = wholeOf(tool, input);
+		return detail.length > DETAIL_MAX
 			? undefined
-			: { kind: "plan", title: "Claude has a plan ready", detail: plan, questions: [] };
+			: { kind: "plan", title: "Claude has a plan ready", detail, questions: [] };
 	}
 	const { title, kind } = wordsOf(tool, input);
 	const detail = wholeOf(tool, input);
@@ -144,6 +144,8 @@ const SHOWN: Readonly<Record<string, (input: Input) => { readonly text: string; 
 			text: `${text(input.file_path)}\n\n${marked(text(input.content), "+")}`,
 			fields: ["file_path", "content"],
 		}),
+		// What else a plan asks for, such as commands it wants allowed, shows below it. Where it is saved says nothing.
+		ExitPlanMode: (input) => ({ text: text(input.plan), fields: ["plan", "planFilePath"] }),
 	};
 
 function wholeOf(tool: string, input: Input): string {

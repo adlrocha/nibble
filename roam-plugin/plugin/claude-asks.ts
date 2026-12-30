@@ -13,7 +13,9 @@ export type ClaudeAsk = {
 
 /** The folder both sides use; the hook in `scripts/setup-claude-hooks.sh` names the same one. */
 export function asksFolder(): string {
-	return join(process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 0}`, "nibble-claude-asks");
+	// A Mac has no runtime folder; its temporary one is the user's alone too.
+	const mac = process.platform === "darwin" ? process.env.TMPDIR : undefined;
+	return join(process.env.XDG_RUNTIME_DIR || mac || `/run/user/${process.getuid?.() ?? 0}`, "nibble-claude-asks");
 }
 
 export async function openAsks(): Promise<void> {

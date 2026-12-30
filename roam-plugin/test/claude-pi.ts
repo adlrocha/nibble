@@ -42,6 +42,7 @@ import {
 import type { ConversationView, EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { type ClaudeAnswered, type ClaudeAsked, ClaudeProvider } from "../plugin/claude-contract.ts";
 import { claudeKeyIn } from "../plugin/claude-server.ts";
+import { ClaudeStore } from "../plugin/claude-store.ts";
 
 const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
 const FAKE = fileURLToPath(new URL("fake-claude.mjs", import.meta.url));
@@ -225,6 +226,11 @@ export async function replyAsEditor(session: SessionId, request: RequestId, answ
 		context,
 	);
 }
+
+/** What the plugin keeps of Claude's sessions. */
+export const store = <T>(use: (links: Awaited<ReturnType<typeof storeIn>>, ctx: Ctx<PiRoamPrincipal>) => Promise<T>) =>
+	asServer(async (ctx) => use(await storeIn(ctx), ctx));
+const storeIn = (ctx: Ctx<PiRoamPrincipal>) => ctx.get(ClaudeStore, {});
 
 /** The chats at the top of Pi, by name. */
 export const chats = () =>

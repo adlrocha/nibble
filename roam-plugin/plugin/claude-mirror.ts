@@ -8,6 +8,7 @@ import {
 	type Reference,
 	reportError,
 	sessionOf,
+	Workspace,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
@@ -15,7 +16,7 @@ import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { makeWorkspace, OneThing, People, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import type { ClaudeCli, NativeSession } from "./claude-cli.ts";
-import { CLAUDE_NAME, type ClaudeLink, DEFAULT_MODEL } from "./claude-contract.ts";
+import { CLAUDE_NAME, type ClaudeLink, DEFAULT_MODEL, NO_HISTORY } from "./claude-contract.ts";
 import { finishedIn, type HistoryEntry, historyOf } from "./claude-history.ts";
 import { ClaudeLog, type LoggedEvent, logPath } from "./claude-log.ts";
 import { PROMPT_MAX } from "./claude-prompt.ts";
@@ -29,6 +30,9 @@ const RECENT_MS = 24 * 60 * 60 * 1000;
 const NEW_MS = 15_000;
 /** How long a chat may take to be seen at work after its worker typed something. */
 const HOLD_MS = 20_000;
+
+/** How often a history that won't go in is tried while the server runs. */
+const HISTORY_TRIES = 3;
 
 type Call = Ctx<PiRoamPrincipal>;
 /** What each look needs, held once for all of them. */
@@ -54,6 +58,7 @@ export class ClaudeMirror {
 	readonly #held = new Map<WorkspaceId, number>();
 	readonly #typed = new Map<WorkspaceId, string>();
 	readonly #failed = new Set<string>();
+	readonly #tries = new Map<string, number>();
 
 	constructor(cli: ClaudeCli) {
 		this.#cli = cli;
@@ -96,7 +101,10 @@ export class ClaudeMirror {
 				if (link === undefined) {
 					if (mirrors && !old.has(native.sessionId)) await this.#bring(native, provider, services, ctx);
 				} else if (present.has(`${link.workspace}:false`)) {
-					if (link.isMain && !link.isGone) await this.#follow(native, link, services, ctx);
+					if (link.isMain && !link.isGone) {
+						if (link.through === NO_HISTORY) await this.#bringAgain(native, link, provider, services, ctx);
+						else await this.#follow(native, link, services, ctx);
+					}
 				} else if (!link.isGone && !present.has(`${link.workspace}:true`))
 					await this.#remove(native, link, store, ctx);
 				this.#failed.delete(native.sessionId);
@@ -139,12 +147,31 @@ export class ClaudeMirror {
 			},
 			ctx,
 		);
-		// Linked before its history: whatever fails after this, it never comes twice.
-		const through = finished.at(-1)?.to ?? 0;
-		await store.put({ sessionId: native.sessionId, workspace, through, isMain: true, isGone: false }, ctx);
+		// Linked before its history: whatever fails after this, the next look knows of the chat and what it lacks.
+		const link = { sessionId: native.sessionId, workspace, isMain: true, isGone: false };
+		await store.put({ ...link, through: NO_HISTORY }, ctx);
 		const entries = historyOf(finished);
 		if (entries.length > 0) await this.#import(workspace, entries, ctx);
+		await store.put({ ...link, through: finished.at(-1)?.to ?? 0 }, ctx);
 		await store.bring({ workspace, at: Date.now() }, ctx);
+	}
+
+	/** Its history didn't all go in, and can only go into an empty chat: the half one makes room for a new one. */
+	async #bringAgain(
+		native: NativeSession,
+		link: ClaudeLink,
+		provider: ProviderId,
+		services: Services,
+		ctx: Call,
+	): Promise<void> {
+		const tries = (this.#tries.get(link.sessionId) ?? 0) + 1;
+		if (tries > HISTORY_TRIES) return;
+		this.#tries.set(link.sessionId, tries);
+		const parent = await ctx.get(Workspace, { workspace: await services.things.pi({}, ctx) });
+		await parent.removeWorkspace!({ workspace: link.workspace }, ctx);
+		await services.store.forget({ sessionId: link.sessionId }, ctx);
+		await this.#bring(native, provider, services, ctx);
+		this.#tries.delete(link.sessionId);
 	}
 
 	async #import(workspace: WorkspaceId, entries: HistoryEntry[], ctx: Call): Promise<void> {

@@ -35,6 +35,9 @@ as it happens. So
 roam` shows only them), `nibble web` and `nibble usage` include them, and so
 does every backup.
 
+- A chat that only Claude Code answered is not copied: nibble reads Claude's own
+  transcript of it. The default backup leaves those out; `nibble backup
+  --sessions` has them.
 - A subagent's conversation gets a file of its own next to its session's,
   named `<session-id>-<conversation>`. Lists show that ID whole, and reading it
   needs it whole: a shorter one means the session.
@@ -64,8 +67,9 @@ native session; **Open recovered session** opens it after the import finishes.
   is converted on a best-effort basis, including its tool calls and results.
 - The import follows the newest active transcript branch, so abandoned retries
   do not become extra turns. Compactions, context edits and tool-call/result
-  pairs retain their model meaning. Malformed trailing lines and unsupported
-  records are skipped with warnings.
+  pairs retain their model meaning. Malformed lines and context edits that can't
+  be applied are skipped with a warning. Record types and message parts Pi has
+  no place for are left out without one.
 - When nibble knows the original host checkout, the new session works there.
   Recovery refuses to create a session if that checkout or the source transcript
   is missing. Otherwise it uses a scratch folder.

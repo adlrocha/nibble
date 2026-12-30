@@ -18,15 +18,12 @@ export class ClaudeTurn {
 	readonly cli: ClaudeCli;
 	readonly results = new Map<string, StepResult>();
 	/** The steps Pi was told of whose result it hasn't got yet. */
-	readonly open = new Map<string, ClaudeCall>();
+	readonly #open = new Map<string, ClaudeCall>();
 	/** What was sent and hasn't shown up in the transcript yet. */
-	awaited: string[] = [];
+	#awaited: string[] = [];
 	/** What waits to be typed: a dialog is open. */
-	outbox: string[] = [];
-	/** Whether a turn is followed. */
-	isRunning = false;
-	/** Whether the model and effort of the last `send` had to wait: a session at work, or in a terminal, keeps its own. */
-	isChoiceLeft = false;
+	#outbox: string[] = [];
+	#isRunning = false;
 	/** When something last happened. */
 	movedAt = Date.now();
 	/** Up to where the transcript is in the chat. */
@@ -45,6 +42,69 @@ export class ClaudeTurn {
 		this.sessionId = sessionId;
 		this.through = through;
 		this.#log = new ClaudeLog(sessionId, through);
+	}
+
+	/** Whether a turn is followed. */
+	get isRunning(): boolean {
+		return this.#isRunning;
+	}
+
+	/** A turn is followed from here on, also one from before a restart. */
+	begin(): void {
+		this.#isRunning = true;
+	}
+
+	/** The turn is over. */
+	end(): void {
+		this.#isRunning = false;
+	}
+
+	/** The first message Claude was given that its transcript doesn't have yet. */
+	get waiting(): string | undefined {
+		return this.#awaited[0];
+	}
+
+	/** Whether everything was typed. */
+	get isTyped(): boolean {
+		return this.#outbox.length === 0;
+	}
+
+	/** Claude has `texts`, and its transcript will say so. */
+	expect(...texts: string[]): void {
+		this.#awaited.push(...texts);
+	}
+
+	/** The transcript has `text` as a message; whether it is one Claude was given from here. */
+	heard(text: string): boolean {
+		const left = this.#awaited.filter((one) => !isSame(one, text) && !text.includes(one.trim()));
+		const isOwn = left.length < this.#awaited.length;
+		this.#awaited = left;
+		return isOwn;
+	}
+
+	/** Waits for no message any more. */
+	forget(): void {
+		this.#awaited = [];
+	}
+
+	/** Pi is told of `calls`. */
+	took(calls: readonly ClaudeCall[]): void {
+		for (const call of calls) this.#open.set(call.id, call);
+	}
+
+	call(step: string): ClaudeCall | undefined {
+		return this.#open.get(step);
+	}
+
+	/** The steps that still go on. The others are done with. */
+	unfinished(): ClaudeCall[] {
+		for (const id of this.#open.keys()) if (this.results.has(id)) this.#open.delete(id);
+		return [...this.#open.values()];
+	}
+
+	/** Pi has the step's result. */
+	finished(step: string): void {
+		this.#open.delete(step);
 	}
 
 	/** Takes in what Claude wrote since. */
@@ -97,7 +157,7 @@ export class ClaudeTurn {
 	}
 
 	async #flush(): Promise<void> {
-		const [first] = this.outbox;
+		const [first] = this.#outbox;
 		if (first === undefined) return;
 		const session = await this.session(true);
 		if (session?.pid === undefined)
@@ -106,51 +166,52 @@ export class ClaudeTurn {
 		const before = this.#draft;
 		// Where typing fails halfway, both may be in the input; clearing what isn't there does nothing.
 		this.#draft = `${before}\n${first}`;
-		const { isSent, draft } = await this.cli.say(session, first, before, () => this.isRunning);
+		const { isSent, draft } = await this.cli.say(session, first, before, () => this.#isRunning);
 		this.#draft = draft;
 		if (isSent) {
-			this.outbox.shift();
+			this.#outbox.shift();
 			this.movedAt = Date.now();
 		}
 	}
 
-	/** Goes on in the session with `text`, by whatever way it can take it; the id it goes on under. */
+	/**
+	 * Goes on in the session with `text`, by whatever way it can take it. `isChoiceLeft`: the model and effort have to
+	 * wait, as a session at work, or in a terminal, keeps its own.
+	 */
 	async send(
 		text: string,
 		choice: ClaudeChoice,
 		isOtherChoice: boolean,
 		folder: () => Promise<string>,
-	): Promise<string> {
-		this.awaited.push(text);
-		this.isChoiceLeft = false;
+	): Promise<{ readonly session: string; readonly isChoiceLeft: boolean }> {
+		this.#awaited.push(text);
 		const session = await this.session(true);
 		if (session?.pid !== undefined && isOtherChoice && session.id !== undefined && !session.isWorking) {
 			// Another model or effort is taken at a start only.
 			await this.cli.stop(session.id);
 			for (let tries = 0; (await this.session(true))?.pid !== undefined && tries < 50; tries++) await sleep(100);
 		} else if (session?.pid !== undefined) {
-			this.isChoiceLeft = isOtherChoice;
-			this.outbox.push(text);
+			this.#outbox.push(text);
 			await this.flush();
-			return this.sessionId;
+			return { session: this.sessionId, isChoiceLeft: isOtherChoice };
 		}
 		// One Claude has taken off its list still has its transcript.
 		const cwd = session?.cwd ?? (await folder());
 		const goesOnAs = await sessionIdOf(this.cli, await this.cli.resume(this.sessionId, cwd, text, choice));
 		// Claude has it now, also where a Stop came meanwhile and forgot it.
-		this.awaited = [text];
-		return goesOnAs;
+		this.#awaited = [text];
+		return { session: goesOnAs, isChoiceLeft: false };
 	}
 
 	/** Claude's own Stop, where it still works; whether it did. */
 	async interrupt(): Promise<boolean> {
-		this.isRunning = false;
+		this.#isRunning = false;
 		// What is being typed stops before Enter, or was sent and must be stopped.
 		await this.#typing.catch(() => {});
-		const wasSent = this.awaited.length > this.outbox.length;
-		this.awaited = [];
-		this.outbox = [];
-		this.open.clear();
+		const wasSent = this.#awaited.length > this.#outbox.length;
+		this.#awaited = [];
+		this.#outbox = [];
+		this.#open.clear();
 		let session = await this.session(true);
 		for (let tries = 0; wasSent && session?.isWorking === false && tries < 10; tries++) {
 			await sleep(200);
@@ -170,7 +231,7 @@ export class ClaudeTurn {
 		const free = (await asksOf(this.sessionId)).filter(({ id }) => !this.#claimed.has(id));
 		const own = free.find(({ tool }) => tool === call.name);
 		// Another open step's ask is that step's to show.
-		const ask = own ?? free.find(({ tool }) => ![...this.open.values()].some(({ name }) => name === tool));
+		const ask = own ?? free.find(({ tool }) => ![...this.#open.values()].some(({ name }) => name === tool));
 		if (ask !== undefined) this.#claimed.add(ask.id);
 		return ask;
 	}

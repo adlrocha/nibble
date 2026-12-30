@@ -35,9 +35,11 @@ export const ClaudeSettings = obj({
 	permissions: PermissionMode,
 	/** Whether sessions started in a terminal show up as chats. */
 	mirrors: bool(),
+	/** Whether it is offered in a Pi with no other models, whose new chats it then becomes the model of. */
+	alone: bool(),
 });
 export type ClaudeSettings = Static<typeof ClaudeSettings>;
-export const FIRST_SETTINGS: ClaudeSettings = { permissions: "own", mirrors: true };
+export const FIRST_SETTINGS: ClaudeSettings = { permissions: "own", mirrors: true, alone: false };
 
 export const ClaudeProvider = nibblePlugin.thing("claude-provider", {
 	implements: ModelProvider,
@@ -154,12 +156,15 @@ export const ClaudeAsks = nibblePlugin.request("claude-asks", {
 export type ClaudeAsked = Static<typeof ClaudeAsks.input>;
 export type ClaudeAnswered = Static<typeof ClaudeAsks.answer>;
 
+/** Instead of an offset: the chat's history isn't in it yet. */
+export const NO_HISTORY = -1;
+
 /** A native session and the chat that shows it. */
 export const ClaudeLink = obj({
 	sessionId: str({ max: 100 }),
 	workspace: WorkspaceId,
 	/** How much of its transcript the chat has, in bytes. */
-	through: int({ min: 0 }),
+	through: int({ min: NO_HISTORY }),
 	/** Whether it is the chat's own; false for a fork's or a subagent's, and one the chat has left. */
 	isMain: bool(),
 	/** Deleted in Pi: never shown again. */

@@ -63,6 +63,17 @@ it("shows a command whole, and passes on yes and no", async () => {
 	);
 });
 
+it("takes no yes to a plan together with what should change", async () => {
+	const page = await componentPage({ as: "owner" });
+	const { form, given } = props({ kind: "plan", title: "Plan", detail: "Tidy up", questions: [] });
+	page.render(<AskForm {...form} />);
+	const approve = await page.screen.findByRole("button", { name: "Approve plan" });
+	fireEvent.change(page.screen.getByRole("textbox"), { target: { value: "Keep the logs" } });
+	fireEvent.click(approve);
+	fireEvent.click(page.screen.getByRole("button", { name: "Keep planning" }));
+	await waitFor(() => assert.deepEqual(given, [{ allow: false, note: "Keep the logs", answers: [] }]));
+});
+
 it("answers a question once something is chosen, with one's own words in place of an option", async () => {
 	const page = await componentPage({ as: "owner" });
 	const { form, given } = props({ kind: "questions", title: "Which colour?", detail: "", questions: [COLOUR] });
