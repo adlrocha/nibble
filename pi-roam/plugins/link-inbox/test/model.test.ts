@@ -159,9 +159,7 @@ function accessFor(
 		providers: (async (_at: unknown, callCtx: unknown) => ({
 			authorize: async (args: unknown) => (onAuthorize === undefined ? { auth: {} } : onAuthorize(args, callCtx)),
 		})) as never,
-		definitions: () => ({
-			value: new Map([[kind, { value: { kind, definition: async () => definition } as never }]]),
-		}),
+		definitions: { value: new Map([[kind, { value: { kind, definition: async () => definition } as never }]]) },
 	};
 }
 

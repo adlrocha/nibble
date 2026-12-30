@@ -43,6 +43,7 @@ function InboxList({ archived, route }: { readonly archived: boolean; readonly r
 	const [matches, setMatches] = useState<readonly string[]>();
 	const inbox = hold.kind === "ready" ? hold.held : undefined;
 	const action = useAction(inbox);
+	const overlap = action.overlap;
 	useEffect(() => {
 		const query = search.trim();
 		if (query.length === 0 || inbox === undefined) {
@@ -50,14 +51,14 @@ function InboxList({ archived, route }: { readonly archived: boolean; readonly r
 			return;
 		}
 		let current = true;
-		void action.overlap(async (ctx) => {
+		void overlap(async (ctx) => {
 			const found = await inbox.plain.search({ query }, ctx);
 			if (current) setMatches(found);
 		});
 		return () => {
 			current = false;
 		};
-	}, [inbox, action, search]);
+	}, [inbox, overlap, search]);
 	if (hold.kind === "loading") return <Text>…</Text>;
 	if (hold.kind !== "ready") return <ErrorLine text={hold.kind === "failed" ? hold.error : hold.why} />;
 	const rows = hold.held.data.links.rows;
@@ -92,12 +93,12 @@ function InboxList({ archived, route }: { readonly archived: boolean; readonly r
 				{shown.length === 0 ? (
 					<div className={styles.empty}>
 						<Text>
-							{rows.length === 0 && !archived
-								? t("emptyInbox")
-								: search.trim().length > 0
-									? action.pending
-										? t("searching")
-										: t("noResults")
+							{search.trim().length > 0
+								? action.pending
+									? t("searching")
+									: t("noResults")
+								: rows.length === 0 && !archived
+									? t("emptyInbox")
 									: t("emptyArchived")}
 						</Text>
 					</div>

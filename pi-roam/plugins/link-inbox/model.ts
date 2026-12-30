@@ -39,10 +39,7 @@ export type Providers = ReturnType<typeof thingAs<typeof ModelProvider>>;
 export type ProviderAccess = {
 	readonly providers: Providers;
 	readonly things: Reference<typeof Things>;
-	readonly definitions: () => Pick<
-		NativeWatchable<ReadonlyMap<string, { readonly value: ModelDefinitionSource }>>,
-		"value"
-	>;
+	readonly definitions: Pick<NativeWatchable<ReadonlyMap<string, { readonly value: ModelDefinitionSource }>>, "value">;
 };
 
 /** The model a request should use, resolved: `requested` (a per-call override) or the inbox/session defaults. */
@@ -116,9 +113,8 @@ export async function resolveModel(
 	// Another plugin's provider kind has no file/catalog mapping here: its server-side definition registry has it,
 	// without a person/worker tick or a session list's presence and completeness timing.
 	if (definition === undefined)
-		definition = (await access
-			.definitions()
-			.value.get(info.kind)
+		definition = (await access.definitions.value
+			.get(info.kind)
 			?.value.definition(choice.provider as ProviderId, choice.model, ctx)) as Model<Api> | undefined;
 	if (definition === undefined)
 		throw new Error(`The provider doesn't offer the model ${choice.model} (pick another in Settings).`);

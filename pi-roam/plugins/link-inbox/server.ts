@@ -74,7 +74,7 @@ export default defineFacet((host) => {
 			const access = {
 				providers: thingAs(self, ModelProvider),
 				things: self.get(Things, {}),
-				definitions: () => self.registry(ModelDefinitions),
+				definitions: self.registry(ModelDefinitions),
 			};
 			const row = self.liveQuery(store.links.one, { link: thing }, { first: 1 });
 			return {
@@ -229,7 +229,7 @@ function servePipeline(host: FacetHost<PiRoamPrincipal>): void {
 		const access = {
 			providers: thingAs(self, ModelProvider),
 			things: self.get(Things, {}),
-			definitions: () => self.registry(ModelDefinitions),
+			definitions: self.registry(ModelDefinitions),
 		};
 		const job = self.job(PipelineJob, {
 			run: async ({ link, fullThread, run }, ctx) => {
@@ -362,7 +362,7 @@ function serveInbox(host: FacetHost<PiRoamPrincipal>): void {
 				},
 			};
 		},
-		{ admit: admitOwner },
+		{ admit: admitOwner, accepts: { 1: {} } },
 	);
 }
 

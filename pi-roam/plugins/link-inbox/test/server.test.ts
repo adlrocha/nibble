@@ -5,16 +5,19 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/pi-roam/v1";
-import { type KindServer, kindServer, within } from "@earendil-works/pi-roam/v1/testing";
-import { Inbox, LINKS_MAX, type LinkId, LinkKind } from "../contract.ts";
+import { builtInPlugin, type KindServer, kindServer, pluginFacet, within } from "@earendil-works/pi-roam/v1/testing";
+import { Inbox, InboxV1, LINKS_MAX, type LinkId, LinkKind } from "../contract.ts";
 import { linkInboxPlugin } from "../plugin.ts";
 import server from "../server.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const PROVIDER_FACETS = Promise.all(
+	["secrets", "auth", "providers"].map((name) => pluginFacet(builtInPlugin(name), "server", context)),
+);
 
 let k: KindServer<typeof LinkKind>;
 beforeEach(async () => {
-	k = await kindServer({ name: linkInboxPlugin.name, root: ROOT, server }, LinkKind, context);
+	k = await kindServer({ name: linkInboxPlugin.name, root: ROOT, server }, LinkKind, context, await PROVIDER_FACETS);
 });
 afterEach(() => k.close());
 
@@ -117,6 +120,14 @@ describe("saving", () => {
 					assert.deepEqual(listed.value.rows[0]?.thread, []);
 					await listed.stop();
 					assert.deepEqual(await inbox.search({ query: "full needle" }, ctx), [newest]);
+					const old = await ctx.get(InboxV1, {});
+					try {
+						const oldListed = await old.links.watch(ctx);
+						assert.equal(oldListed.value.rows.length, LINKS_MAX);
+						await oldListed.stop();
+					} finally {
+						old.release();
+					}
 				} finally {
 					inbox.release();
 				}

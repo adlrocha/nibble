@@ -8,7 +8,7 @@ import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { CodingRailRows, type RailRow } from "@earendil-works/pi-roam/v1/web/coding";
 import { useState } from "react";
 import { InboxApp } from "../app.tsx";
-import { LinkKind, LinkView } from "../contract.ts";
+import { Inbox, LinkKind, LinkView } from "../contract.ts";
 import { linkInboxPlugin } from "../plugin.ts";
 import type { AppMode } from "../route.ts";
 
@@ -49,6 +49,19 @@ it("saves a link from the capture box and lists it", async () => {
 		timeout: 20_000,
 	});
 	if (failures.length === 0) throw new Error("the failed fetch is not shown in the list");
+});
+
+it("settles a search without retriggering it", async () => {
+	const page = await componentPage({ as: "owner" });
+	page.render(<App />);
+	await page.loaded();
+	const field = await page.screen.findByPlaceholderText("Search links");
+	await page.user.click(field);
+	await page.user.type(field, "z");
+	await page.screen.findByText("No links match your search.");
+	await page.loaded();
+	const searches = page.calls.log.filter((call) => call.contract === Inbox.name && call.method === "search");
+	assert.equal(searches.length, 1);
 });
 
 it("archives from the rail without deleting the link or its detail", async () => {

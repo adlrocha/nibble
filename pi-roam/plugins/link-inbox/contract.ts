@@ -6,6 +6,7 @@ import {
 	arr,
 	EpochMs,
 	editor,
+	evolve,
 	type IdOf,
 	int,
 	listOf,
@@ -185,9 +186,9 @@ Use short Markdown: 3-5 bullets with the key points, one line with the main clai
 If the content is an X/Twitter post, name the author and include what any quoted post or community note says.
 Be faithful to the source; never invent facts it doesn't contain. If the content looks incomplete or blocked, say so in one line instead of guessing.`;
 
-/** The app-facing inbox object: every link, newest first, and saving a new one. Owner-only on the page. */
-export const Inbox = linkInboxPlugin.remote("inbox", {
-	version: 2,
+/** The app-facing inbox object at v1: every link, newest first, and saving a new one. Owner-only on the page. */
+export const InboxV1 = linkInboxPlugin.remote("inbox", {
+	version: 1,
 	params: {},
 	hostAddress: () => Server(),
 	admission: obj({}),
@@ -195,7 +196,8 @@ export const Inbox = linkInboxPlugin.remote("inbox", {
 	methods: {
 		/** Saves a link (the pipeline fetches and summarizes it); answers its thing id. */
 		add: method(obj({ url: LinkUrl, note: opt(str({ max: NOTE_MAX })) }), obj({ link: LinkId })),
-		/** Finds link ids by their URL, note, fetched metadata and every full summary, without shipping those rows. */
-		search: method(obj({ query: str({ max: 200 }) }), arr(LinkId)),
 	},
 });
+
+/** Inbox v2 adds server-side full-summary search without breaking an open v1 page's list or capture. */
+export const Inbox = evolve(InboxV1, (e) => e.addMethod("search", obj({ query: str({ max: 200 }) }), arr(LinkId)));
