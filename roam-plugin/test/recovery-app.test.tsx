@@ -16,7 +16,7 @@ it("keeps a catalog failure beside the session search interface", async () => {
 	page.calls.refuse(NibbleCatalog, "search", new Error("nibble unavailable"));
 	page.render(<NibbleSessionsAppView root={null} path={[]} focus={null} route={NO_ROUTE} />);
 	await page.screen.findByRole("textbox", { name: "Search sessions" });
-	await page.screen.findByText("Choose a session to inspect it.");
+	await page.screen.findByText("Choose a session to read it.");
 	await waitFor(() =>
 		assert.match(document.querySelector("[data-error-line]")?.textContent ?? "", /nibble unavailable/),
 	);

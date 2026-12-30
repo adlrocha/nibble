@@ -1,10 +1,23 @@
 .app {
-	min-height: 0;
+	container-type: inline-size;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	box-sizing: border-box;
+	block-size: 100%;
+	min-block-size: 0;
+	padding: var(--semantic-dimension-space-padding-medium);
+}
+
+.header {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
 }
 
 .search,
-.filters,
-.resultMeta {
+.filters {
 	display: flex;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-small);
@@ -23,33 +36,41 @@
 
 .browser {
 	display: grid;
-	grid-template-columns: minmax(16rem, 1fr) minmax(20rem, 2fr);
-	gap: var(--semantic-dimension-space-gap-medium);
-	min-height: 32rem;
-}
-
-.results,
-.preview {
-	min-width: 0;
+	flex: 1;
+	grid-template-columns: minmax(18rem, 26rem) minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr);
+	gap: var(--semantic-dimension-space-gap-large);
+	min-block-size: 0;
 }
 
 .results {
-	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	max-height: 70vh;
+	min-inline-size: 0;
 	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+.day {
+	position: sticky;
+	inset-block-start: 0;
+	margin: 0;
+	padding: var(--semantic-dimension-space-padding-small);
+	background: var(--semantic-color-background-canvas);
+	color: var(--semantic-color-text-secondary);
+	font-size: 0.8125rem;
+	font-weight: 600;
 }
 
 .result {
 	display: flex;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-x-small);
+	inline-size: 100%;
 	padding: var(--semantic-dimension-space-padding-small);
 	border: 0;
 	border-radius: var(--semantic-dimension-radius-medium);
 	background: transparent;
 	color: inherit;
+	font: inherit;
 	text-align: start;
 	cursor: pointer;
 }
@@ -59,40 +80,96 @@
 	background: var(--semantic-color-background-fill-ghost-neutral-hover);
 }
 
-.resultMeta {
-	justify-content: space-between;
-	color: var(--semantic-color-text-secondary);
-}
-
 .resultTitle {
+	display: -webkit-box;
+	overflow: hidden;
 	font-weight: 600;
 	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
 }
 
-.resultRepo,
+.resultMeta {
+	display: flex;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	color: var(--semantic-color-text-secondary);
+	font-size: 0.8125rem;
+	white-space: nowrap;
+}
+
+.resultPlace {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
 .meta {
 	color: var(--semantic-color-text-secondary);
 	overflow-wrap: anywhere;
 }
 
 .preview {
-	max-height: 70vh;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-inline-size: 0;
+	min-block-size: 0;
+}
+
+.previewHeader {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.previewTitle {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-medium);
+	overflow-wrap: anywhere;
+}
+
+.previewTitle > :last-child {
+	flex: none;
+}
+
+.back {
+	display: none;
+}
+
+.reading {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-block-size: 0;
 	overflow-y: auto;
+	overscroll-behavior: contain;
 }
 
 .sectionTitle {
 	font-weight: 600;
 }
 
-.messages {
-	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-small);
+.summary,
+.recovered {
+	padding: var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.summary {
+	flex: none;
 }
 
 .message {
-	max-inline-size: var(--semantic-dimension-size-max-width-text);
+	max-inline-size: min(100%, 60rem);
 	overflow-wrap: anywhere;
+}
+
+.message:not([data-role="assistant"]) {
 	white-space: pre-wrap;
 }
 
@@ -103,24 +180,35 @@
 	background: var(--semantic-color-background-fill-ghost-neutral-hover);
 }
 
-.message[data-role="toolResult"],
-.message[data-role="marker"] {
+.message[data-role="marker"],
+.tool {
 	color: var(--semantic-color-text-secondary);
 }
 
-.recovered {
-	padding: var(--semantic-dimension-space-padding-small);
-	border-radius: var(--semantic-dimension-radius-medium);
-	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+.tool > summary {
+	cursor: pointer;
 }
 
-@media (max-width: 56rem) {
+.tool > pre {
+	max-block-size: 20rem;
+	margin: 0;
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+/* One column shows the list or the session, not both. */
+@container (max-width: 48rem) {
 	.browser {
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
 	}
 
-	.results,
-	.preview {
-		max-height: none;
+	.app[data-reading] .results,
+	.app:not([data-reading]) .preview {
+		display: none;
+	}
+
+	.back {
+		display: block;
 	}
 }
