@@ -15,14 +15,14 @@ pass() { PASSED=$((PASSED + 1)); echo "ok - $*"; }
 export HOME="$WORK/home"
 export PI_CONFIG_DIR="$HOME/.config/pi"
 export PI_ROAM_SKIP_CLI=1
-mkdir -p "$HOME/bin" "$WORK/repo"
+mkdir -p "$HOME/bin" "$WORK/repo/roam-plugin"
 export PATH="$HOME/bin:/usr/bin:/bin"
 
 # A plugin source tree with the files the sync must keep and the ones it must drop.
 mkdir -p "$WORK/repo/pi-roam/plugins/link-inbox/test"
 echo '{"name":"adlrocha.link-inbox"}' >"$WORK/repo/pi-roam/plugins/link-inbox/plugin.json"
 echo 'export {}' >"$WORK/repo/pi-roam/plugins/link-inbox/server.ts"
-printf '{\n\t"devDependencies": {\n\t\t"@earendil-works/pi-roam": "1.12.0"\n\t}\n}\n' >"$WORK/repo/pi-roam/plugins/link-inbox/package.json"
+printf '{\n\t"devDependencies": {\n\t\t"@earendil-works/pi-roam": "1.12.0"\n\t}\n}\n' >"$WORK/repo/roam-plugin/package.json"
 echo 'node_modules' >"$WORK/repo/pi-roam/plugins/link-inbox/test/keep.ts"
 mkdir -p "$WORK/repo/pi-roam/plugins/link-inbox/node_modules/x"
 echo 'junk' >"$WORK/repo/pi-roam/plugins/link-inbox/node_modules/x/junk.ts"
@@ -126,8 +126,9 @@ chmod +x "$WORK/broken/scripts/install-pi-roam.sh"
 out="$(REPO_DIR="$WORK/broken" RUN_PI_ROAM=true bash -euo pipefail -c "
     step() { echo \"step: \$*\"; }; ok() { echo \"ok: \$*\"; }; warn() { echo \"warn: \$*\"; }
     $(sed -n '/^if \[ "$RUN_PI_ROAM" = true \]; then$/,/^fi$/p' "$ROOT/install.sh")
-    echo went on")" || fail "a failing plugin sync stopped the install"
+    echo went on; echo failed=\$ROAM_SYNC_FAILED")" || fail "a failing plugin sync stopped the install"
 grep -q '^warn: The Pi Roam plugins were not installed' <<<"$out" || fail "a failing plugin sync was not reported: $out"
+grep -q '^failed=1$' <<<"$out" || fail "the later step isn't told of the failed sync: $out"
 grep -q '^went on$' <<<"$out" || fail "the install did not go on: $out"
 pass "a failing plugin sync is reported and the install goes on"
 
