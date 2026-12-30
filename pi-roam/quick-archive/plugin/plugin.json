@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "nibble.archive",
+	"version": "0.1.0",
+	"title": "Quick archive",
+	"description": "Archives a chat from an icon beside its row's menu in the coding rail.",
+	"icon": "archive",
+	"requires": ["pi.coding", "pi.sessions"]
+}

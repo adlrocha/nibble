@@ -53,5 +53,9 @@ name = "pi roam link inbox"
 run = "cd pi-roam/link-inbox && npm ci --ignore-scripts && npm run check && npm test && npm run test:page"
 
 [[check.step]]
+name = "pi roam quick archive"
+run = "cd pi-roam/quick-archive && npm ci --ignore-scripts && npm run check && npm test && npm run test:page"
+
+[[check.step]]
 name = "browser"
 run = "tests/browser_test.sh"
