@@ -333,7 +333,16 @@ pass "a Pi Roam config folder that can't be written is reported and the install 
 tested="$(node -p 'require(process.argv[1]).devDependencies["@earendil-works/pi-roam"]' "$ROOT/pi-roam/nibble-sessions/package.json")"
 out=$(ROAM_VERSION=1.9.0 roam install_roam_plugin "$WORK/roam-old") || fail "an older Pi Roam: $out"
 grep -qF "warn: Pi Roam 1.9.0 is older than the $tested nibble's plugins need" <<<"$out" || fail "an older Pi Roam was not reported: $out"
-out=$(UNAME=Darwin ROAM_VERSION=1.9.0 roam install_roam_plugin "$WORK/roam-old-mac") || fail "an older Pi Roam on macOS: $out"
+# macOS's sort may not know -V.
+mkdir -p "$WORK/roam-mac-bin"
+cat >"$WORK/roam-mac-bin/sort" <<'STUB'
+#!/bin/sh
+echo "sort: invalid option $*" >&2
+exit 2
+STUB
+chmod +x "$WORK/roam-mac-bin/sort"
+out=$(UNAME=Darwin ROAM_VERSION=1.9.0 ROAM_PATH="$WORK/roam-mac-bin:$WORK/roam-bin:$PATH" \
+    roam install_roam_plugin "$WORK/roam-old-mac") || fail "an older Pi Roam on macOS: $out"
 grep -qF "warn: Pi Roam 1.9.0 is older than" <<<"$out" || fail "an older Pi Roam was not reported on macOS: $out"
 grep -qF "@earendil-works/pi-roam@$tested" <<<"$out" || fail "an older Pi Roam's upgrade was not named: $out"
 for current in "$tested" 99.0.0; do
