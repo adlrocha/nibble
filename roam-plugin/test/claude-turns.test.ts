@@ -19,6 +19,17 @@ it("starts a session, goes on in it, and shows its steps", async () => {
 	assert.equal(calls().filter(([first]) => first === "--bg").length, 1);
 });
 
+it("gets the result of each step Claude runs at the same time, and is idle once Claude is done", async () => {
+	const session = await chat();
+	await send(session, "together checks");
+	const view = await said(session, "Ran all of checks");
+	const steps = view.entries.flatMap(({ model }) => model ?? []).filter((one) => one.role === "toolResult");
+	assert.deepEqual(
+		steps.map((one) => one.role === "toolResult" && !one.isError),
+		[true, true, true],
+	);
+});
+
 it("interrupts Claude on Stop and takes the next message in the same session", async () => {
 	const session = await chat();
 	await send(session, "slow work");
