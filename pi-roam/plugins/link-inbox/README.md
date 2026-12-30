@@ -11,6 +11,8 @@ Replaces emailing links to yourself.
 - **A thing per link** (`adlrocha.link-inbox.link`): its URL and note, the fetched source text, every summary (with
   the model and prompt version that made it), and its Q&A thread. Open one for the detail: summaries side by side,
   a preferred summary, follow-up questions answered in context, source editing, archive.
+- **Left sidebar**: Archive on a saved link's row moves it to Archived without deleting its content or thread.
+  Delete stays a separate confirmed action.
 - **Fetching**: X/Twitter posts through the public FxTwitter API (text, author, quoted post, community note); web
   pages as readable text; PDFs with `pdftotext` (must be installed). A protected post FxTwitter cannot read falls
   back to your logged-in nibble Chromium (`~/.local/bin/browser`, read-only), installed with `./install.sh --browser`.
