@@ -1,0 +1,55 @@
+.note {
+	color: var(--semantic-color-text-secondary);
+}
+
+.detail {
+	margin: 0;
+	max-height: 60vh;
+	overflow: auto;
+	font: var(--semantic-typography-code-secondary);
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.detail[data-prose] {
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.detail[data-compact] {
+	max-height: 14rem;
+}
+
+.field {
+	display: flex;
+	flex-direction: column;
+	inline-size: 100%;
+	min-inline-size: 0;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	margin: 0;
+	padding: 0;
+	border: 0;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.answered {
+	display: flex;
+	flex-direction: column;
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.option {
+	display: flex;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-block-size: 24px;
+	overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+	.option {
+		min-block-size: 40px;
+		align-items: center;
+	}
+}

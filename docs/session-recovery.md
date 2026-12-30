@@ -27,13 +27,17 @@ reads those archives transparently, and resumes them by session ID.
 
 ### Pi Roam sessions
 
-Pi Roam keeps its sessions in databases of its own. When `pi-roam` is
-installed, `install.sh` adds a plugin (`roam-plugin/`) that copies each
-conversation to the folder above, in pi's session format, as it happens. So
+Pi Roam keeps its sessions in databases of its own. `install.sh` installs
+Pi Roam when needed and adds the `nibble-sessions` plugin (`roam-plugin/`),
+which copies each conversation, except those only Claude Code answered, to the
+folder above, in pi's session format, as it happens. So
 `nibble session` lists, searches and reads them (`nibble session list --agent
 roam` shows only them), `nibble web` and `nibble usage` include them, and so
 does every backup.
 
+- A chat that only Claude Code answered is not copied: nibble reads Claude's own
+  transcript of it. The default backup leaves those out; `nibble backup
+  --sessions` has them.
 - A subagent's conversation gets a file of its own next to its session's,
   named `<session-id>-<conversation>`. Lists show that ID whole, and reading it
   needs it whole: a shorter one means the session.
@@ -51,6 +55,32 @@ does every backup.
   agents can search past sessions and memory. If you already have that folder,
   it is left alone: link the skills you want into it, for example
   `ln -s ~/.nibble/skills/nibble-memory ~/.config/pi/skills/`.
+
+### Recovering a session as a native Pi Roam conversation
+
+Open the **Nibble sessions** app in Pi Roam. Search by title, summary or
+transcript text, narrow the results by agent, and select a session to read its
+summary and a bounded transcript preview. **Recover in Pi Roam** creates a new
+native session; **Open recovered session** opens it after the import finishes.
+
+- Recovery works with pi, omp and Pi Roam's pi-format copies. Claude Code JSONL
+  is converted on a best-effort basis, including its tool calls and results.
+- The import follows the newest active transcript branch, so abandoned retries
+  do not become extra turns. Compactions, context edits and tool-call/result
+  pairs retain their model meaning. Malformed lines and context edits that can't
+  be applied are skipped with a warning. Record types and message parts Pi has
+  no place for are left out without one.
+- When nibble knows the original host checkout, the new session works there.
+  Recovery refuses to create a session if that checkout or the source transcript
+  is missing. Otherwise it uses a scratch folder.
+- The source JSONL is never modified. Recovery is a snapshot, not a two-way link.
+  The existing copier writes the recovered Pi Roam session back into nibble's
+  `roam` history under its new session ID.
+
+For other API clients, `nibble session search --json` emits ranked session
+records and `nibble session info <id> --json` emits one authoritative record,
+including its transcript path and resolved host workspace. Search accepts the
+usual query, `--repo` and `--limit` options.
 
 ## How nibble knows which session belongs to a sandbox
 

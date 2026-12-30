@@ -246,19 +246,26 @@ mkdir -p "$WORK/roam-bin"
 cat >"$WORK/roam-bin/pi-roam" <<'STUB'
 #!/bin/sh
 echo "$1" >>"$ROAM_LOG"
-[ "$1" != apply ] || [ "${ROAM_APPLY:-}" != fail ]
+if [ "$1" = apply ] && [ "${ROAM_APPLY:-}" = fail ]; then exit 1; fi
+if [ "$1" = status ] && [ "${ROAM_STATUS:-}" = fail ]; then exit 1; fi
+exit 0
 STUB
 cat >"$WORK/roam-bin/uname" <<'STUB'
 #!/bin/sh
 echo "${UNAME:-Linux}"
 STUB
-chmod +x "$WORK/roam-bin/pi-roam" "$WORK/roam-bin/uname"
+cat >"$WORK/roam-bin/npm" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$ROAM_NPM_LOG"
+[ "${ROAM_NPM:-}" != fail ]
+STUB
+chmod +x "$WORK/roam-bin/pi-roam" "$WORK/roam-bin/uname" "$WORK/roam-bin/npm"
 # Runs function $1 with $2 as HOME, under the scripts' own shell options.
 roam() {
     mkdir -p "$2"
     # shellcheck disable=SC2016
-    ROAM_LOG="$WORK/roam.log" REPO_DIR="$ROOT" HOME="$2" NIBBLE_SKILLS_DIR="$2/.nibble/skills" \
-        PATH="$WORK/roam-bin:$PATH" bash -c 'set -euo pipefail
+    ROAM_LOG="$WORK/roam.log" ROAM_NPM_LOG="$WORK/npm.log" REPO_DIR="$ROOT" HOME="$2" NIBBLE_SKILLS_DIR="$2/.nibble/skills" \
+        PATH="${ROAM_PATH:-$WORK/roam-bin:$PATH}" bash -c 'set -euo pipefail
 ok() { echo "ok: $1"; }
 warn() { echo "warn: $1"; }
 source "$1"; "$2"; echo finished' _ "$WORK/roam.sh" "$1" 2>&1
@@ -274,7 +281,7 @@ out=$(roam install_roam_plugin "$RHOME") || fail "roam install: $out"
 grep -q '^apply$' "$WORK/roam.log" || fail "the running Pi Roam was not told"
 echo stale >"$RHOME/.config/pi/plugins/chat-unread/stale.ts"
 out=$(ROAM_APPLY=fail roam install_roam_plugin "$RHOME") || fail "a refused plugin aborted the install: $out"
-grep -q '^warn: .*pi-roam apply$' <<<"$out" || fail "a refused plugin was not reported: $out"
+grep -q '^warn: .*run: pi-roam apply$' <<<"$out" || fail "a refused plugin was not reported: $out"
 [ ! -e "$RHOME/.config/pi/plugins/chat-unread/stale.ts" ] || fail "a stale unread plugin file survived the update"
 mkdir -p "$RHOME/.config/pi/plugins/someone-elses"
 out=$(roam remove_roam_plugin "$RHOME") || fail "roam uninstall: $out"
@@ -283,6 +290,16 @@ out=$(roam remove_roam_plugin "$RHOME") || fail "roam uninstall: $out"
 [ -d "$RHOME/.config/pi/plugins/someone-elses" ] || fail "uninstall removed an unrelated Pi Roam plugin"
 [ ! -L "$RHOME/.config/pi/skills" ] || fail "uninstall left Pi Roam's skills link"
 pass "the Pi Roam plugins and skills link are installed, refreshed, applied and removed"
+
+# A rollback left only a recovery copy: uninstall removes it and reloads the running server.
+RHOME="$WORK/roam-uninstall-recovery"
+mkdir -p "$RHOME/.config/pi/plugins/.nibble-sessions.replaced.123"
+touch "$RHOME/.config/pi/plugins/.nibble-sessions.replaced.123/plugin.json"
+: >"$WORK/roam.log"
+out=$(roam remove_roam_plugin "$RHOME") || fail "recovery uninstall: $out"
+[ ! -e "$RHOME/.config/pi/plugins/.nibble-sessions.replaced.123" ] || fail "uninstall left a recovery copy"
+grep -q '^apply$' "$WORK/roam.log" || fail "uninstall did not apply recovery removal"
+pass "uninstall removes rollback recovery copies and applies their removal"
 
 mkdir -p "$WORK/roam-own/.config/pi/skills/mine"
 out=$(roam install_roam_plugin "$WORK/roam-own" && roam remove_roam_plugin "$WORK/roam-own") || fail "own skills: $out"
@@ -300,6 +317,114 @@ mkdir -p "$WORK/roam-ro/.config" && touch "$WORK/roam-ro/.config/pi"
 out=$(roam install_roam_plugin "$WORK/roam-ro") || fail "an unwritable config folder aborted the install: $out"
 { grep -q '^warn: Could not install the Pi Roam plugin' <<<"$out" && grep -q '^finished$' <<<"$out"; } || fail "unwritable config: $out"
 pass "a Pi Roam config folder that can't be written is reported and the install goes on"
+
+# A stopped Pi starts after the plugin lands, and an explicit opt-out leaves it alone.
+RHOME="$WORK/roam-start"
+: >"$WORK/roam.log"
+out=$(ROAM_STATUS=fail roam install_roam_plugin "$RHOME") || fail "starting Pi Roam: $out"
+grep -q '^$' "$WORK/roam.log" || fail "a stopped Pi Roam was not started: $out"
+out=$(NIBBLE_SKIP_PI_ROAM=1 roam install_roam_plugin "$WORK/roam-skip") || fail "skipping Pi Roam: $out"
+[ ! -e "$WORK/roam-skip/.config/pi/plugins/nibble-sessions" ] || fail "the opt-out installed the plugin"
+pass "Pi Roam starts when stopped and can be skipped"
+
+# A machine without the CLI gets the plugin's tested Pi Roam version in ~/.local.
+mkdir -p "$WORK/roam-npm-bin"
+REAL_NODE="$(command -v node)"
+cat >"$WORK/roam-npm-bin/node" <<'STUB'
+#!/bin/sh
+if [ "$1" = -e ]; then
+    echo true
+else
+    exec "$REAL_NODE" "$@"
+fi
+STUB
+cat >"$WORK/roam-npm-bin/npm" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$ROAM_NPM_LOG"
+prefix=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --prefix ]; then prefix="$2"; shift; fi
+    shift
+done
+mkdir -p "$prefix/bin"
+cp "$ROAM_STUB" "$prefix/bin/pi-roam"
+chmod +x "$prefix/bin/pi-roam"
+STUB
+chmod +x "$WORK/roam-npm-bin/node" "$WORK/roam-npm-bin/npm"
+: >"$WORK/npm.log"
+out=$(ROAM_PATH="$WORK/roam-npm-bin:/usr/bin:/bin" REAL_NODE="$REAL_NODE" ROAM_NPM_LOG="$WORK/npm.log" ROAM_STUB="$WORK/roam-bin/pi-roam" \
+    roam install_roam_plugin "$WORK/roam-fresh") || fail "fresh Pi Roam install: $out"
+grep -Fq -- "-g --prefix $WORK/roam-fresh/.local @earendil-works/pi-roam@1.12.0" "$WORK/npm.log" \
+    || fail "the tested Pi Roam version was not installed: $(cat "$WORK/npm.log")\n$out\nnode=$(node --version)"
+grep -Fq -- "--omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefix $WORK/roam-fresh/.config/pi/plugins/.nibble-sessions.install" "$WORK/npm.log" \
+    || fail "the plugin's production dependencies were not installed: $(cat "$WORK/npm.log")"
+[ -x "$WORK/roam-fresh/.local/bin/pi-roam" ] || fail "the local Pi Roam binary was not installed"
+[ -f "$WORK/roam-fresh/.config/pi/plugins/nibble-sessions/package.json" ] || fail "the plugin's dependency manifest was not installed"
+pass "a fresh machine gets the tested Pi Roam release in its user prefix"
+
+# A failed production-dependency install never takes the working plugin down.
+RHOME="$WORK/roam-preserve"
+out=$(roam install_roam_plugin "$RHOME") || fail "preparing the installed plugin: $out"
+printf 'working\n' >"$RHOME/.config/pi/plugins/nibble-sessions/keep-me"
+out=$(ROAM_NPM=fail roam install_roam_plugin "$RHOME") || fail "a dependency failure aborted the install: $out"
+[ "$(cat "$RHOME/.config/pi/plugins/nibble-sessions/keep-me")" = working ] || fail "a failed npm install replaced the working plugin"
+[ ! -e "$RHOME/.config/pi/plugins/.nibble-sessions.install" ] || fail "a failed install left staging behind"
+mkdir -p "$WORK/roam-no-npm"
+ln -s "$WORK/roam-bin/pi-roam" "$WORK/roam-no-npm/pi-roam"
+ln -s "$WORK/roam-bin/uname" "$WORK/roam-no-npm/uname"
+for tool in bash cp rm mkdir mv node; do ln -s "$(command -v "$tool")" "$WORK/roam-no-npm/$tool"; done
+out=$(ROAM_PATH="$WORK/roam-no-npm" roam install_roam_plugin "$RHOME") || fail "missing npm aborted the install: $out"
+[ "$(cat "$RHOME/.config/pi/plugins/nibble-sessions/keep-me")" = working ] || fail "missing npm replaced the working plugin"
+pass "failed or missing npm leaves the previous Pi Roam plugin working"
+
+# Cleanup and rollback failures are reported without aborting or losing the old copy.
+mkdir -p "$WORK/roam-fail-bin"
+for tool in bash cp mv node uname npm; do ln -s "$(command -v "$tool")" "$WORK/roam-fail-bin/$tool"; done
+ln -s "$WORK/roam-bin/pi-roam" "$WORK/roam-fail-bin/pi-roam"
+cat >"$WORK/roam-fail-bin/rm" <<'STUB'
+#!/bin/sh
+count=0
+if [ -f "$ROAM_RM_COUNT" ]; then count="$(cat "$ROAM_RM_COUNT")"; fi
+count=$((count + 1))
+printf '%s\n' "$count" >"$ROAM_RM_COUNT"
+if [ "${ROAM_RM_FAIL:-}" = initial ]; then exit 1; fi
+if [ "${ROAM_RM_FAIL:-}" = post ] && [ "$count" -gt 1 ]; then
+    for path in "$@"; do case "$path" in *.previous) exit 1;; esac; done
+fi
+exec /bin/rm "$@"
+STUB
+chmod +x "$WORK/roam-fail-bin/rm"
+out=$(ROAM_PATH="$WORK/roam-fail-bin:/usr/bin:/bin" ROAM_RM_COUNT="$WORK/rm-count" ROAM_RM_FAIL=initial \
+    roam install_roam_plugin "$RHOME") || fail "initial rm failure aborted the install: $out"
+[ "$(cat "$RHOME/.config/pi/plugins/nibble-sessions/keep-me")" = working ] || fail "initial rm failure moved the old plugin"
+: >"$WORK/rm-count"
+out=$(ROAM_PATH="$WORK/roam-fail-bin:/usr/bin:/bin" ROAM_RM_COUNT="$WORK/rm-count" ROAM_RM_FAIL=post \
+    roam install_roam_plugin "$RHOME") || fail "post-upgrade rm failure aborted the install: $out"
+grep -q 'old copy remains' <<<"$out" || fail "post-upgrade cleanup failure was not reported: $out"
+# Both the staged move and the restoration move fail: the old copy stays named for manual recovery.
+rm -f "$WORK/roam-fail-bin/mv"
+cat >"$WORK/roam-fail-bin/mv" <<'STUB'
+#!/bin/sh
+case "$1" in
+    *.install|*.previous|*.replaced.*) exit 1;;
+esac
+exec /bin/mv "$@"
+STUB
+chmod +x "$WORK/roam-fail-bin/mv"
+RHOME="$WORK/roam-rollback"
+out=$(roam install_roam_plugin "$RHOME") || fail "preparing rollback coverage: $out"
+printf 'working\n' >"$RHOME/.config/pi/plugins/nibble-sessions/keep-me"
+out=$(ROAM_PATH="$WORK/roam-fail-bin:/usr/bin:/bin" ROAM_RM_COUNT="$WORK/rm-count" \
+    roam install_roam_plugin "$RHOME") || fail "rollback failure aborted the install: $out"
+find "$RHOME/.config/pi/plugins" -maxdepth 2 -name keep-me | grep -q . || fail "rollback failure lost the previous copy"
+grep -q 'previous plugin is preserved' <<<"$out" || fail "rollback failure was not reported: $out"
+out=$(ROAM_NPM=fail roam install_roam_plugin "$RHOME") || fail "recovery rerun aborted the install: $out"
+if [ ! -f "$RHOME/.config/pi/plugins/nibble-sessions/keep-me" ]; then
+    find "$RHOME/.config/pi/plugins" -maxdepth 2 -type f -name keep-me -print
+    printf '%s\n' "$out"
+    fail "recovery rerun lost the working plugin"
+fi
+pass "cleanup and rollback failures are best-effort and preserve recovery paths"
 
 # Retiring the nibble agents panel (what installs before the retirement left
 # on a machine) stops and removes its timers and binaries, removes the panel

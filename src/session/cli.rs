@@ -1,6 +1,7 @@
 //! CLI command handlers for `nibble session list` / `nibble session read`.
 
 use anyhow::{Context, Result};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -287,7 +288,59 @@ pub(crate) fn repo_predicate<'a>(
     }
 }
 
-pub(crate) fn cmd_session_info(id: &str) -> Result<()> {
+/// Stable machine-readable details used by API consumers such as Pi Roam.
+#[derive(Debug, Serialize)]
+struct SessionDetails {
+    agent: String,
+    session_id: String,
+    title: String,
+    summary: String,
+    workspace: Option<String>,
+    host_workspace: Option<String>,
+    path: String,
+    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matches: Option<SearchMatches>,
+}
+
+#[derive(Debug, Serialize)]
+struct SearchMatches {
+    summary: bool,
+    title: bool,
+    body_count: usize,
+}
+
+fn session_details(
+    s: &session::SessionInfo,
+    title: String,
+    summary: String,
+    links: &TaskLinks,
+    matches: Option<SearchMatches>,
+) -> SessionDetails {
+    let linked = links.repo(s).map(str::to_string);
+    let host_workspace = host_repo(
+        linked.as_deref(),
+        s.workspace.as_deref(),
+        dirs::home_dir().as_deref(),
+    );
+    SessionDetails {
+        agent: s.agent.clone(),
+        session_id: s.session_id.clone(),
+        title,
+        summary,
+        workspace: linked.or_else(|| s.workspace.clone()),
+        host_workspace,
+        path: s.path.to_string_lossy().into_owned(),
+        updated_at: s
+            .effective_time()
+            .map(chrono::DateTime::<chrono::Utc>::from),
+        size_bytes: s.size_bytes,
+        matches,
+    }
+}
+
+pub(crate) fn cmd_session_info(db: &Database, id: &str, json: bool) -> Result<()> {
     let matches = session::find_sessions_by_prefix(id);
     if matches.is_empty() {
         anyhow::bail!("No session found matching '{}'", id);
@@ -308,7 +361,26 @@ pub(crate) fn cmd_session_info(id: &str) -> Result<()> {
                 .join("\n")
         );
     }
-    print_session_info(&matches[0]);
+    let found = &matches[0];
+    if json {
+        let links = TaskLinks::from_db(db);
+        let summaries = session_summaries();
+        let summary = summaries
+            .get(&found.session_id)
+            .or_else(|| links.task_id(found).and_then(|t| summaries.get(t)))
+            .cloned()
+            .unwrap_or_default();
+        let details = session_details(
+            found,
+            session::get_session_title(found),
+            summary,
+            &links,
+            None,
+        );
+        println!("{}", serde_json::to_string(&details)?);
+    } else {
+        print_session_info(found);
+    }
     Ok(())
 }
 
@@ -458,22 +530,27 @@ pub(crate) fn cmd_session_search(
     query: &[String],
     repo: Option<&str>,
     limit: usize,
+    json: bool,
 ) -> Result<()> {
     use std::io::IsTerminal;
     let query = query.join(" ");
     let docs = load_search_docs(db, repo)?;
     if docs.is_empty() {
-        match repo {
-            Some(r) => println!("No sessions found in repo '{r}'."),
-            None => println!("No sessions found."),
+        if json {
+            println!("[]");
+        } else {
+            match repo {
+                Some(r) => println!("No sessions found in repo '{r}'."),
+                None => println!("No sessions found."),
+            }
         }
         return Ok(());
     }
     let sessions: Vec<session::SessionInfo> = docs.iter().map(|d| d.session.clone()).collect();
     let (bodies, indexer) = session::search::spawn_indexer(sessions, session::search::cache_path());
 
-    if !(std::io::stdout().is_terminal() && std::io::stdin().is_terminal()) {
-        return print_search_results(docs, &query, &bodies, limit);
+    if json || !(std::io::stdout().is_terminal() && std::io::stdin().is_terminal()) {
+        return print_search_results(docs, &query, &bodies, limit, json);
     }
     let scope = repo.map(repo_label);
     let result = session::search_tui::run(
@@ -501,6 +578,7 @@ fn print_search_results(
     query: &str,
     bodies: &std::sync::mpsc::Receiver<session::search::IndexEvent>,
     limit: usize,
+    json: bool,
 ) -> Result<()> {
     use session::search::IndexEvent;
     for event in bodies {
@@ -518,11 +596,13 @@ fn print_search_results(
             }
         }
     }
+    let output = if json {
+        format_search_results_json(&docs, query, limit)?
+    } else {
+        format_search_results(&docs, query, limit)
+    };
     // A closed pipe (`| head`) is not an error worth reporting.
-    match std::io::Write::write_all(
-        &mut std::io::stdout(),
-        format_search_results(&docs, query, limit).as_bytes(),
-    ) {
+    match std::io::Write::write_all(&mut std::io::stdout(), output.as_bytes()) {
         Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
             Err(e).context("could not write search results")
         }
@@ -565,6 +645,40 @@ fn format_search_results(docs: &[session::search::SearchDoc], query: &str, limit
         out.push_str(&format!("… {} more (raise --limit)\n", hits.len() - limit));
     }
     out
+}
+
+/// JSON ranked results with the source path and host workspace needed to preview and recover a session.
+fn format_search_results_json(
+    docs: &[session::search::SearchDoc],
+    query: &str,
+    limit: usize,
+) -> Result<String> {
+    let links = TaskLinks::default();
+    let hits = session::search::Ranker::default().rank(docs, query);
+    let rows: Vec<SessionDetails> = hits
+        .iter()
+        .take(limit)
+        .map(|hit| {
+            let doc = &docs[hit.index];
+            // `load_search_docs` already resolved task links and summaries. An
+            // empty TaskLinks keeps those values and the transcript workspace.
+            let mut details = session_details(
+                &doc.session,
+                doc.title.clone(),
+                doc.summary.clone(),
+                &links,
+                Some(SearchMatches {
+                    summary: hit.in_summary,
+                    title: hit.in_title,
+                    body_count: hit.body_count,
+                }),
+            );
+            details.workspace = doc.repo.clone();
+            details.host_workspace = doc.host_repo.clone();
+            details
+        })
+        .collect();
+    Ok(format!("{}\n", serde_json::to_string(&rows)?))
 }
 
 #[cfg(test)]
@@ -656,6 +770,21 @@ mod tests {
     }
 
     #[test]
+    fn json_search_results_include_recovery_details_and_match_fields() {
+        let mut docs = vec![search_doc("aaaaaaaa-1", "cron runner", "cron daemon")];
+        docs[0].body = Some(session::search::Body::new("cron body".to_string()));
+        docs[0].host_repo = Some("/home/u/nibble".to_string());
+        let out = format_search_results_json(&docs, "cron", 5).unwrap();
+        let rows: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(rows[0]["session_id"], "aaaaaaaa-1");
+        assert_eq!(rows[0]["path"], "/x.jsonl");
+        assert_eq!(rows[0]["host_workspace"], "/home/u/nibble");
+        assert_eq!(rows[0]["matches"]["summary"], true);
+        assert_eq!(rows[0]["matches"]["title"], true);
+        assert_eq!(rows[0]["matches"]["body_count"], 1);
+    }
+
+    #[test]
     fn print_search_results_applies_every_index_event() {
         use session::search::{Body, IndexEvent};
         let docs = vec![search_doc("a", "one", ""), search_doc("b", "two", "")];
@@ -674,7 +803,7 @@ mod tests {
             cache_error: Some("read-only".to_string()),
         })
         .unwrap();
-        assert!(print_search_results(docs, "body", &rx, 5).is_ok());
+        assert!(print_search_results(docs, "body", &rx, 5, false).is_ok());
     }
 
     #[test]

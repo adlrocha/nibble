@@ -1,0 +1,126 @@
+.app {
+	min-height: 0;
+}
+
+.search,
+.filters,
+.resultMeta {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.search > :first-child {
+	flex: 1;
+}
+
+.filters {
+	flex-wrap: wrap;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.browser {
+	display: grid;
+	grid-template-columns: minmax(16rem, 1fr) minmax(20rem, 2fr);
+	gap: var(--semantic-dimension-space-gap-medium);
+	min-height: 32rem;
+}
+
+.results,
+.preview {
+	min-width: 0;
+}
+
+.results {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	max-height: 70vh;
+	overflow-y: auto;
+}
+
+.result {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: var(--semantic-dimension-space-padding-small);
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: transparent;
+	color: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+
+.result:hover,
+.result[data-selected="true"] {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.resultMeta {
+	justify-content: space-between;
+	color: var(--semantic-color-text-secondary);
+}
+
+.resultTitle {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.resultRepo,
+.meta {
+	color: var(--semantic-color-text-secondary);
+	overflow-wrap: anywhere;
+}
+
+.preview {
+	max-height: 70vh;
+	overflow-y: auto;
+}
+
+.sectionTitle {
+	font-weight: 600;
+}
+
+.messages {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.message {
+	max-inline-size: var(--semantic-dimension-size-max-width-text);
+	overflow-wrap: anywhere;
+	white-space: pre-wrap;
+}
+
+.message[data-role="user"] {
+	align-self: flex-end;
+	padding: var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.message[data-role="toolResult"],
+.message[data-role="marker"] {
+	color: var(--semantic-color-text-secondary);
+}
+
+.recovered {
+	padding: var(--semantic-dimension-space-padding-small);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+@media (max-width: 56rem) {
+	.browser {
+		grid-template-columns: 1fr;
+	}
+
+	.results,
+	.preview {
+		max-height: none;
+	}
+}

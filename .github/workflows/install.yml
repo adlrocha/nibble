@@ -50,6 +50,7 @@ jobs:
           npm ci --ignore-scripts
           npm run check
           npm test
+          npm run test:page
 
       - name: Pi Roam chat unread checks and tests
         working-directory: pi-roam/chat-unread
@@ -65,7 +66,7 @@ jobs:
       - name: Run install.sh through a pipe
         run: |
           git branch --force ci-head HEAD
-          NIBBLE_REPO_URL="file://$GITHUB_WORKSPACE" NIBBLE_REF=ci-head bash -s <install.sh
+          NIBBLE_SKIP_PI_ROAM=1 NIBBLE_REPO_URL="file://$GITHUB_WORKSPACE" NIBBLE_REF=ci-head bash -s <install.sh
           test -d ~/.local/share/nibble/src/.git
 
       - name: Smoke-test the installed binary

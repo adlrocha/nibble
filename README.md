@@ -47,7 +47,7 @@ What it aims for:
 | 27 | **Recoverable zellij sessions** | core | `nibble mux [name]` opens a named zellij session whose Claude Code and pi agents (host and sandbox) come back after a killed session, crash or reboot: a watcher records which agent is in which tab, and a gone session is rebuilt with each pane resuming its own conversation. See [docs/mux.md](docs/mux.md) |
 | 28 | **Slack remote control** | experimental | `/nibble-rc` in a Claude Code, pi or omp session (host or sandbox) continues it from a Slack thread while it stays live in zellij: thread replies are typed into the pane, finished turns post their reply, Slack's stop button interrupts. `/nibble` in Slack starts a new session (host or sandbox, any repo) in a new tab of the `nibble mux` session (`rc.zellij_session`, default `main`). Disconnect leaves a session running; End session stops a host session started from Slack and closes its tab. `nibble-rc.service` holds the Socket Mode connection and also posts `nibble cron` report cards; tokens stay outside sandbox reach. Needs a Slack app you create once ([setup](#slack-remote-control-nibble-rc)). See [docs/rc.md](docs/rc.md) |
 | 29 | **SDLC flow** | dx | `nibble sdlc` installs nibble-review and the delivery flow into one or more repos through a PR each (no `AGENTS.md` edits; agents follow the `nibble-sdlc` skill), and reports drift. `nibble land` then merges finished PRs the repo's policy allows, after a fresh judge agent reads them, and calls you for the rest. Start with `nibble sdlc runbook` or [docs/runbook.md](docs/runbook.md); details in [docs/sdlc.md](docs/sdlc.md) and [docs/land.md](docs/land.md) |
-| 30 | **Pi Roam sessions** | core | Every Pi Roam conversation is copied to `~/.nibble/sessions/roam` as it happens, so `nibble session`, `nibble web`, `nibble usage` and backups include it; Pi Roam's agents get nibble's skills, unless you already have a `~/.config/pi/skills`. Installed when `pi-roam` is. Also installs **Chat unread**, a complete Unread rail section for automatic unread responses and manually marked chats until they are opened or marked read. See [docs/session-recovery.md](docs/session-recovery.md#pi-roam-sessions) |
+| 30 | **Pi Roam sessions and Claude Code chats** | core | Pi Roam and the `nibble-sessions` plugin install with nibble. Every Pi Roam conversation is copied to `~/.nibble/sessions/roam` for search, usage and backups, except those only Claude Code answered, which nibble reads from Claude's own transcripts. The Nibble sessions app searches that history and recovers pi, omp and Claude Code transcripts as native Pi Roam conversations. The plugin also makes Claude Code one of Pi Roam's models: its sessions, also those started in a terminal, are ordinary Pi chats, and its permission requests, plans and questions are answered there. **Chat unread** is installed too: a complete Unread rail section holds automatic unread responses and manually marked chats until they are opened or marked read. See [docs/claude-roam.md](docs/claude-roam.md) and [docs/session-recovery.md](docs/session-recovery.md#pi-roam-sessions) |
 
 ---
 
@@ -98,8 +98,9 @@ What it aims for:
 - Rust 1.70+ (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
 - `jq` (`pacman -S jq` / `apt install jq` / `brew install jq`)
 - Linux (tested on Arch Linux; macOS works for non-sandbox mode)
+- `npm`, for nibble's Pi Roam plugin; also Node 26.15.1+ on a machine that does not have Pi Roam yet
 
-Podman is installed automatically by `install.sh` if not present.
+Podman is installed automatically by `install.sh` if not present. Pi Roam is installed at the version tested by `roam-plugin/package.json` when it is absent; an existing installation is left alone.
 
 ### Install
 
@@ -131,6 +132,7 @@ curl -fsSL https://raw.githubusercontent.com/adlrocha/nibble/main/install.sh | b
 | `--recover ZIP`                  | —                             | Restore from a backup after installing    |
 | `NIBBLE_SRC_DIR`                 | `~/.local/share/nibble/src`, or `$XDG_DATA_HOME/nibble/src` when that is set | Where the source is kept |
 | `NIBBLE_REPO_URL`                | this repository on GitHub     | Repository to fetch from                  |
+| `NIBBLE_SKIP_PI_ROAM`            | unset                         | Set to `1` to skip Pi Roam and its nibble plugins |
 
 `--ref` and `NIBBLE_REF` only apply to this one-command install; from a clone,
 check out the ref you want instead. The installer only ever updates a
@@ -163,9 +165,10 @@ What `install.sh` does:
 3. Installs `nibble` to `~/.local/bin/`
 4. Copies wrappers to `~/.agent-tasks/wrappers/`
 5. Installs Claude Code hooks to `~/.claude/settings.json`
-6. Installs the Claude Code status line script (see [Status Line](#status-line))
-7. Builds the sandbox image (`nibble-sandbox:latest`)
-8. Enables `nibble-resume.service` (systemd user service, resumes agents on reboot)
+6. Installs Pi Roam when needed and installs the `nibble-sessions` plugin, then starts or updates the server
+7. Installs the Claude Code status line script (see [Status Line](#status-line))
+8. Builds the sandbox image (`nibble-sandbox:latest`)
+9. Enables `nibble-resume.service` (systemd user service, resumes agents on reboot)
 
 ---
 
@@ -672,7 +675,7 @@ tests/install_test.sh    # install.sh / uninstall.sh end-to-end (no real install
 tests/claude_hooks_test.sh  # Claude Code hooks report the right status (needs jq)
 tests/browser_test.sh    # browser CDP script and PAGE_TEXT_JS fixture (needs node)
 pytest -q tests/skills_sync_test.py  # skill sync and PR tests
-(cargo build --bin nibble && cd roam-plugin && npm ci --ignore-scripts && npm run check && npm test)  # Pi Roam sessions plugin (Node 26.15.1+)
+(cargo build --bin nibble && cd roam-plugin && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Pi Roam sessions and Claude Code chats (Node 26.15.1+)
 (cd pi-roam/chat-unread && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Chat unread plugin
 scripts/skills-lock.sh --check      # skill manifest drift
 cargo build         # dev build

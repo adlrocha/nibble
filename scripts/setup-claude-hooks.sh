@@ -81,6 +81,15 @@ POSTTOOLFAIL_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE
 # ExitPlanMode are left to PreToolUse, whose message says what is waiting.
 PERMISSIONREQ_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; MSG="Permission required"; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); [ -n "$TOOL" ] && MSG="Permission required: $TOOL"; fi; case "$TOOL" in AskUserQuestion|ExitPlanMode) ;; *) nibble report status "$TID" blocked --message "$MSG" --by "$BY" || true ;; esac; fi'
 
+# PermissionRequest (second hook) — asks in Pi Roam too. The Claude plugin
+# (roam-plugin) makes the folder; without it (no Pi Roam, a sandbox) the hook
+# does nothing. It leaves what Claude asks in the folder and waits for an
+# answer. Claude's own dialog stays open meanwhile, and the first answer
+# counts. Only sessions a person sits at or Pi shows ask (entrypoint `cli`):
+# `claude -p` in a script must never wait for anyone. The payload is written
+# as it came: it is Claude's JSON, and only Pi's server reads it.
+ROAMASK_CMD=': nibble roam-ask; R="$XDG_RUNTIME_DIR"; [ -n "$R" ] || [ "$(uname -s)" != Darwin ] || R="$TMPDIR"; D="${R:-/run/user/$(id -u)}/nibble-claude-asks"; [ -d "$D" ] && [ -O "$D" ] && [ "${CLAUDE_CODE_ENTRYPOINT:-}" = cli ] || exit 0; umask 077; F="$D/$$.$(date +%s)"; trap "rm -f \"$F.json\" \"$F.part\" \"$F.answer\"" EXIT; trap "exit 0" HUP INT TERM; cat > "$F.part" && mv "$F.part" "$F.json" || exit 0; P=$PPID; while [ ! -f "$F.answer" ]; do [ -d "$D" ] && kill -0 "$P" 2>/dev/null || exit 0; sleep 0.3; done; cat "$F.answer"'
+
 # SubagentStop — a subagent finished. A subagent whose tool was denied gets
 # no PostToolUse, so the block it raised would outlive it: `released --by`
 # clears that block, and only that one. Never blocks the subagent (no
@@ -117,6 +126,7 @@ HOOKS_JSON=$(jq -n \
     --arg posttool "$POSTTOOL_CMD" \
     --arg posttoolfail "$POSTTOOLFAIL_CMD" \
     --arg permissionreq "$PERMISSIONREQ_CMD" \
+    --arg roamask "$ROAMASK_CMD" \
     --arg subagentstop "$SUBAGENTSTOP_CMD" \
     --arg stop   "$STOP_CMD" \
     --arg stopfailure "$STOPFAILURE_CMD" \
@@ -130,7 +140,7 @@ HOOKS_JSON=$(jq -n \
         PreToolUse:        [{hooks: [{type:"command", command:$pretool, timeout:5}]}],
         PostToolUse:       [{hooks: [{type:"command", command:$posttool, timeout:5}]}],
         PostToolUseFailure: [{hooks: [{type:"command", command:$posttoolfail, timeout:5}]}],
-        PermissionRequest: [{hooks: [{type:"command", command:$permissionreq, timeout:5}]}],
+        PermissionRequest: [{hooks: [{type:"command", command:$permissionreq, timeout:5}, {type:"command", command:$roamask, timeout:86400}]}],
         SubagentStop:      [{hooks: [{type:"command", command:$subagentstop, timeout:5}]}],
         Stop:              [{hooks: [{type:"command", command:$stop, timeout:30}]}],
         StopFailure:       [{hooks: [{type:"command", command:$stopfailure, timeout:5}]}],
@@ -148,13 +158,13 @@ if [ -f "$CLAUDE_SETTINGS_FILE" ]; then
     echo "Backed up existing settings to: $BACKUP_FILE"
 
     # Drop nibble's own hook entries (any version: every nibble hook command
-    # mentions AGENT_TASK_ID or `nibble rc`), keep the user's own ones, and
+    # mentions AGENT_TASK_ID, `nibble rc` or `nibble roam-ask`), keep the user's own ones, and
     # add the current nibble hooks after them, so upgrades never leave stale
     # commands and never take a user's hooks away.
     echo "Merging hooks into existing settings..."
     # Slurped, so a file with no JSON in it (empty) starts from {}.
     jq -s --argjson new "$HOOKS_JSON" '
-      def nibbles: (.command? // "") | tostring | test("AGENT_TASK_ID|nibble rc ");
+      def nibbles: (.command? // "") | tostring | test("AGENT_TASK_ID|nibble rc |nibble roam-ask");
       def arr: if type == "array" then . else [] end;
       # Entries of a shape nibble does not know are kept as they are.
       def keep: if type == "object" and (.hooks | type) == "array"
@@ -186,6 +196,7 @@ echo "                      or working (any other tool)"
 echo "  - PostToolUse:       status → working (agent active) + tool capture"
 echo "  - PostToolUseFailure: status → working (tool failed, turn goes on)"
 echo "  - PermissionRequest: status → blocked (permission dialog pending)"
+echo "                      and asks in Pi Roam too, where its plugin runs"
 echo "  - SubagentStop:      releases a block the finished subagent raised"
 echo "  - Stop:              status → idle + session_id + summarize"
 echo "  - StopFailure:       status → idle (turn ended on an API error)"
