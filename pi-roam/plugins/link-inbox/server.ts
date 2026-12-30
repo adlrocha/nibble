@@ -25,7 +25,15 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { admitOwner, makeThing, OneThing, Things, thingAs, thingServer } from "@earendil-works/pi-roam/v1/server";
-import { Inbox, type InboxSettingsId, InboxSettingsKind, type LinkId, LinkKind, type LinkRow } from "./contract.ts";
+import {
+	Inbox,
+	type InboxSettingsId,
+	InboxSettingsKind,
+	LINKS_MAX,
+	type LinkId,
+	LinkKind,
+	type LinkRow,
+} from "./contract.ts";
 import { assertPublicUrl, fetchLink } from "./fetch.ts";
 import * as model from "./model.ts";
 import { linkInboxPlugin } from "./plugin.ts";
@@ -316,8 +324,9 @@ function serveInbox(host: FacetHost<PiRoamPrincipal>): void {
 		(_params, _principal, _admitted, self) => {
 			const store = self.get(LinksStore, {});
 			const things = self.get(Things, {});
+			const links = self.list("links", [[store.list.all, {}]], { first: LINKS_MAX });
 			return {
-				links: self.list("links", [[store.links.all, {}]]).value,
+				links: links.value,
 				add: async ({ url, note }, ctx) => {
 					await assertPublicUrl(url);
 					const workspace = await things.pi({}, ctx);

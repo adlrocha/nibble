@@ -175,7 +175,7 @@ function LinkCard({ row, onOpen }: { readonly row: LinkRow; readonly onOpen: () 
 				{preferred !== undefined ? (
 					<span className={styles.cardSummary}>{firstLines(preferred.markdown)}</span>
 				) : (
-					!busy && row.source !== undefined && <span className={styles.cardStatus}>{t("summarizing")}</span>
+					!busy && row.fetch.status === "fetched" && <span className={styles.cardStatus}>{t("summarizing")}</span>
 				)}
 			</button>
 			<CardActions row={row} />

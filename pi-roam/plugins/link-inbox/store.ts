@@ -69,11 +69,13 @@ const Settings = linkInboxPlugin.table("settings", {
 
 /** Every link's row, its named queries and every write. */
 export const LinksStore = linkInboxPlugin.local("store", {
-	version: 1,
+	version: 2,
 	params: {},
 	members: {
-		/** All links, newest first; one link's row (`one`). */
+		/** All links, newest first; one link's full row (`one`). */
 		links: queries(LinkRow, { all: obj({}), one: obj({ link: LinkId }) }),
+		/** The inbox's lightweight list: the same rows without their full source text. */
+		list: queries(LinkRow, { all: obj({}) }),
 		/** The settings row of the seeded settings thing. */
 		settingsOf: queries(obj({ value: InboxSettings }), { one: obj({ settings: InboxSettingsId }) }),
 		/** Starts a link's row at its make. */
@@ -162,6 +164,23 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					all: (_args: Record<string, never>) => query(Rows).orderBy((row) => row.createdAt, "desc"),
 					one: ({ link }: { link: LinkId }) => query(Rows).where((row) => eq(row.link, link)),
 				},
+			),
+			list: self.queries(
+				rows,
+				{
+					map: (row) => ({
+						link: row.link,
+						url: row.url,
+						note: row.note,
+						createdAt: row.createdAt,
+						archived: row.archived,
+						fetch: row.fetch,
+						summaries: row.summaries,
+						thread: row.thread,
+					}),
+					reads: ["link", "url", "note", "createdAt", "archived", "fetch", "summaries", "thread"],
+				},
+				{ all: (_args: Record<string, never>) => query(Rows).orderBy((row) => row.createdAt, "desc") },
 			),
 			settingsOf: self.queries(
 				settings,

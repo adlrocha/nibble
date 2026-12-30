@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/pi-roam/v1";
 import { type KindServer, kindServer, within } from "@earendil-works/pi-roam/v1/testing";
-import { LinkKind } from "../contract.ts";
+import { Inbox, LINKS_MAX, type LinkId, LinkKind } from "../contract.ts";
 import { linkInboxPlugin } from "../plugin.ts";
 import server from "../server.ts";
 
@@ -50,6 +50,42 @@ describe("saving", () => {
 	it("refuses a local address at the make, before anything is fetched", async () => {
 		const ann = await k.person("Ann");
 		await assert.rejects(make(ann, "http://127.0.0.1:8080/admin"));
+	});
+
+	it("bounds the inbox list and keeps full source only in the detail query", async () => {
+		const { LinksStore } = await import("../store.ts");
+		const store = await k.host.get(LinksStore, {}, context);
+		let newest = "" as LinkId;
+		for (let index = 0; index <= LINKS_MAX; index += 1) {
+			const link = `link-${index}` as LinkId;
+			newest = link;
+			await store.start(
+				{ link, url: `https://example.com/${index}`, createdAt: index as never, fetch: { status: "fetched" } },
+				context,
+			);
+		}
+		await store.update({ link: newest, source: "Full detail source." }, context);
+		const ann = await k.person("Ann");
+		await k.things.setOwner({ person: ann.person, owner: true }, context);
+		await k.host.root(
+			async (ctx) => {
+				const inbox = await ctx.get(Inbox, {});
+				try {
+					const listed = await inbox.links.watch(ctx);
+					assert.equal(listed.value.rows.length, LINKS_MAX);
+					assert.equal(listed.value.moreAfter, true);
+					assert.equal(listed.value.rows[0]?.source, undefined);
+					await listed.stop();
+				} finally {
+					inbox.release();
+				}
+			},
+			context,
+			{ principal: ann },
+		);
+		const detail = await store.links.one.page({ link: newest }, 1, context);
+		assert.equal(detail.items[0]?.source, "Full detail source.");
+		store.release();
 	});
 });
 
