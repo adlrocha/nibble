@@ -12,13 +12,15 @@ Replaces emailing links to yourself.
   the model and prompt version that made it), and its Q&A thread. Open one for the detail: summaries side by side,
   a preferred summary, follow-up questions answered in context, source editing, archive.
 - **Fetching**: X/Twitter posts through the public FxTwitter API (text, author, quoted post, community note); web
-  pages as readable text; PDFs with `pdftotext` (must be installed); protected posts and full threads through your
-  logged-in nibble Chromium (`~/.local/bin/browser`, read-only) when you ask for them.
+  pages as readable text; PDFs with `pdftotext` (must be installed). A protected post FxTwitter cannot read falls
+  back to your logged-in nibble Chromium (`~/.local/bin/browser`, read-only), installed with `./install.sh --browser`.
+  Fetch full thread appears when FxTwitter reports a reply chain and reads it through that browser.
 - **Summaries**: automatic after each save. Every summary records its model and prompt version; Re-summarize adds
   another beside it so you can compare models or prompt changes. One summary can be marked the default.
 - **Settings** (the seeded `Link inbox` settings thing): which model summarizes and answers (none: your Session
   defaults' model), and the summary prompt.
-- **Agent tools** (`adlrocha__link_inbox__link`): read, save, summarize and ask on links you give a session's agents.
+- **Agent tools** (`adlrocha__link_inbox__link`): read, save, summarize, ask and archive on links you give a
+  session's agents. Saves go to the owner's Global inbox.
 
 Private: the inbox object admits only the Pi's owners. Links live in Global; share a link thing if you ever want to.
 

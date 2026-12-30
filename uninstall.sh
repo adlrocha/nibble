@@ -207,9 +207,18 @@ step "Removing the Pi Roam plugin"
 
 remove_roam_plugin() {
     # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. install.sh has the same rule.
-    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin removed=false
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin name plugin_dir removed=false
+    local self_dir="${SELF_DIR:-${REPO_DIR:-}}"
     [ "$(uname -s)" != Darwin ] || config_dir="$HOME/.config/pi"
-    for plugin in "$config_dir/plugins/nibble-sessions" "$config_dir/plugins/chat-unread"; do
+    local names=(nibble-sessions)
+    if [ -n "$self_dir" ]; then
+        for plugin_dir in "$self_dir/pi-roam/plugins/"*/; do
+            [ -d "$plugin_dir" ] || continue
+            names+=("$(basename "$plugin_dir")")
+        done
+    fi
+    for name in "${names[@]}"; do
+        plugin="$config_dir/plugins/$name"
         [ -d "$plugin" ] || continue
         if rm -rf "$plugin"; then
             ok "Removed $plugin"
@@ -220,7 +229,7 @@ remove_roam_plugin() {
     done
     # A running server keeps removed plugins loaded until it is told.
     if [ "$removed" = true ] && command -v pi-roam &>/dev/null && pi-roam status &>/dev/null; then
-        pi-roam apply >/dev/null || warn "Pi Roam still runs the plugins; run: pi-roam apply"
+        pi-roam apply >/dev/null || warn "Pi Roam still runs a removed plugin; run: pi-roam apply"
     fi
     if [ "$(readlink "$HOME/.config/pi/skills" 2>/dev/null)" = "$HOME/.nibble/skills" ]; then
         rm -f "$HOME/.config/pi/skills"

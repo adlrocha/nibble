@@ -493,6 +493,15 @@ if [ ! -d "$HOME/.pi" ]; then
     warn "  (will be installed automatically when you spawn a Pi sandbox)"
 fi
 
+# ── 4b-roam-cli. Pi Roam and its plugins (default; --no-pi-roam skips) ───────
+# Install the CLI before install_roam_plugin: that step returns early when the CLI is absent.
+if [ "$RUN_PI_ROAM" = true ]; then
+    step "Setting up Pi Roam and its plugins"
+    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR"
+else
+    ok "Pi Roam install skipped (--no-pi-roam)"
+fi
+
 # ── 4b-roam. Pi Roam plugin ───────────────────────────────────────────────────
 # Copies every Pi Roam conversation to ~/.nibble/sessions/roam, where nibble
 # searches and backs up sessions. Every Pi of this machine loads the plugins in
@@ -1099,14 +1108,6 @@ else
         warn "Chromium CDP integration not set up. Enable with:"
         warn "  $(rerun_with --browser)"
     fi
-fi
-
-# ── 8.5 Pi Roam and its plugins (default; --no-pi-roam skips) ────────────────
-if [ "$RUN_PI_ROAM" = true ]; then
-    step "Setting up Pi Roam and its plugins"
-    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR"
-else
-    ok "Pi Roam install skipped (--no-pi-roam)"
 fi
 
 # ── 9. Recover from backup (optional) ───────────────────────────────────────

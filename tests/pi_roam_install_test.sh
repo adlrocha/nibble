@@ -27,8 +27,16 @@ mkdir -p "$WORK/repo/pi-roam/plugins/link-inbox/node_modules/x"
 echo 'junk' >"$WORK/repo/pi-roam/plugins/link-inbox/node_modules/x/junk.ts"
 echo 'compiled' >"$WORK/repo/pi-roam/plugins/link-inbox/server.js"
 
-# A fake pi-roam CLI that records `apply`, and a fake npm that must never run.
-printf '#!/bin/sh\necho "$@" >>"%s/pi-roam.log"\nexit 1\n' "$WORK" >"$HOME/bin/pi-roam"
+# A fake pi-roam CLI that records status/apply, and a fake npm that must not run with a CLI present.
+cat >"$HOME/bin/pi-roam" <<EOF
+#!/bin/sh
+echo "\$@" >>"$WORK/pi-roam.log"
+case "\$1" in
+status) exit "\${PI_ROAM_STATUS:-0}" ;;
+apply) exit "\${PI_ROAM_APPLY:-0}" ;;
+esac
+exit 0
+EOF
 printf '#!/bin/sh\necho "$@" >>"%s/npm.log"\nexit 0\n' "$WORK" >"$HOME/bin/npm"
 chmod +x "$HOME/bin/pi-roam" "$HOME/bin/npm"
 
@@ -50,18 +58,64 @@ pass "stale files removed on re-install"
 # The CLI is installed only when missing: no npm call happened so far (a CLI was present).
 [ ! -e "$WORK/npm.log" ] || fail "npm ran although a CLI was present"
 export PI_ROAM_SKIP_CLI=0
+"$ROOT/scripts/install-pi-roam.sh" "$WORK/repo" >/dev/null
+[ ! -e "$WORK/npm.log" ] || fail "npm ran with a CLI present and PI_ROAM_SKIP_CLI=0"
+pass "CLI-present runs never invoke npm, even without the skip flag"
+
 rm "$HOME/bin/pi-roam"
 "$ROOT/scripts/install-pi-roam.sh" "$WORK/repo" >/dev/null
 grep -q 'install -g @earendil-works/pi-roam' "$WORK/npm.log" || fail "npm install not attempted without a CLI"
 pass "CLI installed with npm when missing"
 
-# `apply` is best-effort: a running Pi gets it, no Pi is not an error. The run without a CLI added no call.
+# `apply` runs only when status finds a running Pi. The run without a CLI added no call.
 APPLY_BEFORE="$(grep -c '^apply' "$WORK/pi-roam.log")"
-[ "$APPLY_BEFORE" -eq 2 ] || fail "expected one apply per run with a CLI present, got $APPLY_BEFORE"
-printf '#!/bin/sh\necho "$@" >>"%s/pi-roam.log"\nexit 1\n' "$WORK" >"$HOME/bin/pi-roam"
+[ "$APPLY_BEFORE" -eq 3 ] || fail "expected one apply per run with a CLI present, got $APPLY_BEFORE"
+cat >"$HOME/bin/pi-roam" <<EOF
+#!/bin/sh
+echo "\$@" >>"$WORK/pi-roam.log"
+case "\$1" in
+status) exit "\${PI_ROAM_STATUS:-0}" ;;
+apply) exit "\${PI_ROAM_APPLY:-0}" ;;
+esac
+exit 0
+EOF
 chmod +x "$HOME/bin/pi-roam"
+out=$(PI_ROAM_APPLY=1 "$ROOT/scripts/install-pi-roam.sh" "$WORK/repo")
+grep -q 'Pi Roam is running but apply failed' <<<"$out" || fail "an apply failure was misreported: $out"
+[ "$(grep -c '^apply' "$WORK/pi-roam.log")" -eq 4 ] || fail "apply count wrong after the runs (no apply without a CLI)"
+pass "apply is conditional on status and a running Pi's apply failure is warned"
+
+# A failed global npm install never aborts the rest of nibble's install.
+rm "$HOME/bin/pi-roam"
+printf '#!/bin/sh\necho "$@" >>"%s/npm.log"\nexit 1\n' "$WORK" >"$HOME/bin/npm"
+chmod +x "$HOME/bin/npm"
+out=$("$ROOT/scripts/install-pi-roam.sh" "$WORK/repo")
+grep -q 'Could not install Pi Roam with npm' <<<"$out" || fail "npm failure was not reported: $out"
+pass "an npm install failure is non-fatal and reported"
+
+# Linux follows XDG_CONFIG_HOME unless PI_CONFIG_DIR explicitly overrides it.
+printf '#!/bin/sh\necho "$@" >>"%s/pi-roam.log"\nexit 0\n' "$WORK" >"$HOME/bin/pi-roam"
+chmod +x "$HOME/bin/pi-roam"
+unset PI_CONFIG_DIR
+export XDG_CONFIG_HOME="$WORK/xdg"
 "$ROOT/scripts/install-pi-roam.sh" "$WORK/repo" >/dev/null
-[ "$(grep -c '^apply' "$WORK/pi-roam.log")" -eq 3 ] || fail "apply count wrong after the runs (no apply without a CLI)"
-pass "apply attempted only when a CLI is present, failure tolerated"
+[ -f "$XDG_CONFIG_HOME/pi/plugins/link-inbox/plugin.json" ] || fail "XDG_CONFIG_HOME was ignored"
+pass "plugin sync follows XDG_CONFIG_HOME on Linux"
+unset XDG_CONFIG_HOME
+export PI_CONFIG_DIR="$HOME/.config/pi"
+
+# Node 26.0 through 26.14 is warned about; the documented floor matches the plugin package.
+printf '#!/bin/sh\necho 26.0.0\n' >"$HOME/bin/node"
+chmod +x "$HOME/bin/node"
+out=$("$ROOT/scripts/install-pi-roam.sh" "$WORK/repo")
+grep -q 'Node 26.0.0 found; Pi Roam plugins need Node 26.15.1 or newer' <<<"$out" || fail "old Node was not reported: $out"
+rm "$HOME/bin/node"
+pass "Node below 26.15.1 is reported"
+
+# The CLI install precedes install_roam_plugin, so a fresh host also gets nibble-sessions and the skills link.
+CLI_LINE="$(grep -n 'scripts/install-pi-roam.sh" "$REPO_DIR"' "$ROOT/install.sh" | head -1 | cut -d: -f1)"
+ROAM_LINE="$(grep -n '^install_roam_plugin$' "$ROOT/install.sh" | head -1 | cut -d: -f1)"
+[ "$CLI_LINE" -lt "$ROAM_LINE" ] || fail "install_roam_plugin runs before the CLI install"
+pass "the CLI install precedes nibble-sessions and skills setup"
 
 echo "PASS ($PASSED)"

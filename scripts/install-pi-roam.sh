@@ -6,18 +6,21 @@
 #
 # What it does, idempotently:
 #   1. installs the `pi-roam` CLI with npm (only when it is missing),
-#   2. checks `pdftotext` (PDF links in the link inbox) and Node >= 26,
-#   3. syncs pi-roam/plugins/* into ~/.config/pi/plugins/ (the family folder:
-#      every Pi of the machine loads them), removing stale copies it manages,
+#   2. checks `pdftotext` (PDF links in the link inbox) and Node >= 26.15.1,
+#   3. syncs pi-roam/plugins/* into Pi Roam's family plugin folder
+#      (${XDG_CONFIG_HOME:-~/.config}/pi/plugins, always ~/.config/pi/plugins
+#      on macOS), removing stale copies it manages,
 #   4. applies the changes on a running Pi (`pi-roam apply`) when there is one.
 #
 # It never starts or restarts a server, and never touches a Pi's data.
-# Env for tests: PI_CONFIG_DIR (default ~/.config/pi), PI_ROAM_NPM (npm binary),
+# Env for tests: PI_CONFIG_DIR (overrides the platform rule above), PI_ROAM_NPM (npm binary),
 # PI_ROAM_SKIP_CLI=1 (never install the CLI).
 set -euo pipefail
 
 REPO_DIR="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-PI_CONFIG_DIR="${PI_CONFIG_DIR:-$HOME/.config/pi}"
+DEFAULT_PI_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/pi"
+[ "$(uname -s)" != Darwin ] || DEFAULT_PI_CONFIG_DIR="$HOME/.config/pi"
+PI_CONFIG_DIR="${PI_CONFIG_DIR:-$DEFAULT_PI_CONFIG_DIR}"
 PLUGINS_SRC="$REPO_DIR/pi-roam/plugins"
 NPM="${PI_ROAM_NPM:-npm}"
 
@@ -27,23 +30,33 @@ warn() { echo -e "  ! $1"; }
 
 [ -d "$PLUGINS_SRC" ] || { echo "no pi-roam/plugins in $REPO_DIR" >&2; exit 1; }
 
+# Node 26.15.1+: the plugins' TypeScript runs on Node's type stripping.
+NODE_VERSION="$(node -p 'process.versions.node' 2>/dev/null || echo 0)"
+IFS=. read -r NODE_MAJOR NODE_MINOR NODE_PATCH <<<"$NODE_VERSION"
+NODE_MAJOR="${NODE_MAJOR:-0}"
+NODE_MINOR="${NODE_MINOR:-0}"
+NODE_PATCH="${NODE_PATCH:-0}"
+if [ "$NODE_MAJOR" -lt 26 ] || { [ "$NODE_MAJOR" -eq 26 ] && [ "$NODE_MINOR" -lt 15 ]; } || \
+    { [ "$NODE_MAJOR" -eq 26 ] && [ "$NODE_MINOR" -eq 15 ] && [ "$NODE_PATCH" -lt 1 ]; }; then
+    warn "Node $NODE_VERSION found; Pi Roam plugins need Node 26.15.1 or newer (nibble installs Node via mise)."
+fi
+
 # ── 1. The CLI ───────────────────────────────────────────────────────────────
 if ! command -v pi-roam >/dev/null 2>&1; then
     if [ "${PI_ROAM_SKIP_CLI:-0}" = "1" ]; then
         warn "pi-roam CLI not found and PI_ROAM_SKIP_CLI=1: skipping its install"
+    elif ! command -v "$NPM" >/dev/null 2>&1; then
+        warn "npm not found: Pi Roam was not installed; the rest of nibble's install continues"
     else
         step "Installing Pi Roam (@earendil-works/pi-roam)"
-        "$NPM" install -g @earendil-works/pi-roam
-        ok "pi-roam CLI installed"
+        if "$NPM" install -g @earendil-works/pi-roam; then
+            ok "pi-roam CLI installed"
+        else
+            warn "Could not install Pi Roam with npm; the rest of nibble's install continues"
+        fi
     fi
 else
     ok "pi-roam CLI: $(command -v pi-roam)"
-fi
-
-# Node 26+: the plugins' TypeScript runs on Node's type stripping.
-NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)"
-if [ "$NODE_MAJOR" -lt 26 ]; then
-    warn "Node $NODE_MAJOR found; Pi Roam plugins need Node 26 or newer (nibble installs Node via mise)."
 fi
 
 # pdftotext: PDF links' text extraction (poppler).
@@ -54,6 +67,10 @@ else
 fi
 
 # ── 2. The plugins ───────────────────────────────────────────────────────────
+if ! command -v rsync >/dev/null 2>&1; then
+    warn "rsync not found: Pi plugins were not synced; install rsync and run scripts/install-pi-roam.sh again"
+    exit 0
+fi
 step "Installing Pi plugins into $PI_CONFIG_DIR/plugins"
 mkdir -p "$PI_CONFIG_DIR/plugins"
 for plugin in "$PLUGINS_SRC"/*/; do
@@ -76,9 +93,11 @@ done
 
 # ── 3. Apply on a running Pi ─────────────────────────────────────────────────
 if command -v pi-roam >/dev/null 2>&1; then
-    if pi-roam apply >/dev/null 2>&1; then
+    if ! pi-roam status >/dev/null 2>&1; then
+        ok "no running Pi to apply to (it loads the plugins at its next start)"
+    elif pi-roam apply >/dev/null 2>&1; then
         ok "applied on the running Pi"
     else
-        ok "no running Pi to apply to (it loads the plugins at its next start)"
+        warn "Pi Roam is running but apply failed; run: pi-roam apply"
     fi
 fi

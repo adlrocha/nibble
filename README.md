@@ -98,6 +98,8 @@ What it aims for:
 
 - Rust 1.70+ (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
 - `jq` (`pacman -S jq` / `apt install jq` / `brew install jq`)
+- Node 26.15.1+ and npm for the default Pi Roam step
+- `rsync` for Pi Roam plugin sync
 - Linux (tested on Arch Linux; macOS works for non-sandbox mode)
 
 Podman is installed automatically by `install.sh` if not present.
@@ -129,6 +131,7 @@ curl -fsSL https://raw.githubusercontent.com/adlrocha/nibble/main/install.sh | b
 | `--ref REF` / `NIBBLE_REF`       | `main`                        | Branch or tag to install                  |
 | `--rebuild`                      | —                             | Rebuild the sandbox image from scratch    |
 | `--browser`                      | —                             | Set up the Chromium CDP integration       |
+| `--no-pi-roam`                   | install Pi Roam and its plugins | Skip the Pi Roam step                    |
 | `--recover ZIP`                  | —                             | Restore from a backup after installing    |
 | `NIBBLE_SRC_DIR`                 | `~/.local/share/nibble/src`, or `$XDG_DATA_HOME/nibble/src` when that is set | Where the source is kept |
 | `NIBBLE_REPO_URL`                | this repository on GitHub     | Repository to fetch from                  |
@@ -167,6 +170,7 @@ What `install.sh` does:
 6. Installs the Claude Code status line script (see [Status Line](#status-line))
 7. Builds the sandbox image (`nibble-sandbox:latest`)
 8. Enables `nibble-resume.service` (systemd user service, resumes agents on reboot)
+9. Installs Pi Roam and syncs its plugins (`--no-pi-roam` skips; Node/npm and rsync issues warn and continue)
 
 ---
 
