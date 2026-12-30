@@ -9,6 +9,7 @@ import {
 	LABEL_MAX,
 	QUESTION_MAX,
 } from "./claude-contract.ts";
+import { FOLDER_STEP } from "./claude-folder.ts";
 
 const TITLE_MAX = 300;
 const CODE_MAX = 20_000;
@@ -55,6 +56,8 @@ export function wordsOf(tool: string, given: unknown): StepWords {
 			return { title: "Question", kind: "tool", file: "" };
 		case "ExitPlanMode":
 			return { title: "Plan", kind: "tool", file: "" };
+		case FOLDER_STEP:
+			return { title: "Folder", kind: "tool", file: "" };
 		case "Skill":
 			return { title: line(`Skill ${text(input.skill)}`), kind: "tool", file: "" };
 		default: {

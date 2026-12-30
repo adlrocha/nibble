@@ -494,34 +494,49 @@ export async function readTranscript(path: string, agent: SessionAgent): Promise
 	return parseTranscript(text, agent);
 }
 
-function messageText(message: Message): string {
+type PreviewLine = { role: string; text: string; steps?: number };
+
+/** What of a message is read: its words, and what its agent did between them. Thinking isn't kept, so it says nothing. */
+function linesOf(message: Message): PreviewLine[] {
 	if (message.role === "assistant")
-		return message.content
-			.map((part) =>
-				part.type === "text" ? part.text : part.type === "thinking" ? "[thinking]" : `[tool: ${part.name}]`,
-			)
-			.filter(Boolean)
-			.join("\n\n");
-	if (message.role === "toolResult")
-		return message.content.map((part) => (part.type === "text" ? part.text : "[image]")).join("\n\n");
-	if (message.role === "user") {
-		if (typeof message.content === "string") return message.content;
-		return message.content.map((part) => (part.type === "text" ? part.text : "[image]")).join("\n\n");
-	}
-	return "";
+		return message.content.flatMap((part): PreviewLine[] => {
+			if (part.type === "text") return [{ role: "assistant", text: part.text }];
+			return part.type === "toolCall" ? [{ role: "steps", text: `[tool: ${part.name}]`, steps: 1 }] : [];
+		});
+	if (message.role !== "toolResult" && message.role !== "user") return [];
+	const { content } = message;
+	const text =
+		typeof content === "string"
+			? content
+			: content.map((part) => (part.type === "text" ? part.text : "[image]")).join("\n\n");
+	return [message.role === "user" ? { role: "user", text } : { role: "steps", text, steps: 0 }];
 }
+
+const PREVIEW_MAX = 20_000;
 
 /** A bounded, presentation-oriented tail for the app; importing still uses the complete converted branch. */
 export function transcriptPreview(
 	parsed: ParsedTranscript,
 	limit = 80,
-): { messages: { role: string; text: string }[]; truncated: boolean; warnings: string[] } {
-	const messages = parsed.entries.flatMap((entry) => {
-		if (entry.kind === "pi.compaction") return [{ role: "marker", text: "Context compacted" }];
+): { messages: PreviewLine[]; truncated: boolean; warnings: string[] } {
+	const messages: PreviewLine[] = [];
+	for (const entry of parsed.entries) {
 		const message = entry.model?.[0];
-		if (message === undefined) return [];
-		const text = messageText(message);
-		return text.trim() === "" ? [] : [{ role: message.role, text: text.slice(0, 20_000) }];
-	});
+		const lines =
+			entry.kind === "pi.compaction"
+				? [{ role: "marker", text: "Context compacted" }]
+				: message === undefined
+					? []
+					: linesOf(message);
+		for (const line of lines) {
+			if (line.text.trim() === "") continue;
+			const last = messages.at(-1);
+			// A run of steps is one line, so the bound counts what was said.
+			if (last?.steps !== undefined && line.steps !== undefined) {
+				last.steps += line.steps;
+				last.text = `${last.text}\n\n${line.text}`.slice(0, PREVIEW_MAX);
+			} else messages.push({ ...line, text: line.text.slice(0, PREVIEW_MAX) });
+		}
+	}
 	return { messages: messages.slice(-limit), truncated: messages.length > limit, warnings: [...parsed.warnings] };
 }

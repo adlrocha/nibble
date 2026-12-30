@@ -1,10 +1,20 @@
 #!/usr/bin/env node
 // A stand-in for Claude Code: its roster, its background sessions with transcripts, `attach` on a terminal, and the
 // permission hook. A prompt says what the session does: "say X", "run X" (a tool call), "ask X" (one that needs a
-// permission), "choose A or B" (a question), "slow X" (works until interrupted); anything else is answered "Did: …".
+// permission), "choose A or B" (a question), "slow X" (works until interrupted),
+// "together X" (three tool calls at once); anything else is answered "Did: …".
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,7 +26,12 @@ const args = process.argv.slice(2);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const fileOf = (id) => join(sessions, `${id}.json`);
 const read = (id) => JSON.parse(readFileSync(fileOf(id), "utf8"));
-const save = (row) => writeFileSync(fileOf(row.id), JSON.stringify(row));
+/** Whole or not at all: other processes read the file meanwhile. */
+const save = (row) => {
+	const written = `${fileOf(row.id)}.${process.pid}`;
+	writeFileSync(written, JSON.stringify(row));
+	renameSync(written, fileOf(row.id));
+};
 const inbox = (id) => join(sessions, `${id}.in`);
 const after = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
 const alive = (pid) => {
@@ -36,6 +51,17 @@ if (args[0] !== "agents" && args[0] !== "serve") appendFileSync(join(root, "log"
 if (args[0] === "agents") {
 	const list = rows().map(({ pid, ...row }) => (alive(pid) ? { ...row, pid } : { ...row, status: undefined }));
 	process.stdout.write(JSON.stringify(list));
+} else if (
+	args[0] === "--bg" &&
+	(process.cwd() === process.env.HOME || existsSync(join(process.cwd(), ".untrusted")))
+) {
+	// As Claude Code 2.1.357 says it.
+	process.stderr.write(
+		process.cwd() === process.env.HOME
+			? "Workspace not trusted. The home directory is trusted one session at a time — start this from an interactive terminal there, or from a project directory.\n"
+			: `Workspace not trusted. Run \`claude\` in ${process.cwd()} once and accept the trust prompt, then retry.\n`,
+	);
+	process.exitCode = 1;
 } else if (args[0] === "--bg") {
 	const prompt = args[args.indexOf("--") + 1];
 	const resumed = after("--resume");
@@ -140,12 +166,28 @@ async function serve(id) {
 		const prompt = JSON.parse(line);
 		set({ state: "working", status: "busy" });
 		write({ type: "user", origin: { kind: "human" }, message: { role: "user", content: prompt } });
-		const [, verb, rest] = /(?:^|\n)(say|run|ask|twice|choose|slow) (.*)$/.exec(prompt) ?? [];
+		const [, verb, rest] = /(?:^|\n)(say|run|ask|twice|choose|slow|together) (.*)$/.exec(prompt) ?? [];
 		let answer = `Did: ${prompt}`;
 		if (verb === "say") answer = rest;
 		if (verb === "run") {
 			await tool("Bash", { command: rest, description: `Run ${rest}` }, async () => [`ran ${rest}`, false]);
 			answer = `Ran ${rest}`;
+		}
+		if (verb === "together") {
+			const made = [1, 2, 3].map((n) => ({ id: `toolu_${randomUUID()}`, n }));
+			for (const { id, n } of made)
+				said({
+					type: "tool_use",
+					id,
+					name: "Bash",
+					input: { command: `${rest} ${n}`, description: `${rest} ${n}` },
+				});
+			for (const { id, n } of made) {
+				await sleep(700);
+				const content = [{ type: "tool_result", tool_use_id: id, content: `ran ${rest} ${n}`, is_error: false }];
+				write({ type: "user", message: { role: "user", content } });
+			}
+			answer = `Ran all of ${rest}`;
 		}
 		if (verb === "ask" || verb === "twice") {
 			const isDone = await tool(

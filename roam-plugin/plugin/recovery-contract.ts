@@ -36,6 +36,8 @@ export const NibbleSession = obj({
 	hostWorkspace: union([str(), nul()]),
 	updatedAt: union([str(), nul()]),
 	sizeBytes: int({ min: 0 }),
+	/** The Pi chat that has this session already. */
+	chat: union([WorkspaceId, nul()]),
 	matches: opt(
 		obj({
 			summary: bool(),
@@ -46,7 +48,8 @@ export const NibbleSession = obj({
 });
 export type NibbleSession = Static<typeof NibbleSession>;
 
-export const PreviewMessage = obj({ role: str(), text: str() });
+/** `steps`: how many tool calls stand in this line together, with what came of them. */
+export const PreviewMessage = obj({ role: str(), text: str(), steps: opt(int({ min: 0 })) });
 export const SessionPreview = obj({
 	messages: arr(PreviewMessage),
 	truncated: bool(),

@@ -9,8 +9,11 @@ sign-in, settings, tools and `CLAUDE.md`.
 ## Use
 
 - **Start.** Choose **New**, pick a folder, pick **Claude Code** (or its Fable,
-  Opus, Sonnet or Haiku) as the model, and write. The folder must be one Claude
-  Code trusts: open `claude` there once first.
+  Opus, Sonnet or Haiku) as the model, and write. Claude Code
+  starts no background session in the home folder, nor in one it doesn't trust.
+  The chat then asks where to work, with the folders Claude used last, moves
+  there and goes on with your message. To use a folder Claude doesn't trust
+  yet, open `claude` there once first.
 - **Go on.** Write in the chat. A message sent while Claude works reaches it in
   the same turn. **Stop** interrupts the turn and leaves the session as it is.
 - **Answer.** When Claude asks for permission, about its plan, or a question of
@@ -57,6 +60,7 @@ another provider** on that page.
 | The model and its settings | `claude-server.ts`, `claude-contract.ts` |
 | A turn: type, follow the transcript, stream | `claude-engine.ts`, `claude-turn.ts` |
 | A step of Claude's, and what it asks | `claude-step.ts`, `claude-steps.ts` |
+| The folder a chat works in | `claude-folder.ts` |
 | Chats of sessions from a terminal | `claude-mirror.ts`, `claude-history.ts` |
 | The official CLI | `claude-cli.ts` |
 | Claude's transcript (JSONL) | `claude-log.ts` |

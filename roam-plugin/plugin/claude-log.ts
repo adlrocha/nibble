@@ -135,14 +135,25 @@ export class ClaudeLog {
 	readonly sessionId: string;
 	offset: number;
 	#path: string | undefined;
+	/** The read under way. */
+	#reading: Promise<unknown> = Promise.resolve();
 
 	constructor(sessionId: string, offset = 0) {
 		this.sessionId = sessionId;
 		this.offset = offset;
 	}
 
-	/** What was written since the last read. */
-	async read(): Promise<LoggedEvent[]> {
+	/**
+	 * What was written since the last read. One read at a time: the steps Claude runs at once share this log, and two
+	 * reads from the same offset would both move it on, past records nobody has read.
+	 */
+	read(): Promise<LoggedEvent[]> {
+		const read = this.#reading.then(() => this.#read());
+		this.#reading = read.catch(() => {});
+		return read;
+	}
+
+	async #read(): Promise<LoggedEvent[]> {
 		this.#path ??= await logPath(this.sessionId);
 		if (this.#path === undefined) return [];
 		const file = await open(this.#path, "r").catch((error: NodeJS.ErrnoException) => {

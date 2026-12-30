@@ -101,7 +101,11 @@ it("keeps compaction boundaries, tool pairs and a trailing context edit", () => 
 	assert.equal((parsed.entries[2]!.model![0] as ToolResultMessage).toolCallId, "call-1");
 	const preview = transcriptPreview(parsed);
 	assert.ok(preview.messages.some((message) => message.role === "marker"));
-	assert.ok(preview.messages.some((message) => message.text.includes("[tool: read]")));
+	assert.deepEqual(
+		preview.messages.filter(({ steps }) => steps !== undefined),
+		[{ role: "steps", text: "[tool: read]\n\nreadme", steps: 1 }],
+		"a call and what came of it read as one line",
+	);
 });
 
 it("carries an edit of the newest entry on a following native entry at EOF", () => {
