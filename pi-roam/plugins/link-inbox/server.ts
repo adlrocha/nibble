@@ -25,6 +25,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { admitOwner, makeThing, OneThing, Things, thingAs, thingServer } from "@earendil-works/pi-roam/v1/server";
+import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
 import {
 	Inbox,
 	type InboxSettingsId,
@@ -73,6 +74,7 @@ export default defineFacet((host) => {
 			const access = {
 				providers: thingAs(self, ModelProvider),
 				things: self.get(Things, {}),
+				definitions: self.registry(ModelDefinitions).value,
 			};
 			const row = self.liveQuery(store.links.one, { link: thing }, { first: 1 });
 			return {
@@ -227,6 +229,7 @@ function servePipeline(host: FacetHost<PiRoamPrincipal>): void {
 		const access = {
 			providers: thingAs(self, ModelProvider),
 			things: self.get(Things, {}),
+			definitions: self.registry(ModelDefinitions).value,
 		};
 		const job = self.job(PipelineJob, {
 			run: async ({ link, fullThread, run }, ctx) => {

@@ -23,8 +23,9 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import { type ModelId, type ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { type ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { loadProvider, type Things, type thingAs } from "@earendil-works/pi-roam/v1/server";
+import type { ModelDefinitionSource } from "@earendil-works/pi-roam/v1/server/providers";
 import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
 import { ANSWER_MAX, DEFAULT_PROMPT, type InboxSettings, type LinkRow, SUMMARY_MAX } from "./contract.ts";
 import { linkInboxPlugin } from "./plugin.ts";
@@ -36,6 +37,7 @@ export type Providers = ReturnType<typeof thingAs<typeof ModelProvider>>;
 export type ProviderAccess = {
 	readonly providers: Providers;
 	readonly things: Reference<typeof Things>;
+	readonly definitions: ReadonlyMap<string, { readonly value: ModelDefinitionSource }>;
 };
 
 /** The model a request should use, resolved: `requested` (a per-call override) or the inbox/session defaults. */
@@ -106,31 +108,15 @@ export async function resolveModel(
 		const pi = await loadProvider(providerType);
 		definition = pi?.getModels().find((each) => each.id === choice.model) as Model<Api> | undefined;
 	}
-	// Another plugin's provider kind has no file/catalog mapping here: the public session catalog is its definition.
+	// Another plugin's provider kind has no file/catalog mapping here: its server-side definition registry has it,
+	// without a person/worker tick or a session list's presence and completeness timing.
 	if (definition === undefined)
-		definition = await sessionDefinition(workspace, choice.provider as ProviderId, choice.model, ctx);
+		definition = (await access.definitions
+			.get(info.kind)
+			?.value.definition(choice.provider as ProviderId, choice.model, ctx)) as Model<Api> | undefined;
 	if (definition === undefined)
 		throw new Error(`The provider doesn't offer the model ${choice.model} (pick another in Settings).`);
 	return { choice, definition, providerName: fileKey ?? info.name };
-}
-
-/** One model's definition through the public session catalog, when the provider is not file/catalog-backed. */
-async function sessionDefinition(
-	workspace: WorkspaceId,
-	provider: ProviderId,
-	model: ModelId,
-	ctx: Ctx<PiRoamPrincipal>,
-): Promise<Model<Api> | undefined> {
-	try {
-		const models = await ctx.get(SessionModels, { workspace, agents: "new" });
-		try {
-			return (await models.definition?.({ provider, model }, ctx)) as Model<Api> | undefined;
-		} finally {
-			models.release();
-		}
-	} catch {
-		return undefined;
-	}
 }
 
 /** The nearest Session defaults' model (null when they name none): the last not-hidden row of its things list. */
@@ -270,17 +256,19 @@ export async function authorize(
 }> {
 	const files = await fileProviders();
 	const entry = resolved.providerName === undefined ? undefined : files[resolved.providerName];
-	try {
-		// An unconfigured provider, or another plugin's kind, answers through its own contract.
-		const provider = await access.providers({ workspace, thing: providerThing }, ctx);
-		const authorized = await provider.authorize?.({}, ctx);
-		if (authorized === undefined) throw new Error("This model provider didn't authorize the request.");
-		return { auth: authorized.auth };
-	} catch (error) {
-		// A configured provider needs its definition revision, which the public contract does not expose. Only that
-		// refusal falls back to the owner's models.json; a credential or transport failure is never masked.
-		if (entry === undefined || !needsModelAuth(error)) throw error;
-	}
+	// People never receive the agents-only authorize tick: their configured file provider uses the fallback below.
+	// Unconfigured providers and agents use the provider's own contract.
+	if (ctx.principal?.kind !== "person" || entry === undefined)
+		try {
+			const provider = await access.providers({ workspace, thing: providerThing }, ctx);
+			const authorized = await provider.authorize?.({}, ctx);
+			if (authorized === undefined) throw new Error("This model provider didn't authorize the request.");
+			return { auth: authorized.auth };
+		} catch (error) {
+			// A configured provider needs its definition revision, which the public contract does not expose. Only that
+			// refusal falls back to the owner's models.json; a credential or transport failure is never masked.
+			if (entry === undefined || !needsModelAuth(error)) throw error;
+		}
 	if (entry !== undefined) {
 		const apiKey = await resolveKey(entry.apiKey);
 		const headers: Record<string, string> = { ...entry.headers };

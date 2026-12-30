@@ -168,17 +168,21 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			list: self.queries(
 				rows,
 				{
-					map: (row) => ({
-						link: row.link,
-						url: row.url,
-						note: row.note,
-						createdAt: row.createdAt,
-						archived: row.archived,
-						fetch: row.fetch,
-						summaries: row.summaries,
-						thread: row.thread,
-					}),
-					reads: ["link", "url", "note", "createdAt", "archived", "fetch", "summaries", "thread"],
+					map: (row) => {
+						const preferred = row.summaries.find((summary) => summary.preferred === 1) ?? row.summaries[0];
+						return {
+							link: row.link,
+							url: row.url,
+							note: row.note,
+							createdAt: row.createdAt,
+							archived: row.archived,
+							fetch: row.fetch,
+							summaries:
+								preferred === undefined ? [] : [{ ...preferred, markdown: preferred.markdown.slice(0, 320) }],
+							thread: [],
+						};
+					},
+					reads: ["link", "url", "note", "createdAt", "archived", "fetch", "summaries"],
 				},
 				{ all: (_args: Record<string, never>) => query(Rows).orderBy((row) => row.createdAt, "desc") },
 			),

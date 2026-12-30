@@ -65,6 +65,26 @@ describe("saving", () => {
 			);
 		}
 		await store.update({ link: newest, source: "Full detail source." }, context);
+		await store.appendSummary(
+			{
+				link: newest,
+				summary: { id: "list-summary", markdown: "x".repeat(20_000), promptVersion: 1, createdAt: 1 as never },
+			},
+			context,
+		);
+		await store.appendTurn(
+			{
+				link: newest,
+				turn: {
+					id: "list-turn",
+					question: "Question?",
+					answer: "Answer.",
+					status: "answered",
+					askedAt: 1 as never,
+				},
+			},
+			context,
+		);
 		const ann = await k.person("Ann");
 		await k.things.setOwner({ person: ann.person, owner: true }, context);
 		await k.host.root(
@@ -75,6 +95,8 @@ describe("saving", () => {
 					assert.equal(listed.value.rows.length, LINKS_MAX);
 					assert.equal(listed.value.moreAfter, true);
 					assert.equal(listed.value.rows[0]?.source, undefined);
+					assert.equal(listed.value.rows[0]?.summaries[0]?.markdown.length, 320);
+					assert.deepEqual(listed.value.rows[0]?.thread, []);
 					await listed.stop();
 				} finally {
 					inbox.release();
@@ -85,6 +107,8 @@ describe("saving", () => {
 		);
 		const detail = await store.links.one.page({ link: newest }, 1, context);
 		assert.equal(detail.items[0]?.source, "Full detail source.");
+		assert.equal(detail.items[0]?.summaries[0]?.markdown.length, 20_000);
+		assert.equal(detail.items[0]?.thread.length, 1);
 		store.release();
 	});
 });

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
 import { type Ctx, type PiRoamPrincipal, PluginError, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { type ModelId, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import type { ModelId, ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { authorize, fileProviders, type ProviderAccess, piConfigHome, resolveModel, textOf } from "../model.ts";
 
 it("caps completion text at the destination field's limit", () => {
@@ -42,11 +42,11 @@ it("resolves a file-backed model and uses its configured auth", async () => {
 			undefined,
 			{ provider, model, thinking: "medium" },
 			access,
-			{} as Ctx<PiRoamPrincipal>,
+			serverCtx,
 		);
 		assert.equal(resolved.definition.id, "chosen");
 		assert.equal(resolved.definition.baseUrl, "https://api.example/v1");
-		const authorized = await authorize(resolved, access, workspace, provider, {} as Ctx<PiRoamPrincipal>);
+		const authorized = await authorize(resolved, access, workspace, provider, serverCtx);
 		assert.equal(authorized.auth.apiKey, "file-key");
 		assert.equal(authorized.auth.baseUrl, "https://api.example/v1");
 	});
@@ -61,33 +61,52 @@ it("uses provider-contract auth before a file credential when the contract allow
 			definition: { id: model } as never,
 			providerName: "openai",
 		};
-		const authorized = await authorize(resolved, access, workspace, provider, {} as Ctx<PiRoamPrincipal>);
+		const authorized = await authorize(resolved, access, workspace, provider, serverCtx);
 		assert.equal(authorized.auth.apiKey, "contract-key");
 	});
 });
 
-it("resolves another plugin's provider through SessionModels and its authorize contract", async () => {
+it("resolves another plugin's provider through the definition registry and its authorize contract", async () => {
 	await withConfig(async () => {
 		const definition = { id: "chosen", provider: "custom", api: "openai-completions" };
-		const ctx = {
-			get: async (Type: unknown) => {
-				assert.equal(Type, SessionModels);
-				return {
-					definition: async () => definition,
-					release: () => {},
-				};
-			},
-		} as unknown as Ctx<PiRoamPrincipal>;
 		let authorizeArgs: unknown;
-		const access = accessFor("acme.models.provider", "custom", async (args) => {
-			authorizeArgs = args;
-			return { auth: { apiKey: "contract-key" } };
-		});
-		const resolved = await resolveModel(workspace, undefined, { provider, model, thinking: "medium" }, access, ctx);
+		const access = accessFor(
+			"acme.models.provider",
+			"custom",
+			async (args) => {
+				authorizeArgs = args;
+				return { auth: { apiKey: "contract-key" } };
+			},
+			definition,
+		);
+		const resolved = await resolveModel(
+			workspace,
+			undefined,
+			{ provider, model, thinking: "medium" },
+			access,
+			serverCtx,
+		);
 		assert.equal(resolved.definition, definition);
-		const authorized = await authorize(resolved, access, workspace, provider, ctx);
+		const authorized = await authorize(resolved, access, workspace, provider, serverCtx);
 		assert.deepEqual(authorizeArgs, {});
 		assert.equal(authorized.auth.apiKey, "contract-key");
+	});
+});
+
+it("uses configured file auth for a person who has no provider authorize tick", async () => {
+	await withConfig(async (config) => {
+		await writeModels(config, "default", { openai: { apiKey: "file-key" } });
+		const access = accessFor("pi.providers.openai", "openai", async () => {
+			throw new Error("A person's provider contract must not be called for model-bound auth");
+		});
+		const resolved = {
+			choice: { provider, model, thinking: "medium" as const },
+			definition: { id: model } as never,
+			providerName: "openai",
+		};
+		const personCtx = { principal: { kind: "person" } } as Ctx<PiRoamPrincipal>;
+		const authorized = await authorize(resolved, access, workspace, provider, personCtx);
+		assert.equal(authorized.auth.apiKey, "file-key");
 	});
 });
 
@@ -102,15 +121,18 @@ it("refuses duplicate provider keys instead of merging them nondeterministically
 const workspace = "ws-test" as WorkspaceId;
 const provider = "provider-1" as ProviderId;
 const model = "chosen" as ModelId;
+const serverCtx = { principal: { kind: "server" } } as Ctx<PiRoamPrincipal>;
 
 function accessFor(
 	kind: string,
 	name: string,
 	onAuthorize?: (args: unknown) => Promise<{ auth: { apiKey: string } }>,
+	definition?: unknown,
 ): ProviderAccess {
 	return {
 		things: { answerOf: async () => ({ kind, name }) } as never,
 		providers: (async () => ({ authorize: onAuthorize ?? (async () => ({ auth: {} })) })) as never,
+		definitions: new Map([[kind, { value: { kind, definition: async () => definition } as never }]]),
 	};
 }
 
