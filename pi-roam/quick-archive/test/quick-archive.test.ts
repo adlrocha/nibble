@@ -144,15 +144,21 @@ it("archives a pinned session, and leaves it for its parent while it is open", a
 	assert.deepEqual(browser.errors, []);
 });
 
-it("is reached by Tab from the row, before ⋯", async () => {
+it("is reached by Tab from the row, before ⋯, and hands the focus on once it archived", async () => {
 	const at = await world();
 	const { browser } = at.page;
 	await open(at, at.team, at.session);
 	await browser.evaluate(`document.querySelector(${JSON.stringify(rowOf(at.session))}).focus()`);
 	await browser.wait(exists(iconOf(at.session)));
-	const tab = async () => {
+	const tab = async (modifiers = 0) => {
 		for (const type of ["keyDown", "keyUp"])
-			await browser.call("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
+			await browser.call("Input.dispatchKeyEvent", {
+				type,
+				key: "Tab",
+				code: "Tab",
+				windowsVirtualKeyCode: 9,
+				modifiers,
+			});
 	};
 	const focused = (selector: string) =>
 		browser.evaluate(`document.activeElement?.matches(${JSON.stringify(selector)})`);
@@ -160,6 +166,14 @@ it("is reached by Tab from the row, before ⋯", async () => {
 	assert.equal(await focused(iconOf(at.session)), true);
 	await tab();
 	assert.equal(await focused("[data-coding-more]"), true);
+	const shift = 8;
+	await tab(shift);
+	assert.equal(await focused(iconOf(at.session)), true);
+	await browser.enter();
+	await browser.wait(`!(${exists(rowOf(at.session))})`);
+	await browser.settled(rowOf(at.other));
+	assert.equal(await focused(rowOf(at.other)), true, "the next row has the focus");
+	assert.equal(await at.archived(at.session), true);
 	assert.deepEqual(browser.errors, []);
 });
 

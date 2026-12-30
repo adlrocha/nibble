@@ -20,4 +20,5 @@ npm install --ignore-scripts
 npm run format
 npm run check
 npm test
+npm run test:page
 ```
