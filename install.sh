@@ -497,8 +497,11 @@ fi
 # Install the CLI before install_roam_plugin: that step returns early when the CLI is absent.
 if [ "$RUN_PI_ROAM" = true ]; then
     step "Setting up Pi Roam and its plugins"
-    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR" \
-        || warn "The Pi Roam plugins were not installed; run scripts/install-pi-roam.sh to try again"
+    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR" || {
+        warn "The Pi Roam plugins were not installed; run scripts/install-pi-roam.sh to try again"
+        # A plugin may be there in part: the running server keeps what it has.
+        ROAM_SYNC_FAILED=1
+    }
 else
     ok "Pi Roam install skipped (--no-pi-roam)"
 fi
@@ -540,7 +543,7 @@ install_roam_plugin() {
             warn "Could not link nibble's skills to ~/.config/pi/skills"
         fi
     fi
-    if pi-roam status &>/dev/null; then
+    if [ "${ROAM_SYNC_FAILED:-0}" != 1 ] && pi-roam status &>/dev/null; then
         if pi-roam apply >/dev/null; then
             ok "pi roam: plugin applied to the running server"
         else

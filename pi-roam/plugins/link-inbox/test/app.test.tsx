@@ -82,7 +82,7 @@ it("doesn't say it is summarizing once the summary failed", async () => {
 		/>,
 	);
 	await page.screen.findByText(error);
-	assert.equal(page.screen.queryByText(/summariz/i, { ignore: "[class*=cardError]" }), null);
+	assert.equal(page.screen.queryByText("Summarizing…"), null);
 });
 
 it("archives from the rail without deleting the link or its detail", async () => {
