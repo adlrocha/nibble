@@ -52,11 +52,12 @@ import {
 	ClaudeSettings,
 	definitionOf,
 	FIRST_SETTINGS,
+	FirstClaudeSession,
 	OldClaudeSession,
 	SETTINGS_ENV,
 } from "./claude-contract.ts";
 import { ClaudeMirror, mirrorServices } from "./claude-mirror.ts";
-import { ClaudeStore, serveClaudeStore } from "./claude-store.ts";
+import { ClaudeStore, FirstClaudeStore, serveClaudeStore } from "./claude-store.ts";
 import { nibblePlugin } from "./plugin.ts";
 
 const LOOK_MS = 3_000;
@@ -103,7 +104,8 @@ export function serveClaude(
 	serveLinks(host, mirror);
 	serveNewChats(host);
 	serveProvider(host);
-	// The old dashboard's entries go; the native sessions they stood for come back as chats.
+	// The old dashboards' entries go; the native sessions they stood for come back as chats.
+	thingServer(host, FirstClaudeSession, { implement: () => ({}) });
 	thingServer(host, OldClaudeSession, { implement: () => ({}) });
 	facet.contribute(ModelDefinitions, [
 		{ kind: ClaudeProvider.name, definition: async (_thing, model) => definitionOf(model) },
@@ -117,10 +119,11 @@ export function serveClaude(
 			const made = { workspace: pi, name: CLAUDE_NAME, input: {}, by: BY, key: claudeKeyIn(pi) };
 			const { thing } = await makeThing(things, ClaudeProvider, made, ctx);
 			const rows = await ctx.get(Rows, { thing });
-			for (const old of (await store.old.all.page({}, 10_000, ctx)).items) {
-				await things.remove({ thing: old.thing }, ctx);
-				await store.forgetOld(old, ctx);
-			}
+			for (const kept of [await ctx.get(FirstClaudeStore, {}), store])
+				for (const old of (await kept.old.all.page({}, 10_000, ctx)).items) {
+					await things.remove({ thing: old.thing }, ctx);
+					await kept.forgetOld(old, ctx);
+				}
 			const models = await ctx.get(SessionModels, { workspace: pi, agents: "new" });
 			for (;;) {
 				try {

@@ -47,6 +47,13 @@ export const ClaudeStore = nibblePlugin.local("claude-store-v2", {
 	},
 });
 
+/** What the first dashboard kept, under a name of its own. */
+export const FirstClaudeStore = nibblePlugin.local("claude-store", {
+	version: 2,
+	params: {},
+	members: { old: queries(OldEntry, { all: obj({}) }), forgetOld: method(OldEntry) },
+});
+
 const Links = nibblePlugin.table("claude-links", {
 	version: 1,
 	columns: {
@@ -71,6 +78,12 @@ const OldSessions = nibblePlugin.table("claude-sessions-v2", {
 	key: ["thing"],
 	indexes: { by_session: ["sessionId"] },
 });
+const FirstSessions = nibblePlugin.table("claude-sessions", {
+	version: 1,
+	columns: { thing: OldClaudeSessionId, sessionId: str() },
+	key: ["thing"],
+	indexes: { by_session: ["sessionId"] },
+});
 const OldArchive = nibblePlugin.table("claude-archive-v2", {
 	version: 1,
 	columns: { sessionId: str(), name: str(), cwd: str(), startedAt: int(), state: str() },
@@ -78,6 +91,21 @@ const OldArchive = nibblePlugin.table("claude-archive-v2", {
 });
 
 export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
+	host.serve(FirstClaudeStore, (_params, self) => {
+		const old = self.table(FirstSessions);
+		return {
+			old: self.queries(
+				old,
+				{ map: (row) => ({ ...row }), reads: ["thing", "sessionId"] },
+				{ all: (_args: Record<string, never>) => query(FirstSessions) },
+			),
+			forgetOld: ({ thing }, ctx) =>
+				self.tx(async (tx) => {
+					tx.delete(old, { thing });
+					return null;
+				}, ctx),
+		};
+	});
 	host.serve(ClaudeStore, (_params, self) => {
 		const links = self.table(Links);
 		const old = self.table(OldSessions);
