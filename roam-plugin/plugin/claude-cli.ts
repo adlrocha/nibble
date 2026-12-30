@@ -123,9 +123,7 @@ export class ClaudeCli {
 	#withPrompt(args: readonly string[], prompt: string, cwd: string): Promise<string> {
 		if (Buffer.byteLength(prompt) > ARGUMENT_MAX)
 			throw new Error("This message is too long to start Claude Code with. Put it in a file and name the file.");
-		return this.#run([...args, "--", prompt], cwd).catch((error: unknown) => {
-			throw error instanceof Error && isRefusal(error.message) ? new FolderRefused(error.message) : error;
-		});
+		return this.#run([...args, "--", prompt], cwd);
 	}
 
 	async #run(args: readonly string[], cwd?: string): Promise<string> {
@@ -136,12 +134,19 @@ export class ClaudeCli {
 		return parseRoster(await this.#run(["agents", "--json", "--all"]));
 	}
 
-	/** Starts a background session; its short id. */
+	/** Starts a background session; its short id. Fails with `FolderRefused` where Claude doesn't work in `cwd`. */
 	async start(cwd: string, prompt: string, choice: ClaudeChoice): Promise<string> {
-		return startedId(await this.#withPrompt(["--bg", ...choiceArgs(choice)], prompt, cwd));
+		try {
+			return startedId(await this.#withPrompt(["--bg", ...choiceArgs(choice)], prompt, cwd));
+		} catch (error) {
+			throw error instanceof Error && isRefusal(error.message) ? new FolderRefused(error.message) : error;
+		}
 	}
 
-	/** Goes on with a session that has no process; its short id, another one where Claude had to start a copy. */
+	/**
+	 * Goes on with a session that has no process. It belongs to its folder: where Claude refuses that one, its own words
+	 * say what to do, and another folder wouldn't help. Its short id, another one where Claude had to start a copy.
+	 */
 	async resume(sessionId: string, cwd: string, prompt: string, choice: ClaudeChoice): Promise<string> {
 		return startedId(await this.#withPrompt(["--bg", "--resume", sessionId, ...choiceArgs(choice)], prompt, cwd));
 	}

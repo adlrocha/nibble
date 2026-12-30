@@ -23,7 +23,7 @@ import {
 } from "./claude-pi.ts";
 
 const choose = async (answer: string) => reply((await asked()).request, { allow: true, note: "", answers: [answer] });
-const cwds = () => natives().map((row) => realpathSync((row as unknown as { cwd: string }).cwd));
+const cwds = () => natives().map((row) => realpathSync(row.cwd));
 
 it("asks where to work instead of failing in the home folder, and goes on there", async () => {
 	native("--bg", "--", "say earlier");
@@ -84,4 +84,16 @@ it("ends with what to do when nobody chooses, and asks at the next message", asy
 	await eventually("the question is gone", async () => (await pending()).length === 0);
 	assert.equal(natives().length, 0);
 	assert.ok(calls().every(([first]) => first === "--bg"));
+});
+
+it("says what Claude says where a session's own folder is refused later: another one wouldn't help", async () => {
+	const session = await chat();
+	await send(session, "say one");
+	await said(session, "one");
+	native("stop", natives()[0]!.id);
+	writeFileSync(join(folder, ".untrusted"), "");
+	await send(session, "say two");
+	const view = await viewOf(session, (now) => errorsIn(now).length > 0, "the reason");
+	assert.match(errorsIn(view)[0]!, /accept the trust prompt/);
+	assert.equal((await pending()).length, 0);
 });

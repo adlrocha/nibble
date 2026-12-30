@@ -1,5 +1,6 @@
 // The step tool: a tool call of Claude's as a call of Pi's. Claude makes it with its own tools; this waits for what came
-// of it, and asks people what Claude asks before it goes on. Only Claude's provider makes these calls.
+// of it, and asks people what Claude asks before it goes on. Only Claude's provider makes these calls,
+// and one of its own: where to work, asked before Claude starts.
 import {
 	BACKGROUND_CONTEXT,
 	type Context,
@@ -93,7 +94,8 @@ export function claudeStepTool(
 	return defineTool({
 		name: STEP_TOOL,
 		direct: true,
-		description: "A step of Claude Code, which answers here. Only Claude Code makes these calls.",
+		description:
+			"A step of Claude Code, or the question where it should work. Only the Claude Code provider makes these calls.",
 		parameters: obj({ step: str(), tool: str(), title: str(), kind: str(), file: str() }),
 		structuredOutputSchema: str(),
 		execute: async ({ step, tool }, api, context) => {

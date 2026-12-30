@@ -111,7 +111,7 @@ const offered = () =>
 
 export const native = (...args: string[]) =>
 	execFileSync(FAKE, args, { cwd: folder, encoding: "utf8", env: process.env });
-export const natives = (): { id: string; sessionId: string; pid?: number; state?: string }[] => {
+export const natives = (): { id: string; sessionId: string; cwd: string; pid?: number; state?: string }[] => {
 	const path = join(home, "fake", "sessions");
 	if (!existsSync(path)) return [];
 	return readdirSync(path)
