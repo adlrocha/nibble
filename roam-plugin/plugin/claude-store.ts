@@ -17,15 +17,14 @@ import {
 	union,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { ClaudeLink, NewChat, OldClaudeSessionId } from "./claude-contract.ts";
+import { ClaudeLink, NewChat } from "./claude-contract.ts";
 import { nibblePlugin } from "./plugin.ts";
 
 /** More native sessions than anyone keeps. */
 const ALL = 10_000;
-const OldEntry = obj({ thing: OldClaudeSessionId, sessionId: str() });
 
 export const ClaudeStore = nibblePlugin.local("claude-store-v2", {
-	version: 3,
+	version: 4,
 	params: {},
 	members: {
 		links: queries(ClaudeLink, {
@@ -40,18 +39,9 @@ export const ClaudeStore = nibblePlugin.local("claude-store-v2", {
 		fresh: arr(NewChat),
 		bring: method(NewChat),
 		marked: method(obj({ workspace: WorkspaceId })),
-		old: queries(OldEntry, { all: obj({}) }),
-		forgetOld: method(OldEntry),
 		/** Native sessions the old dashboard had archived. */
 		oldArchived: queries(obj({ sessionId: str() }), { all: obj({}) }),
 	},
-});
-
-/** What the first dashboard kept, under a name of its own. */
-export const FirstClaudeStore = nibblePlugin.local("claude-store", {
-	version: 2,
-	params: {},
-	members: { old: queries(OldEntry, { all: obj({}) }), forgetOld: method(OldEntry) },
 });
 
 const Links = nibblePlugin.table("claude-links", {
@@ -72,18 +62,6 @@ const NewChats = nibblePlugin.table("claude-new-chats", {
 	columns: { workspace: WorkspaceId, at: int() },
 	key: ["workspace"],
 });
-const OldSessions = nibblePlugin.table("claude-sessions-v2", {
-	version: 1,
-	columns: { thing: OldClaudeSessionId, sessionId: str() },
-	key: ["thing"],
-	indexes: { by_session: ["sessionId"] },
-});
-const FirstSessions = nibblePlugin.table("claude-sessions", {
-	version: 1,
-	columns: { thing: OldClaudeSessionId, sessionId: str() },
-	key: ["thing"],
-	indexes: { by_session: ["sessionId"] },
-});
 const OldArchive = nibblePlugin.table("claude-archive-v2", {
 	version: 1,
 	columns: { sessionId: str(), name: str(), cwd: str(), startedAt: int(), state: str() },
@@ -91,24 +69,8 @@ const OldArchive = nibblePlugin.table("claude-archive-v2", {
 });
 
 export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
-	host.serve(FirstClaudeStore, (_params, self) => {
-		const old = self.table(FirstSessions);
-		return {
-			old: self.queries(
-				old,
-				{ map: (row) => ({ ...row }), reads: ["thing", "sessionId"] },
-				{ all: (_args: Record<string, never>) => query(FirstSessions) },
-			),
-			forgetOld: ({ thing }, ctx) =>
-				self.tx(async (tx) => {
-					tx.delete(old, { thing });
-					return null;
-				}, ctx),
-		};
-	});
 	host.serve(ClaudeStore, (_params, self) => {
 		const links = self.table(Links);
-		const old = self.table(OldSessions);
 		const newChats = self.table(NewChats);
 		const archive = self.table(OldArchive);
 		const implementation: Implementation<typeof ClaudeStore, Ctx<PiRoamPrincipal>> = {
@@ -150,16 +112,6 @@ export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
 					return null;
 				}, ctx);
 			},
-			old: self.queries(
-				old,
-				{ map: (row) => ({ ...row }), reads: ["thing", "sessionId"] },
-				{ all: (_args: Record<string, never>) => query(OldSessions) },
-			),
-			forgetOld: ({ thing }, ctx) =>
-				self.tx(async (tx) => {
-					tx.delete(old, { thing });
-					return null;
-				}, ctx),
 			oldArchived: self.queries(
 				archive,
 				{ map: ({ sessionId }) => ({ sessionId }), reads: ["sessionId"] },
