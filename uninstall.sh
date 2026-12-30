@@ -210,7 +210,7 @@ remove_roam_plugin() {
     local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin name plugin_dir removed=false
     local self_dir="${SELF_DIR:-${REPO_DIR:-}}"
     [ "$(uname -s)" != Darwin ] || config_dir="$HOME/.config/pi"
-    local names=(nibble-sessions)
+    local names=(nibble-sessions chat-unread)
     if [ -n "$self_dir" ]; then
         for plugin_dir in "$self_dir/pi-roam/plugins/"*/; do
             [ -d "$plugin_dir" ] || continue
