@@ -11,9 +11,11 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import {
 	type Api,
+	BACKGROUND_CONTEXT,
 	type Ctx,
 	callerKeyOf,
 	type Model,
+	type NativeWatchable,
 	type PiRoamPrincipal,
 	PluginError,
 	type Reference,
@@ -37,7 +39,10 @@ export type Providers = ReturnType<typeof thingAs<typeof ModelProvider>>;
 export type ProviderAccess = {
 	readonly providers: Providers;
 	readonly things: Reference<typeof Things>;
-	readonly definitions: ReadonlyMap<string, { readonly value: ModelDefinitionSource }>;
+	readonly definitions: () => Pick<
+		NativeWatchable<ReadonlyMap<string, { readonly value: ModelDefinitionSource }>>,
+		"value"
+	>;
 };
 
 /** The model a request should use, resolved: `requested` (a per-call override) or the inbox/session defaults. */
@@ -111,8 +116,9 @@ export async function resolveModel(
 	// Another plugin's provider kind has no file/catalog mapping here: its server-side definition registry has it,
 	// without a person/worker tick or a session list's presence and completeness timing.
 	if (definition === undefined)
-		definition = (await access.definitions
-			.get(info.kind)
+		definition = (await access
+			.definitions()
+			.value.get(info.kind)
 			?.value.definition(choice.provider as ProviderId, choice.model, ctx)) as Model<Api> | undefined;
 	if (definition === undefined)
 		throw new Error(`The provider doesn't offer the model ${choice.model} (pick another in Settings).`);
@@ -256,19 +262,19 @@ export async function authorize(
 }> {
 	const files = await fileProviders();
 	const entry = resolved.providerName === undefined ? undefined : files[resolved.providerName];
-	// People never receive the agents-only authorize tick: their configured file provider uses the fallback below.
-	// Unconfigured providers and agents use the provider's own contract.
-	if (ctx.principal?.kind !== "person" || entry === undefined)
-		try {
-			const provider = await access.providers({ workspace, thing: providerThing }, ctx);
-			const authorized = await provider.authorize?.({}, ctx);
-			if (authorized === undefined) throw new Error("This model provider didn't authorize the request.");
-			return { auth: authorized.auth };
-		} catch (error) {
-			// A configured provider needs its definition revision, which the public contract does not expose. Only that
-			// refusal falls back to the owner's models.json; a credential or transport failure is never masked.
-			if (entry === undefined || !needsModelAuth(error)) throw error;
-		}
+	// A person has no agents-only authorize tick: the trusted server authorizes for their call, as for the automatic
+	// pipeline. The key is used here only and never reaches the answer, an error or a log.
+	const as = ctx.principal?.kind === "person" ? (BACKGROUND_CONTEXT as Ctx<PiRoamPrincipal>) : ctx;
+	try {
+		const provider = await access.providers({ workspace, thing: providerThing }, as);
+		const authorized = await provider.authorize?.({}, as);
+		if (authorized === undefined) throw new Error("This model provider didn't authorize the request.");
+		return { auth: authorized.auth };
+	} catch (error) {
+		// A configured provider needs its definition revision, which the public contract does not expose. Only that
+		// refusal falls back to the owner's models.json; a credential or transport failure is never masked.
+		if (entry === undefined || !needsModelAuth(error)) throw error;
+	}
 	if (entry !== undefined) {
 		const apiKey = await resolveKey(entry.apiKey);
 		const headers: Record<string, string> = { ...entry.headers };

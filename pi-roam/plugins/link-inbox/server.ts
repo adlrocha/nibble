@@ -74,7 +74,7 @@ export default defineFacet((host) => {
 			const access = {
 				providers: thingAs(self, ModelProvider),
 				things: self.get(Things, {}),
-				definitions: self.registry(ModelDefinitions).value,
+				definitions: () => self.registry(ModelDefinitions),
 			};
 			const row = self.liveQuery(store.links.one, { link: thing }, { first: 1 });
 			return {
@@ -229,7 +229,7 @@ function servePipeline(host: FacetHost<PiRoamPrincipal>): void {
 		const access = {
 			providers: thingAs(self, ModelProvider),
 			things: self.get(Things, {}),
-			definitions: self.registry(ModelDefinitions).value,
+			definitions: () => self.registry(ModelDefinitions),
 		};
 		const job = self.job(PipelineJob, {
 			run: async ({ link, fullThread, run }, ctx) => {
@@ -330,6 +330,20 @@ function serveInbox(host: FacetHost<PiRoamPrincipal>): void {
 			const links = self.list("links", [[store.list.all, {}]], { first: LINKS_MAX });
 			return {
 				links: links.value,
+				search: async ({ query }, ctx) => {
+					const rows = (await store.links.all.page({}, LINKS_MAX, ctx)).items;
+					const words = query.toLowerCase();
+					return rows
+						.filter(
+							(row) =>
+								row.url.toLowerCase().includes(words) ||
+								(row.note ?? "").toLowerCase().includes(words) ||
+								(row.fetch.title ?? "").toLowerCase().includes(words) ||
+								(row.fetch.author ?? "").toLowerCase().includes(words) ||
+								row.summaries.some((summary) => summary.markdown.toLowerCase().includes(words)),
+						)
+						.map((row) => row.link as LinkId);
+				},
 				add: async ({ url, note }, ctx) => {
 					await assertPublicUrl(url);
 					const workspace = await things.pi({}, ctx);

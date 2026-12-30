@@ -21,6 +21,7 @@ export const messages = linkInboxPlugin.messages({
 		emptyInbox: "No links yet. Paste a link above to save the first one.",
 		emptyArchived: "No archived links.",
 		noResults: "No links match your search.",
+		searching: "Searching…",
 		search: "Search links",
 		fetching: "Fetching content…",
 		fetchFailed: "Couldn't fetch this link.",

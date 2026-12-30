@@ -5,7 +5,13 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import { type Ctx, type PiRoamPrincipal, PluginError, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT,
+	type Ctx,
+	type PiRoamPrincipal,
+	PluginError,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import type { ModelId, ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { authorize, fileProviders, type ProviderAccess, piConfigHome, resolveModel, textOf } from "../model.ts";
 
@@ -97,7 +103,7 @@ it("uses configured file auth for a person who has no provider authorize tick", 
 	await withConfig(async (config) => {
 		await writeModels(config, "default", { openai: { apiKey: "file-key" } });
 		const access = accessFor("pi.providers.openai", "openai", async () => {
-			throw new Error("A person's provider contract must not be called for model-bound auth");
+			throw new PluginError("pi.providers.needs-model", "Model-bound auth.");
 		});
 		const resolved = {
 			choice: { provider, model, thinking: "medium" as const },
@@ -107,6 +113,25 @@ it("uses configured file auth for a person who has no provider authorize tick", 
 		const personCtx = { principal: { kind: "person" } } as Ctx<PiRoamPrincipal>;
 		const authorized = await authorize(resolved, access, workspace, provider, personCtx);
 		assert.equal(authorized.auth.apiKey, "file-key");
+	});
+});
+
+it("authorizes a person's unconfigured provider through the server background", async () => {
+	await withConfig(async () => {
+		let authorizedAs: unknown;
+		const access = accessFor("acme.models.provider", "custom", async (_args, callCtx) => {
+			authorizedAs = callCtx;
+			return { auth: { apiKey: "contract-key" } };
+		});
+		const resolved = {
+			choice: { provider, model, thinking: "medium" as const },
+			definition: { id: model } as never,
+			providerName: "custom",
+		};
+		const personCtx = { principal: { kind: "person" } } as Ctx<PiRoamPrincipal>;
+		const authorized = await authorize(resolved, access, workspace, provider, personCtx);
+		assert.equal(authorized.auth.apiKey, "contract-key");
+		assert.equal(authorizedAs, BACKGROUND_CONTEXT);
 	});
 });
 
@@ -126,13 +151,17 @@ const serverCtx = { principal: { kind: "server" } } as Ctx<PiRoamPrincipal>;
 function accessFor(
 	kind: string,
 	name: string,
-	onAuthorize?: (args: unknown) => Promise<{ auth: { apiKey: string } }>,
+	onAuthorize?: (args: unknown, callCtx: unknown) => Promise<{ auth: { apiKey: string } }>,
 	definition?: unknown,
 ): ProviderAccess {
 	return {
 		things: { answerOf: async () => ({ kind, name }) } as never,
-		providers: (async () => ({ authorize: onAuthorize ?? (async () => ({ auth: {} })) })) as never,
-		definitions: new Map([[kind, { value: { kind, definition: async () => definition } as never }]]),
+		providers: (async (_at: unknown, callCtx: unknown) => ({
+			authorize: async (args: unknown) => (onAuthorize === undefined ? { auth: {} } : onAuthorize(args, callCtx)),
+		})) as never,
+		definitions: () => ({
+			value: new Map([[kind, { value: { kind, definition: async () => definition } as never }]]),
+		}),
 	};
 }
 

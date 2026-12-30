@@ -187,7 +187,7 @@ Be faithful to the source; never invent facts it doesn't contain. If the content
 
 /** The app-facing inbox object: every link, newest first, and saving a new one. Owner-only on the page. */
 export const Inbox = linkInboxPlugin.remote("inbox", {
-	version: 1,
+	version: 2,
 	params: {},
 	hostAddress: () => Server(),
 	admission: obj({}),
@@ -195,5 +195,7 @@ export const Inbox = linkInboxPlugin.remote("inbox", {
 	methods: {
 		/** Saves a link (the pipeline fetches and summarizes it); answers its thing id. */
 		add: method(obj({ url: LinkUrl, note: opt(str({ max: NOTE_MAX })) }), obj({ link: LinkId })),
+		/** Finds link ids by their URL, note, fetched metadata and every full summary, without shipping those rows. */
+		search: method(obj({ query: str({ max: 200 }) }), arr(LinkId)),
 	},
 });

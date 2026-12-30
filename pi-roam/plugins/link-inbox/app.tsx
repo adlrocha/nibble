@@ -16,7 +16,7 @@ import {
 	useHeld,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import styles from "./app.module.css";
 import { Inbox, type LinkId, LinkKind, type LinkRow } from "./contract.ts";
 import { LinkDetail } from "./detail.tsx";
@@ -40,6 +40,24 @@ function InboxList({ archived, route }: { readonly archived: boolean; readonly r
 	const { t } = useMessages(messages);
 	const hold = useHeld(Inbox, {}, ["links"]);
 	const [search, setSearch] = useState("");
+	const [matches, setMatches] = useState<readonly string[]>();
+	const inbox = hold.kind === "ready" ? hold.held : undefined;
+	const action = useAction(inbox);
+	useEffect(() => {
+		const query = search.trim();
+		if (query.length === 0 || inbox === undefined) {
+			setMatches(undefined);
+			return;
+		}
+		let current = true;
+		void action.overlap(async (ctx) => {
+			const found = await inbox.plain.search({ query }, ctx);
+			if (current) setMatches(found);
+		});
+		return () => {
+			current = false;
+		};
+	}, [inbox, action, search]);
 	if (hold.kind === "loading") return <Text>…</Text>;
 	if (hold.kind !== "ready") return <ErrorLine text={hold.kind === "failed" ? hold.error : hold.why} />;
 	const rows = hold.held.data.links.rows;
@@ -47,14 +65,7 @@ function InboxList({ archived, route }: { readonly archived: boolean; readonly r
 	const shown = rows.filter((row) => {
 		if ((row.archived === 1) !== archived) return false;
 		if (search.trim().length === 0) return true;
-		const words = search.toLowerCase();
-		return (
-			row.url.toLowerCase().includes(words) ||
-			(row.note ?? "").toLowerCase().includes(words) ||
-			(row.fetch.title ?? "").toLowerCase().includes(words) ||
-			(row.fetch.author ?? "").toLowerCase().includes(words) ||
-			row.summaries.some((summary) => summary.markdown.toLowerCase().includes(words))
-		);
+		return matches?.some((link) => link === row.link) === true;
 	});
 	return (
 		<>
@@ -75,6 +86,7 @@ function InboxList({ archived, route }: { readonly archived: boolean; readonly r
 					</div>
 					{archived && rows.some((row) => row.archived === 1) && <DeleteArchived />}
 				</div>
+				<ErrorLine text={action.error} />
 			</header>
 			<div className={styles.scroll}>
 				{shown.length === 0 ? (
@@ -82,8 +94,10 @@ function InboxList({ archived, route }: { readonly archived: boolean; readonly r
 						<Text>
 							{rows.length === 0 && !archived
 								? t("emptyInbox")
-								: search.length > 0
-									? t("noResults")
+								: search.trim().length > 0
+									? action.pending
+										? t("searching")
+										: t("noResults")
 									: t("emptyArchived")}
 						</Text>
 					</div>

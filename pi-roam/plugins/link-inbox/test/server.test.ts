@@ -68,7 +68,25 @@ describe("saving", () => {
 		await store.appendSummary(
 			{
 				link: newest,
-				summary: { id: "list-summary", markdown: "x".repeat(20_000), promptVersion: 1, createdAt: 1 as never },
+				summary: {
+					id: "list-summary",
+					markdown: "x".repeat(20_000),
+					promptVersion: 1,
+					createdAt: 1 as never,
+					preferred: 1,
+				},
+			},
+			context,
+		);
+		await store.appendSummary(
+			{
+				link: newest,
+				summary: {
+					id: "other-summary",
+					markdown: "A different summary with a full needle beyond the preview.",
+					promptVersion: 1,
+					createdAt: 2 as never,
+				},
 			},
 			context,
 		);
@@ -98,6 +116,7 @@ describe("saving", () => {
 					assert.equal(listed.value.rows[0]?.summaries[0]?.markdown.length, 320);
 					assert.deepEqual(listed.value.rows[0]?.thread, []);
 					await listed.stop();
+					assert.deepEqual(await inbox.search({ query: "full needle" }, ctx), [newest]);
 				} finally {
 					inbox.release();
 				}
@@ -107,7 +126,10 @@ describe("saving", () => {
 		);
 		const detail = await store.links.one.page({ link: newest }, 1, context);
 		assert.equal(detail.items[0]?.source, "Full detail source.");
-		assert.equal(detail.items[0]?.summaries[0]?.markdown.length, 20_000);
+		assert.equal(
+			detail.items[0]?.summaries.find((summary) => summary.id === "list-summary")?.markdown.length,
+			20_000,
+		);
 		assert.equal(detail.items[0]?.thread.length, 1);
 		store.release();
 	});
