@@ -24,8 +24,8 @@ import type { EntryRecord } from "@earendil-works/pi-roam/v1/worker";
 import { NibbleCatalog, SessionImporter } from "../plugin/recovery-contract.ts";
 
 const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
-const UNREAD_SOURCE = fileURLToPath(new URL("../../pi-roam/chat-unread/plugin/", import.meta.url));
-const NIBBLE = process.env.NIBBLE_BIN ?? fileURLToPath(new URL("../../target/debug/nibble", import.meta.url));
+const UNREAD_SOURCE = fileURLToPath(new URL("../../chat-unread/plugin/", import.meta.url));
+const NIBBLE = process.env.NIBBLE_BIN ?? fileURLToPath(new URL("../../../target/debug/nibble", import.meta.url));
 const realHome = process.env.HOME;
 const realBinary = process.env.NIBBLE_BIN;
 let home: string;

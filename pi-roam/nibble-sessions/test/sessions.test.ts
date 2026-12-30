@@ -19,8 +19,8 @@ import {
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-roam/v1/worker";
 
 const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
-const NIBBLE = process.env.NIBBLE_BIN ?? fileURLToPath(new URL("../../target/debug/nibble", import.meta.url));
-const UNREAD_SOURCE = fileURLToPath(new URL("../../pi-roam/chat-unread/plugin/", import.meta.url));
+const NIBBLE = process.env.NIBBLE_BIN ?? fileURLToPath(new URL("../../../target/debug/nibble", import.meta.url));
+const UNREAD_SOURCE = fileURLToPath(new URL("../../chat-unread/plugin/", import.meta.url));
 const realHome = process.env.HOME;
 
 let home: string;

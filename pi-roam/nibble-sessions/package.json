@@ -1,5 +1,5 @@
 {
-	"name": "nibble-roam-plugin",
+	"name": "nibble-sessions",
 	"version": "0.1.0",
 	"private": true,
 	"description": "Nibble history and Claude Code sessions as Pi Roam chats.",

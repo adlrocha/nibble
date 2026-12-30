@@ -10,7 +10,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type Browser, DESKTOP, openPage, owner } from "@earendil-works/pi-roam/v1/testing";
 
 const PLUGIN = fileURLToPath(new URL("../plugin/", import.meta.url));
-const NIBBLE = process.env.NIBBLE_BIN ?? fileURLToPath(new URL("../../target/debug/nibble", import.meta.url));
+const NIBBLE = process.env.NIBBLE_BIN ?? fileURLToPath(new URL("../../../target/debug/nibble", import.meta.url));
 const button = (words: string) =>
 	`[...document.querySelectorAll("button, a")].find((one) => (one.textContent + (one.getAttribute("aria-label") ?? "")).includes(${JSON.stringify(words)}))`;
 

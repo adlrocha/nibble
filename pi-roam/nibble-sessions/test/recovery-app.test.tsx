@@ -1,4 +1,4 @@
-// roam-test: plugins ./plugin ../pi-roam/chat-unread
+// roam-test: plugins ./plugin ../chat-unread
 // The global history app in a real browser: its search interface stays usable when the catalog fails.
 import assert from "node:assert/strict";
 import { it } from "node:test";

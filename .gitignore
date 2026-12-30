@@ -17,4 +17,4 @@ __pycache__/
 .worktrees/
 
 # A Pi plugin being updated in a test
-roam-plugin/.upgrade-*
+pi-roam/nibble-sessions/.upgrade-*

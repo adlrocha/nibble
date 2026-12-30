@@ -11,13 +11,13 @@ Recovery creates a new session in the original host checkout when nibble knows i
 Claude's chats use only documented CLI commands. The plugin never reads
 Anthropic credentials, calls a private endpoint, or bypasses permissions.
 
-See [`docs/claude-roam.md`](../docs/claude-roam.md) for the user flow and
+See [`docs/claude-roam.md`](../../docs/claude-roam.md) for the user flow and
 limitations.
 
 ## Checks
 
 ```sh
-(cd .. && cargo build --bin nibble)  # some tests run it
+(cd ../.. && cargo build --bin nibble)  # some tests run it
 npm ci --ignore-scripts
 npm run check
 npm test
