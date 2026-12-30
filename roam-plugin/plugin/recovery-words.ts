@@ -1,13 +1,5 @@
-// How a session of nibble's history reads in a list: its agent, its project and when it was last used.
-import type { NibbleSession, SessionAgent } from "./recovery-contract.ts";
-
-const NAMES: Readonly<Record<SessionAgent, string>> = {
-	claude: "Claude Code",
-	pi: "Pi",
-	omp: "omp",
-	roam: "Pi Roam",
-};
-export const agentName = (agent: SessionAgent): string => NAMES[agent];
+// How a session of nibble's history reads in a list: its title, its project and when it was last used.
+import type { NibbleSession } from "./recovery-contract.ts";
 
 /** The folder's own name; a sandboxed session's folder on this machine says more than its one inside. */
 export function projectOf({ hostWorkspace, workspace }: Pick<NibbleSession, "hostWorkspace" | "workspace">): string {

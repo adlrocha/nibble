@@ -12,11 +12,11 @@ import {
 	useLinks,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { messages } from "./claude-messages.ts";
 import { NibbleCatalog, type NibbleSession, type SessionAgent, type SessionPreview } from "./recovery-contract.ts";
 import styles from "./recovery-view.module.css";
-import { agentName, clock, dayOf, projectOf, titleOf } from "./recovery-words.ts";
+import { clock, dayOf, projectOf, titleOf } from "./recovery-words.ts";
 
 const NO_READ = [] as const;
 const AGENTS: readonly (SessionAgent | "all")[] = ["all", "pi", "omp", "claude", "roam"];
@@ -80,6 +80,14 @@ function SessionBrowser({ held }: { readonly held: Held<typeof NibbleCatalog, re
 		};
 	}, [held.plain, preview, selectedId]);
 
+	/** What is read now; nothing once the app is left. */
+	const reading = useRef<string>(undefined);
+	useEffect(() => {
+		reading.current = selectedId;
+		return () => {
+			reading.current = undefined;
+		};
+	}, [selectedId]);
 	const open = (workspace: WorkspaceId) => links.open({ kind: "workspace", workspace });
 	const recover = async (sessionId: string) => {
 		setRecovered(undefined);
@@ -87,6 +95,8 @@ function SessionBrowser({ held }: { readonly held: Held<typeof NibbleCatalog, re
 		if (answer.kind !== "done") return;
 		const { session: chat, warnings } = answer.value;
 		setSessions((now) => now.map((one) => (one.sessionId === sessionId ? { ...one, chat } : one)));
+		// Somebody who went on to another session stays there; this one's button opens the chat.
+		if (reading.current !== sessionId) return;
 		// What was left out is said before the chat takes this view's place.
 		if (warnings.length === 0) open(chat);
 		else setRecovered(answer.value);
@@ -123,7 +133,7 @@ function SessionBrowser({ held }: { readonly held: Held<typeof NibbleCatalog, re
 							aria-pressed={agent === choice}
 							onClick={() => setAgent(choice)}
 						>
-							{choice === "all" ? t("allAgents") : agentName(choice)}
+							{choice === "all" ? t("allAgents") : t("agentName", choice)}
 						</Button>
 					))}
 				</fieldset>
@@ -141,6 +151,7 @@ function SessionBrowser({ held }: { readonly held: Held<typeof NibbleCatalog, re
 								<button
 									type="button"
 									className={styles.result}
+									data-has-chat={session.chat === null ? undefined : ""}
 									data-selected={session.sessionId === selectedId}
 									aria-pressed={session.sessionId === selectedId}
 									onClick={() => {
@@ -154,7 +165,7 @@ function SessionBrowser({ held }: { readonly held: Held<typeof NibbleCatalog, re
 											className={styles.resultPlace}
 											title={session.hostWorkspace ?? session.workspace ?? ""}
 										>
-											{[agentName(session.agent), projectOf(session)].filter(Boolean).join(" · ")}
+											{[t("agentName", session.agent), projectOf(session)].filter(Boolean).join(" · ")}
 										</span>
 										<time dateTime={session.updatedAt ?? undefined}>
 											{clock(session.updatedAt, !isByDay)}
@@ -191,7 +202,7 @@ function SessionBrowser({ held }: { readonly held: Held<typeof NibbleCatalog, re
 								</div>
 								<Text className={styles.meta}>
 									{[
-										agentName(selected.agent),
+										t("agentName", selected.agent),
 										selected.hostWorkspace ?? selected.workspace,
 										clock(selected.updatedAt, true),
 									]

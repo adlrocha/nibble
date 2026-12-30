@@ -246,11 +246,38 @@ it("names the chat that has a session already, until that chat is deleted", asyn
 			const chat = async () =>
 				(await catalog.search({ query: "", limit: 20 }, ctx)).find((one) => one.sessionId === sessionId)?.chat;
 			assert.equal(await chat(), null);
-			const { session } = await catalog.recover({ sessionId }, ctx);
+			// Two tabs that both listed it without a chat.
+			const [{ session }, other] = await Promise.all([
+				catalog.recover({ sessionId }, ctx),
+				catalog.recover({ sessionId }, ctx),
+			]);
+			assert.equal(other.session, session, "it is recovered once");
 			assert.equal(await chat(), session);
 			const pi = await server!.host.root(async (own) => (await own.get(Things, {})).pi({}, own), context);
 			await (await ctx.get(Workspace, { workspace: pi })).removeWorkspace!({ workspace: session }, ctx);
 			assert.equal(await chat(), null);
+		},
+		context,
+		{ principal },
+	);
+});
+
+it("finds what a deleted Pi Roam chat was recovered into", async () => {
+	const sessionId = "01a2c75f-ef89-7557-aedc-d9551e0f1042";
+	const folder = join(home, ".nibble", "sessions", "roam", sessionId);
+	mkdirSync(folder, { recursive: true });
+	cpSync(piSession(sessionId, home), join(folder, `2026-01-01T00-00-00-000Z_${sessionId}.jsonl`));
+	rmSync(join(home, ".pi"), { recursive: true });
+	const principal = await owner(server!, context);
+	await server!.host.root(
+		async (ctx) => {
+			const catalog = await ctx.get(NibbleCatalog, {});
+			const found = async () =>
+				(await catalog.search({ query: "", limit: 20 }, ctx)).find((one) => one.sessionId === sessionId);
+			assert.equal((await found())?.agent, "roam");
+			assert.equal((await found())?.chat, null);
+			const { session } = await catalog.recover({ sessionId }, ctx);
+			assert.equal((await found())?.chat, session);
 		},
 		context,
 		{ principal },

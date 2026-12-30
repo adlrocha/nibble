@@ -54,6 +54,8 @@ export const messages = nibblePlugin.messages({
 		openChat: "Open chat",
 		backToList: "All sessions",
 		untitled: "Untitled session",
+		agentName: (agent: "claude" | "pi" | "omp" | "roam") =>
+			({ claude: "Claude Code", pi: "Pi", omp: "omp", roam: "Pi Roam" })[agent],
 		today: "Today",
 		yesterday: "Yesterday",
 		noDate: "No date",
