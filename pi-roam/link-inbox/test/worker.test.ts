@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { PI_WORKSPACE, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { inboxWorkspace } from "../worker.ts";
+import { nameOf } from "../plugin/name.ts";
+import { inboxWorkspace } from "../plugin/worker.ts";
 
 it("uses the Global inbox for default and explicit Pi saves", () => {
 	assert.equal(inboxWorkspace(undefined), PI_WORKSPACE);
@@ -12,4 +13,9 @@ it("uses the Global inbox for default and explicit Pi saves", () => {
 
 it("refuses a workspace the inbox cannot open from", () => {
 	assert.throws(() => inboxWorkspace("ws-team" as WorkspaceId), /Global inbox/);
+});
+
+it("names a link the same way for an agent's save as for the app's", () => {
+	assert.equal(nameOf("https://www.example.com/post", undefined), "example.com/post");
+	assert.equal(nameOf("https://example.com/post", `  ${"n".repeat(100)}`), "n".repeat(80));
 });

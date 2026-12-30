@@ -13,7 +13,7 @@ import {
 	redirectTarget,
 	validatingLookup,
 	xStatusId,
-} from "../fetch.ts";
+} from "../plugin/fetch.ts";
 
 describe("link URLs", () => {
 	it("takes http and https links only", () => {

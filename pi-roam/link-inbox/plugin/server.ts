@@ -37,6 +37,7 @@ import {
 } from "./contract.ts";
 import { assertPublicUrl, fetchLink } from "./fetch.ts";
 import * as model from "./model.ts";
+import { nameOf } from "./name.ts";
 import { linkInboxPlugin } from "./plugin.ts";
 import { LinksStore, serveStore } from "./store.ts";
 
@@ -111,7 +112,8 @@ export default defineFacet((host) => {
 						promptVersion: (settings ?? EMPTY_SETTINGS).promptVersion,
 						createdAt: epochNow(),
 					};
-					await store.appendSummary({ link: thing, summary }, ctx);
+					if (!(await store.appendSummary({ link: thing, summary, source: current.source }, ctx)))
+						throw new PluginError(linkInboxPlugin.id("source-changed"), SOURCE_CHANGED);
 					return { summary: summary.id };
 				},
 				preferSummary: async ({ summary }, ctx) => {
@@ -207,11 +209,7 @@ export default defineFacet((host) => {
 					return null;
 				},
 				setPrompt: async ({ prompt }, ctx) => {
-					const current = (await store.readSettings({ settings: thing }, ctx))?.value;
-					await store.setPrompt(
-						{ settings: thing, prompt, promptVersion: (current?.promptVersion ?? 0) + 1 },
-						ctx,
-					);
+					await store.setPrompt({ settings: thing, prompt }, ctx);
 					return null;
 				},
 			};
@@ -305,12 +303,16 @@ async function runPipeline(
 				promptVersion: (settings ?? EMPTY_SETTINGS).promptVersion,
 				createdAt: epochNow(),
 			};
-			await store.appendSummary({ link, summary, key: summaryKey, run }, ctx);
+			if (!(await store.appendSummary({ link, summary, source: row.source, key: summaryKey, run }, ctx)))
+				throw new PluginError(linkInboxPlugin.id("source-changed"), SOURCE_CHANGED);
 		} catch (error) {
 			reportError(`link-inbox: summarizing ${link} failed`, error, BACKGROUND_CONTEXT);
 			// The content is saved; only the summary failed, and Re-summarize redoes it alone.
-			await store.update(
-				{ link, fetch: { ...nextFetch, error: `Content saved, but the summary failed: ${messageOf(error)}` } },
+			await store.writeFetched(
+				{
+					link,
+					fetch: { status: "fetched", error: `Content saved, but the summary failed: ${messageOf(error)}` },
+				},
 				ctx,
 			);
 			await store.finishRun({ link, run }, ctx);
@@ -331,7 +333,7 @@ function serveInbox(host: FacetHost<PiRoamPrincipal>): void {
 			return {
 				links: links.value,
 				search: async ({ query }, ctx) => {
-					const rows = (await store.links.all.page({}, LINKS_MAX, ctx)).items;
+					const rows = (await store.searched.all.page({}, LINKS_MAX, ctx)).items;
 					const words = query.toLowerCase();
 					return rows
 						.filter(
@@ -393,18 +395,10 @@ async function readRow(store: StoreRef, link: LinkId, ctx: Ctx<PiRoamPrincipal>)
 /** The store as the kinds and the pipeline call it. */
 type StoreRef = Reference<typeof LinksStore>;
 
-const EMPTY_SETTINGS = { model: null, prompt: "", promptVersion: 1 } as const;
+/** Why a summary isn't kept: its text was replaced while the model wrote it. */
+const SOURCE_CHANGED = "The content changed while it was summarized. Summarize it again.";
 
-/** A link's thing name: its note, else the URL's host and path. */
-function nameOf(url: string, note: string | undefined): string {
-	if (note !== undefined && note.trim().length > 0) return note.trim().slice(0, 80);
-	try {
-		const parsed = new URL(url);
-		return `${parsed.hostname.replace(/^www\./, "")}${parsed.pathname}`.slice(0, 80);
-	} catch {
-		return url.slice(0, 80);
-	}
-}
+const EMPTY_SETTINGS = { model: null, prompt: "", promptVersion: 1 } as const;
 
 /**
  * The pipeline summary's deterministic id: the same link content, model, prompt and prompt version give the same id,

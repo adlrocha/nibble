@@ -207,20 +207,12 @@ step "Removing the Pi Roam plugin"
 
 remove_roam_plugin() {
     # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. install.sh has the same rule.
-    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin staged previous artifact found plugin_dir
-    local self_dir="${SELF_DIR:-${REPO_DIR:-}}"
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin staged previous artifact found
     [ "$(uname -s)" != Darwin ] || config_dir="$HOME/.config/pi"
     staged="$config_dir/plugins/.nibble-sessions.install"
     previous="$config_dir/plugins/.nibble-sessions.previous"
     found=0
-    local plugins=("$config_dir/plugins/nibble-sessions" "$config_dir/plugins/chat-unread" "$config_dir/plugins/link-inbox")
-    if [ -n "$self_dir" ]; then
-        for plugin_dir in "$self_dir/pi-roam/plugins/"*/; do
-            [ -d "$plugin_dir" ] || continue
-            plugins+=("$config_dir/plugins/$(basename "$plugin_dir")")
-        done
-    fi
-    for plugin in "${plugins[@]}" "$staged" "$previous" "$config_dir/plugins/.nibble-sessions.replaced."*; do
+    for plugin in "$config_dir/plugins/nibble-sessions" "$config_dir/plugins/chat-unread" "$config_dir/plugins/link-inbox" "$staged" "$previous" "$config_dir/plugins/.nibble-sessions.replaced."*; do
         artifact="$plugin"
         [ -e "$artifact" ] || continue
         found=1

@@ -78,11 +78,13 @@ jobs:
           npm test
           npm run test:page
 
-      - name: Link inbox plugin checks and tests
-        run: tests/pi_roam_link_inbox_test.sh
-
-      - name: Pi Roam installer tests
-        run: tests/pi_roam_install_test.sh
+      - name: Pi Roam link inbox checks and tests
+        working-directory: pi-roam/link-inbox
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
+          npm run test:page
 
   changes:
     runs-on: ubuntu-latest

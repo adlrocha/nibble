@@ -61,7 +61,7 @@ export default defineFacet((_host, self) => {
 });
 
 /** Holds the page host for the rail action, and releases it before this page facet unloads. */
-export function LinkRailActionHost() {
+function LinkRailActionHost() {
 	const host = useHost<PiRoamPrincipal>();
 	useEffect(() => {
 		actionHost = host;
@@ -73,7 +73,7 @@ export function LinkRailActionHost() {
 }
 
 /** A saved link's rail row: Archive keeps the thing and moves it to the inbox's Archived tab. */
-export const linkRailRow: CodingRailRow = {
+const linkRailRow: CodingRailRow = {
 	kind: LinkKind.name,
 	actions: [
 		{
@@ -83,7 +83,8 @@ export const linkRailRow: CodingRailRow = {
 			icon: ArchiveIcon,
 			run: async (row, ctx) => {
 				const host = actionHost;
-				if (row.kind !== "thing" || host === undefined) return;
+				if (row.kind !== "thing") return;
+				if (host === undefined) throw new Error("The page is still loading. Try again.");
 				await host.root(async (ctx) => {
 					const link = await ctx.get(LinkKind.contract, {
 						workspace: row.workspace,

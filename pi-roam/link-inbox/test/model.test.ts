@@ -13,7 +13,7 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type { ModelId, ProviderId } from "@earendil-works/pi-roam/v1/providers";
-import { authorize, fileProviders, type ProviderAccess, piConfigHome, resolveModel, textOf } from "../model.ts";
+import { authorize, fileProviders, type ProviderAccess, piConfigHome, resolveModel, textOf } from "../plugin/model.ts";
 
 it("caps completion text at the destination field's limit", () => {
 	const message = { content: [{ type: "text", text: "  abcdef  " }] };

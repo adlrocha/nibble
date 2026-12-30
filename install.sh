@@ -172,13 +172,12 @@ cd "$REPO_DIR"
 # ── Parse flags ───────────────────────────────────────────────────────────────
 RUN_BROWSER=false
 REBUILD_IMAGE=false
-RUN_PI_ROAM=true
 RECOVER_ZIP=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --browser)    RUN_BROWSER=true; shift ;;
-        --no-pi-roam) RUN_PI_ROAM=false; shift ;;
+        --no-pi-roam) NIBBLE_SKIP_PI_ROAM=1; shift ;;
         --ref)        die "--ref only applies to the one-command install; in a checkout, check out the ref and re-run" ;;
         --rebuild)    REBUILD_IMAGE=true; shift ;;
         --recover)
@@ -493,22 +492,6 @@ if [ ! -d "$HOME/.pi" ]; then
     warn "  (will be installed automatically when you spawn a Pi sandbox)"
 fi
 
-# ── 4b-roam-cli. Pi Roam and its plugins (default; --no-pi-roam skips) ───────
-# Install the CLI before install_roam_plugin: that step returns early when the CLI is absent.
-[ "${NIBBLE_SKIP_PI_ROAM:-0}" != 1 ] || RUN_PI_ROAM=false
-if [ "$RUN_PI_ROAM" = true ]; then
-    step "Setting up Pi Roam and its plugins"
-    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR" || {
-        warn "The Pi Roam plugins were not installed; run scripts/install-pi-roam.sh to try again"
-        # A plugin may be there in part: the running server keeps what it has.
-        ROAM_SYNC_FAILED=1
-    }
-else
-    # install_roam_plugin installs a missing Pi Roam as well.
-    NIBBLE_SKIP_PI_ROAM=1
-    ok "Pi Roam install skipped (--no-pi-roam)"
-fi
-
 # ── 4b-roam. Pi Roam plugin ───────────────────────────────────────────────────
 # Copies every Pi Roam conversation to ~/.nibble/sessions/roam, where nibble
 # searches and backs up sessions. Every Pi of this machine loads the plugins in
@@ -615,6 +598,7 @@ install_roam_plugin() {
             warn "Could not install the Pi Roam plugin $plugin_name in $config_dir/plugins"
         fi
     done
+    command -v pdftotext &>/dev/null || warn "Link inbox can't read PDFs without pdftotext; install poppler"
     # The agents read skills from ~/.config/pi whatever XDG_CONFIG_HOME says.
     if [ ! -e "$HOME/.config/pi/skills" ] && [ ! -L "$HOME/.config/pi/skills" ]; then
         if mkdir -p "$HOME/.config/pi" && ln -s "$NIBBLE_SKILLS_DIR" "$HOME/.config/pi/skills"; then
@@ -623,9 +607,7 @@ install_roam_plugin() {
             warn "Could not link nibble's skills to ~/.config/pi/skills"
         fi
     fi
-    if [ "${ROAM_SYNC_FAILED:-0}" = 1 ]; then
-        warn "Pi Roam was not told of the plugins; after the sync works, run: pi-roam apply"
-    elif "$roam" status &>/dev/null; then
+    if "$roam" status &>/dev/null; then
         if "$roam" apply >/dev/null; then
             ok "pi roam: plugins applied to the running server"
         else

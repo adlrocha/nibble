@@ -18,7 +18,8 @@ Replaces emailing links to yourself.
   back to your logged-in nibble Chromium (`~/.local/bin/browser`, read-only), installed with `./install.sh --browser`.
   Fetch full thread appears on every X post read through FxTwitter, and reads its replies through that browser.
 - **Summaries**: automatic after each save. Every summary records its model and prompt version; Re-summarize adds
-  another beside it so you can compare models or prompt changes. One summary can be marked the default.
+  another beside it so you can compare models or prompt changes. A link keeps its eight newest summaries. One can be
+  marked the default.
 - **Settings** (the seeded `Link inbox` settings thing): which model summarizes and answers (none: your Session
   defaults' model), and the summary prompt.
 - **Agent tools** (`adlrocha__link_inbox__link`): read, save, summarize, ask and archive on links you give a
@@ -26,4 +27,4 @@ Replaces emailing links to yourself.
 
 Private: the inbox object admits only the Pi's owners. Links live in Global; share a link thing if you ever want to.
 
-No reminders, no voice notes, no external service besides the fetched sites and the model providers you already use.
+No reminders, no voice notes, no external service besides the fetched sites, FxTwitter for X posts, and the model providers you already use.

@@ -6,11 +6,11 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/pi-roam/v1";
 import { builtInPlugin, type KindServer, kindServer, pluginFacet, within } from "@earendil-works/pi-roam/v1/testing";
-import { Inbox, InboxV1, LINKS_MAX, type LinkId, LinkKind } from "../contract.ts";
-import { linkInboxPlugin } from "../plugin.ts";
-import server from "../server.ts";
+import { Inbox, type InboxSettingsId, InboxV1, LINKS_MAX, type LinkId, LinkKind } from "../plugin/contract.ts";
+import { linkInboxPlugin } from "../plugin/plugin.ts";
+import server from "../plugin/server.ts";
 
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
 const PROVIDER_FACETS = Promise.all(
 	["secrets", "auth", "providers"].map((name) => pluginFacet(builtInPlugin(name), "server", context)),
 );
@@ -56,7 +56,7 @@ describe("saving", () => {
 	});
 
 	it("bounds the inbox list and keeps full source only in the detail query", async () => {
-		const { LinksStore } = await import("../store.ts");
+		const { LinksStore } = await import("../plugin/store.ts");
 		const store = await k.host.get(LinksStore, {}, context);
 		let newest = "" as LinkId;
 		for (let index = 0; index <= LINKS_MAX; index += 1) {
@@ -71,6 +71,7 @@ describe("saving", () => {
 		await store.appendSummary(
 			{
 				link: newest,
+				source: "Full detail source.",
 				summary: {
 					id: "list-summary",
 					markdown: "x".repeat(20_000),
@@ -84,6 +85,7 @@ describe("saving", () => {
 		await store.appendSummary(
 			{
 				link: newest,
+				source: "Full detail source.",
 				summary: {
 					id: "other-summary",
 					markdown: "A different summary with a full needle beyond the preview.",
@@ -220,7 +222,7 @@ describe("editing", () => {
 
 	it("a fetch landing after a manual source edit keeps the manual text", async () => {
 		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
-		const { LinksStore } = await import("../store.ts");
+		const { LinksStore } = await import("../plugin/store.ts");
 		const store = await k.host.get(LinksStore, {}, context);
 		await store.writeFetched(
 			{ link, fetch: { status: "fetched" }, source: "Fetched text.", ifSource: null },
@@ -236,9 +238,34 @@ describe("editing", () => {
 		assert.equal((await store.read({ link }, context))?.source, "My manual edit.");
 	});
 
+	it("drops a summary of text the owner replaced meanwhile", async () => {
+		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
+		const { LinksStore } = await import("../plugin/store.ts");
+		const store = await k.host.get(LinksStore, {}, context);
+		await store.update({ link, source: "Old text." }, context);
+		const summary = { id: "old", markdown: "Of the old text.", promptVersion: 1, createdAt: 1 as never };
+		await store.update({ link, source: "My own text." }, context);
+		assert.equal(await store.appendSummary({ link, summary, source: "Old text.", run: "run-1" }, context), false);
+		assert.deepEqual((await store.read({ link }, context))?.summaries, []);
+		assert.equal(await store.runDone({ link, run: "run-1" }, context), false);
+		assert.equal(await store.appendSummary({ link, summary, source: "My own text." }, context), true);
+	});
+
+	it("gives each of two prompts saved at once a version of its own", async () => {
+		const { LinksStore } = await import("../plugin/store.ts");
+		const store = await k.host.get(LinksStore, {}, context);
+		const settings = "settings-1" as InboxSettingsId;
+		await store.startSettings({ settings, value: { model: null, prompt: "", promptVersion: 1 } }, context);
+		await Promise.all([
+			store.setPrompt({ settings, prompt: "Short." }, context),
+			store.setPrompt({ settings, prompt: "Long." }, context),
+		]);
+		assert.equal((await store.readSettings({ settings }, context))?.value.promptVersion, 3);
+	});
+
 	it("a retried pipeline run does not write its summary twice", async () => {
 		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
-		const { LinksStore } = await import("../store.ts");
+		const { LinksStore } = await import("../plugin/store.ts");
 		const store = await k.host.get(LinksStore, {}, context);
 		const summary = { id: "key-1", markdown: "A summary.", promptVersion: 1, createdAt: 1 as never };
 		await store.appendSummary({ link, summary, key: "key-1" }, context);
@@ -248,7 +275,7 @@ describe("editing", () => {
 
 	it("a successful summary clears an earlier summary failure", async () => {
 		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
-		const { LinksStore } = await import("../store.ts");
+		const { LinksStore } = await import("../plugin/store.ts");
 		const store = await k.host.get(LinksStore, {}, context);
 		const current = await store.read({ link }, context);
 		assert.ok(current);
@@ -262,7 +289,7 @@ describe("editing", () => {
 
 	it("a pipeline run's summary and run record commit together, so its replay stops", async () => {
 		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
-		const { LinksStore } = await import("../store.ts");
+		const { LinksStore } = await import("../plugin/store.ts");
 		const store = await k.host.get(LinksStore, {}, context);
 		const summary = { id: "run-summary", markdown: "A summary.", promptVersion: 1, createdAt: 1 as never };
 		assert.equal(await store.runDone({ link, run: "run-1" }, context), false);
@@ -273,12 +300,14 @@ describe("editing", () => {
 		assert.equal((await store.read({ link }, context))?.summaries.length, 1);
 	});
 
-	it("deleting the thing clears its row, and clearing again is harmless", async () => {
+	it("deleting the thing clears its row and runs, and clearing again is harmless", async () => {
 		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
-		const { LinksStore } = await import("../store.ts");
+		const { LinksStore } = await import("../plugin/store.ts");
 		const store = await k.host.get(LinksStore, {}, context);
+		await store.finishRun({ link, run: "run-1" }, context);
 		await store.clear({ link }, context);
 		await store.clear({ link }, context);
+		assert.equal(await store.runDone({ link, run: "run-1" }, context), false);
 		assert.deepEqual((await store.links.one.page({ link }, 1, context)).items, []);
 	});
 });

@@ -69,20 +69,22 @@ const Settings = linkInboxPlugin.table("settings", {
 
 /** Every link's row, its named queries and every write. */
 export const LinksStore = linkInboxPlugin.local("store", {
-	version: 2,
+	version: 3,
 	params: {},
 	members: {
-		/** All links, newest first; one link's full row (`one`). */
-		links: queries(LinkRow, { all: obj({}), one: obj({ link: LinkId }) }),
+		/** One link's full row. */
+		links: queries(LinkRow, { one: obj({ link: LinkId }) }),
 		/** The inbox's lightweight list: the same rows without their full source text. */
 		list: queries(LinkRow, { all: obj({}) }),
+		/** What a search looks through: full summaries, without the source text and thread. */
+		searched: queries(LinkRow, { all: obj({}) }),
 		/** The settings row of the seeded settings thing. */
 		settingsOf: queries(obj({ value: InboxSettings }), { one: obj({ settings: InboxSettingsId }) }),
 		/** Starts a link's row at its make. */
 		start: method(obj({ link: LinkId, url: str(), note: opt(str()), createdAt: EpochMs, fetch: FetchState }), nul()),
-		/** Reads one link's row (`undefined` while it has none). */
+		/** Reads one link's row (`null` while it has none). */
 		read: method(obj({ link: LinkId }), union([LinkRow, nul()])),
-		/** Reads the settings (`undefined` before their seed commits). */
+		/** Reads the settings (`null` before their seed commits). */
 		readSettings: method(obj({ settings: InboxSettingsId }), union([obj({ value: InboxSettings }), nul()])),
 		/** Writes only the parts given, on the row as it is now: two different writes never undo each other. */
 		update: method(
@@ -96,8 +98,14 @@ export const LinksStore = linkInboxPlugin.local("store", {
 			}),
 			nul(),
 		),
-		/** Adds a summary on the latest row (never a stale array); `key` dedupes a pipeline's retried run. */
-		appendSummary: method(obj({ link: LinkId, summary: Summary, key: opt(str()), run: opt(str()) }), nul()),
+		/**
+		 * Adds a summary on the latest row (never a stale array); `key` dedupes a pipeline's retried run. False, with
+		 * nothing written, when the link's text is no longer `source`, the text that was summarized.
+		 */
+		appendSummary: method(
+			obj({ link: LinkId, summary: Summary, source: opt(str()), key: opt(str()), run: opt(str()) }),
+			bool(),
+		),
 		/** Whether pipeline run `run` of a link already finished (its summary and run record committed). */
 		runDone: method(obj({ link: LinkId, run: str() }), bool()),
 		/** Marks a run finished without a summary (a failed fetch): a crash's replay stops here too. */
@@ -128,11 +136,11 @@ export const LinksStore = linkInboxPlugin.local("store", {
 		),
 		/** Writes the settings' model only. */
 		setModel: method(obj({ settings: InboxSettingsId, model: ModelChoiceOrNull }), nul()),
-		/** Writes the settings' prompt and version only. */
-		setPrompt: method(obj({ settings: InboxSettingsId, prompt: str(), promptVersion: int() }), nul()),
+		/** Writes the settings' prompt and raises its version. */
+		setPrompt: method(obj({ settings: InboxSettingsId, prompt: str() }), nul()),
 		/** Seeds the settings row. */
 		startSettings: method(obj({ settings: InboxSettingsId, value: InboxSettings }), nul()),
-		/** Removes a link's row. Safe to repeat. */
+		/** Removes a link's row and its runs. Safe to repeat. */
 		clear: method(obj({ link: LinkId }), nul()),
 	},
 });
@@ -161,7 +169,6 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					reads: ["link", "url", "note", "createdAt", "archived", "source", "fetch", "summaries", "thread"],
 				},
 				{
-					all: (_args: Record<string, never>) => query(Rows).orderBy((row) => row.createdAt, "desc"),
 					one: ({ link }: { link: LinkId }) => query(Rows).where((row) => eq(row.link, link)),
 				},
 			),
@@ -182,6 +189,23 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							thread: [],
 						};
 					},
+					reads: ["link", "url", "note", "createdAt", "archived", "fetch", "summaries"],
+				},
+				{ all: (_args: Record<string, never>) => query(Rows).orderBy((row) => row.createdAt, "desc") },
+			),
+			searched: self.queries(
+				rows,
+				{
+					map: ({ link, url, note, createdAt, archived, fetch, summaries }) => ({
+						link,
+						url,
+						note,
+						createdAt,
+						archived,
+						fetch,
+						summaries,
+						thread: [],
+					}),
 					reads: ["link", "url", "note", "createdAt", "archived", "fetch", "summaries"],
 				},
 				{ all: (_args: Record<string, never>) => query(Rows).orderBy((row) => row.createdAt, "desc") },
@@ -214,16 +238,16 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					await patch(tx, rows, link, parts);
 					return null;
 				}, ctx),
-			appendSummary: ({ link, summary, key, run }, ctx) =>
+			appendSummary: ({ link, summary, source, key, run }, ctx) =>
 				self.tx(async (tx) => {
 					const row = await tx.get(rows, { link });
-					if (row === undefined) return null;
+					if (row === undefined || row.source !== source) return false;
 					const id = key ?? summary.id;
-					if (row.summaries.some((each) => each.id === id)) return null;
+					if (row.summaries.some((each) => each.id === id)) return true;
 					const next = [{ ...summary, id }, ...row.summaries].slice(0, SUMMARIES_MAX);
 					tx.update(rows, { link }, { summaries: next, fetch: { ...row.fetch, error: undefined } });
 					if (run !== undefined) tx.put(runs, { link, run, doneAt: epochNow() });
-					return null;
+					return true;
 				}, ctx),
 			runDone: ({ link, run }, ctx) => self.tx(async (tx) => (await tx.get(runs, { link, run })) !== undefined, ctx),
 			finishRun: ({ link, run }, ctx) =>
@@ -281,11 +305,15 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					if (row !== undefined) tx.update(settings, { settings: id }, { value: { ...row.value, model } });
 					return null;
 				}, ctx),
-			setPrompt: ({ settings: id, prompt, promptVersion }, ctx) =>
+			setPrompt: ({ settings: id, prompt }, ctx) =>
 				self.tx(async (tx) => {
 					const row = await tx.get(settings, { settings: id });
 					if (row !== undefined)
-						tx.update(settings, { settings: id }, { value: { ...row.value, prompt, promptVersion } });
+						tx.update(
+							settings,
+							{ settings: id },
+							{ value: { ...row.value, prompt, promptVersion: row.value.promptVersion + 1 } },
+						);
 					return null;
 				}, ctx),
 			startSettings: ({ settings: id, value }, ctx) =>
@@ -296,6 +324,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			clear: ({ link }, ctx) =>
 				self.tx(async (tx) => {
 					tx.delete(rows, { link });
+					tx.deleteWhere(runs, (run) => eq(run.link, link));
 					return null;
 				}, ctx),
 		};

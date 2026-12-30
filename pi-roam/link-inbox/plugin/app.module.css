@@ -15,8 +15,7 @@
 	max-width: 52rem;
 	width: 100%;
 	margin: 0 auto;
-	padding: var(--semantic-dimension-space-padding-medium, 1rem)
-		var(--semantic-dimension-space-padding-medium, 1rem) 0;
+	padding: var(--semantic-dimension-space-padding-medium, 1rem) var(--semantic-dimension-space-padding-medium, 1rem) 0;
 }
 
 .brand {

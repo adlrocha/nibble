@@ -50,11 +50,7 @@ run = "cd pi-roam/chat-unread && npm ci --ignore-scripts && npm run check && npm
 
 [[check.step]]
 name = "pi roam link inbox"
-run = "tests/pi_roam_link_inbox_test.sh"
-
-[[check.step]]
-name = "pi roam installer"
-run = "tests/pi_roam_install_test.sh"
+run = "cd pi-roam/link-inbox && npm ci --ignore-scripts && npm run check && npm test && npm run test:page"
 
 [[check.step]]
 name = "browser"

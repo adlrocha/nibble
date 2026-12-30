@@ -48,7 +48,7 @@ What it aims for:
 | 28 | **Slack remote control** | experimental | `/nibble-rc` in a Claude Code, pi or omp session (host or sandbox) continues it from a Slack thread while it stays live in zellij: thread replies are typed into the pane, finished turns post their reply, Slack's stop button interrupts. `/nibble` in Slack starts a new session (host or sandbox, any repo) in a new tab of the `nibble mux` session (`rc.zellij_session`, default `main`). Disconnect leaves a session running; End session stops a host session started from Slack and closes its tab. `nibble-rc.service` holds the Socket Mode connection and also posts `nibble cron` report cards; tokens stay outside sandbox reach. Needs a Slack app you create once ([setup](#slack-remote-control-nibble-rc)). See [docs/rc.md](docs/rc.md) |
 | 29 | **SDLC flow** | dx | `nibble sdlc` installs nibble-review and the delivery flow into one or more repos through a PR each (no `AGENTS.md` edits; agents follow the `nibble-sdlc` skill), and reports drift. `nibble land` then merges finished PRs the repo's policy allows, after a fresh judge agent reads them, and calls you for the rest. Start with `nibble sdlc runbook` or [docs/runbook.md](docs/runbook.md); details in [docs/sdlc.md](docs/sdlc.md) and [docs/land.md](docs/land.md) |
 | 30 | **Pi Roam sessions and Claude Code chats** | core | Pi Roam and the `nibble-sessions` plugin install with nibble. Every Pi Roam conversation is copied to `~/.nibble/sessions/roam` for search, usage and backups, except those only Claude Code answered, which nibble reads from Claude's own transcripts. The Nibble sessions app searches that history and recovers pi, omp and Claude Code transcripts as native Pi Roam conversations. The plugin also makes Claude Code one of Pi Roam's models: its sessions, also those started in a terminal, are ordinary Pi chats, and its permission requests, plans and questions are answered there. **Chat unread** is installed too: a complete Unread rail section holds automatic unread responses and manually marked chats until they are opened or marked read. See [docs/claude-roam.md](docs/claude-roam.md) and [docs/session-recovery.md](docs/session-recovery.md#pi-roam-sessions) |
-| 31 | **Pi Roam + Link inbox** | experimental | `install.sh` also installs Pi Roam and the plugins in `pi-roam/plugins/` (skip with `--no-pi-roam`). Link inbox replaces emailing links to yourself: paste a post, article or PDF link, Pi fetches it, summarizes it (models and prompts comparable), and keeps a Q&A thread per link. See [docs/pi-roam.md](docs/pi-roam.md) |
+| 31 | **Link inbox for Pi Roam** | experimental | A Pi Roam plugin that replaces emailing links to yourself: paste a post, article or PDF link, Pi fetches it, summarizes it (models and prompts comparable), and keeps a Q&A thread per link. Installed with the other Pi Roam plugins. See [docs/link-inbox.md](docs/link-inbox.md) |
 
 ---
 
@@ -98,9 +98,8 @@ What it aims for:
 
 - Rust 1.70+ (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
 - `jq` (`pacman -S jq` / `apt install jq` / `brew install jq`)
-- Node 26.15.1+ and npm for the default Pi Roam step
-- `rsync` for Pi Roam plugin sync
 - Linux (tested on Arch Linux; macOS works for non-sandbox mode)
+- `npm`, for nibble's Pi Roam plugin; also Node 26.15.1+ on a machine that does not have Pi Roam yet
 
 Podman is installed automatically by `install.sh` if not present. Pi Roam is installed at the version tested by `roam-plugin/package.json` when it is absent; an existing installation is left alone.
 
@@ -131,11 +130,10 @@ curl -fsSL https://raw.githubusercontent.com/adlrocha/nibble/main/install.sh | b
 | `--ref REF` / `NIBBLE_REF`       | `main`                        | Branch or tag to install                  |
 | `--rebuild`                      | —                             | Rebuild the sandbox image from scratch    |
 | `--browser`                      | —                             | Set up the Chromium CDP integration       |
-| `--no-pi-roam`                   | install Pi Roam and its plugins | Skip the Pi Roam step                    |
 | `--recover ZIP`                  | —                             | Restore from a backup after installing    |
 | `NIBBLE_SRC_DIR`                 | `~/.local/share/nibble/src`, or `$XDG_DATA_HOME/nibble/src` when that is set | Where the source is kept |
 | `NIBBLE_REPO_URL`                | this repository on GitHub     | Repository to fetch from                  |
-| `NIBBLE_SKIP_PI_ROAM`            | unset                         | Set to `1` to skip Pi Roam and its nibble plugins |
+| `--no-pi-roam` / `NIBBLE_SKIP_PI_ROAM` | unset                   | Pass the flag, or set to `1`, to skip Pi Roam and its nibble plugins |
 
 `--ref` and `NIBBLE_REF` only apply to this one-command install; from a clone,
 check out the ref you want instead. The installer only ever updates a
@@ -168,7 +166,7 @@ What `install.sh` does:
 3. Installs `nibble` to `~/.local/bin/`
 4. Copies wrappers to `~/.agent-tasks/wrappers/`
 5. Installs Claude Code hooks to `~/.claude/settings.json`
-6. Installs Pi Roam when needed and installs its plugins, then starts or updates the server (`--no-pi-roam` skips; Node/npm and rsync issues warn and continue)
+6. Installs Pi Roam when needed and installs the `nibble-sessions` plugin, then starts or updates the server
 7. Installs the Claude Code status line script (see [Status Line](#status-line))
 8. Builds the sandbox image (`nibble-sandbox:latest`)
 9. Enables `nibble-resume.service` (systemd user service, resumes agents on reboot)
@@ -680,8 +678,7 @@ tests/browser_test.sh    # browser CDP script and PAGE_TEXT_JS fixture (needs no
 pytest -q tests/skills_sync_test.py  # skill sync and PR tests
 (cargo build --bin nibble && cd roam-plugin && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Pi Roam sessions and Claude Code chats (Node 26.15.1+)
 (cd pi-roam/chat-unread && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Chat unread plugin
-tests/pi_roam_link_inbox_test.sh  # Link inbox strict, server and standalone browser checks
-tests/pi_roam_install_test.sh  # Pi Roam installer / plugin sync (no real install)
+(cd pi-roam/link-inbox && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Link inbox plugin
 scripts/skills-lock.sh --check      # skill manifest drift
 cargo build         # dev build
 cargo build --release

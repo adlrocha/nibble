@@ -23,7 +23,8 @@ import {
 	type SessionObjects,
 	thingTools,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { LinkId, LinkKind } from "./contract.ts";
+import { LinkId, LinkKind, LinkRow } from "./contract.ts";
+import { nameOf } from "./name.ts";
 
 export default defineFacet((_host, self) => {
 	thingTools(self, LinkKind, {
@@ -42,14 +43,10 @@ function read() {
 			`Reads a saved link (${LINK_FROM}): its URL, note, fetched content, summaries (model and prompt version each) ` +
 			"and Q&A thread. Answers the link's row.",
 		parameters: obj({ link: LinkId }),
-		structuredOutputSchema: obj({ link: str() }),
+		structuredOutputSchema: LinkRow,
+		replay: "safe",
 		execute: async ({ link }, _api, context) =>
-			answered({
-				link: await chord(async (ctx) => {
-					const held = await getThingWith(LinkKind, link, "read", ctx);
-					return JSON.stringify(held.link.value);
-				}, context),
-			}),
+			answered(await chord(async (ctx) => (await getThingWith(LinkKind, link, "read", ctx)).link.value, context)),
 	});
 }
 
@@ -74,7 +71,7 @@ function save(here: SessionObjects["here"]) {
 							here,
 							inboxWorkspace(workspace),
 							LinkKind,
-							{ name: note ?? url, input: { url, note } },
+							{ name: nameOf(url, note), input: { url, note } },
 							ctx,
 						),
 					context,
@@ -95,7 +92,7 @@ function summarize() {
 		name: "summarize",
 		description:
 			`Writes a new summary of a saved link (${LINK_FROM}) beside the earlier ones, so they can be compared. ` +
-			"Uses the inbox settings' model. Answers `{ summary }` (the new summary's id).",
+			"Uses the inbox settings' model, else the Session defaults', else the first one offered. Answers `{ summary }` (the new summary's id).",
 		parameters: obj({ link: LinkId }),
 		structuredOutputSchema: obj({ summary: str() }),
 		execute: async ({ link }, _api, context) =>

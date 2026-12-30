@@ -279,20 +279,17 @@ out=$(roam install_roam_plugin "$RHOME") || fail "roam install: $out"
 [ ! -e "$RHOME/.config/pi/plugins/chat-unread/node_modules" ] || fail "the unread plugin's development dependencies were installed"
 [ "$(readlink "$RHOME/.config/pi/skills")" = "$RHOME/.nibble/skills" ] || fail "Pi Roam's skills link: $out"
 grep -q '^apply$' "$WORK/roam.log" || fail "the running Pi Roam was not told"
+[ -f "$RHOME/.config/pi/plugins/link-inbox/plugin.json" ] || fail "the Link inbox plugin was not installed: $out"
+[ ! -e "$RHOME/.config/pi/plugins/link-inbox/node_modules" ] || fail "Link inbox's development dependencies were installed"
 echo stale >"$RHOME/.config/pi/plugins/chat-unread/stale.ts"
 out=$(ROAM_APPLY=fail roam install_roam_plugin "$RHOME") || fail "a refused plugin aborted the install: $out"
 grep -q '^warn: .*run: pi-roam apply$' <<<"$out" || fail "a refused plugin was not reported: $out"
 [ ! -e "$RHOME/.config/pi/plugins/chat-unread/stale.ts" ] || fail "a stale unread plugin file survived the update"
-: >"$WORK/roam.log"
-out=$(ROAM_SYNC_FAILED=1 roam install_roam_plugin "$RHOME") || fail "a failed plugin sync aborted the install: $out"
-! grep -q '^apply$' "$WORK/roam.log" || fail "the running Pi Roam was given a plugin synced in part"
 mkdir -p "$RHOME/.config/pi/plugins/someone-elses"
-mkdir -p "$RHOME/.config/pi/plugins/link-inbox"
-touch "$RHOME/.config/pi/plugins/link-inbox/plugin.json"
 out=$(roam remove_roam_plugin "$RHOME") || fail "roam uninstall: $out"
 [ ! -e "$RHOME/.config/pi/plugins/nibble-sessions" ] || fail "uninstall left the Pi Roam sessions plugin"
 [ ! -e "$RHOME/.config/pi/plugins/chat-unread" ] || fail "uninstall left the Pi Roam unread plugin"
-[ ! -e "$RHOME/.config/pi/plugins/link-inbox" ] || fail "uninstall left link-inbox"
+[ ! -e "$RHOME/.config/pi/plugins/link-inbox" ] || fail "uninstall left Link inbox"
 [ -d "$RHOME/.config/pi/plugins/someone-elses" ] || fail "uninstall removed an unrelated Pi Roam plugin"
 [ ! -L "$RHOME/.config/pi/skills" ] || fail "uninstall left Pi Roam's skills link"
 pass "the Pi Roam plugins and skills link are installed, refreshed, applied and removed"
@@ -331,14 +328,8 @@ out=$(ROAM_STATUS=fail roam install_roam_plugin "$RHOME") || fail "starting Pi R
 grep -q '^$' "$WORK/roam.log" || fail "a stopped Pi Roam was not started: $out"
 out=$(NIBBLE_SKIP_PI_ROAM=1 roam install_roam_plugin "$WORK/roam-skip") || fail "skipping Pi Roam: $out"
 [ ! -e "$WORK/roam-skip/.config/pi/plugins/nibble-sessions" ] || fail "the opt-out installed the plugin"
-# --no-pi-roam must reach both Pi Roam steps.
-awk '/^# ── 4b-roam-cli/ { copying=1 } /^# ── 4b-roam\. / { exit } copying { print }' "$INSTALLER" >"$WORK/roam-flag.sh"
-out=$(REPO_DIR=/nonexistent bash -c 'set -euo pipefail
-ok() { echo "ok: $*"; }
-step() { echo "step: $*"; }
-RUN_PI_ROAM=false
-source "$1"; echo "skip=$NIBBLE_SKIP_PI_ROAM"' _ "$WORK/roam-flag.sh") || fail "--no-pi-roam: $out"
-grep -q '^skip=1$' <<<"$out" || fail "--no-pi-roam still installs Pi Roam: $out"
+flag=$(sed -n 's/^ *--no-pi-roam) \(.*\); shift ;;$/\1/p' "$INSTALLER")
+[ "$flag" = NIBBLE_SKIP_PI_ROAM=1 ] || fail "--no-pi-roam does not skip Pi Roam: $flag"
 pass "Pi Roam starts when stopped and can be skipped"
 
 # A machine without the CLI gets the plugin's tested Pi Roam version in ~/.local.

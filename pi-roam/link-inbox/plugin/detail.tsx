@@ -116,7 +116,7 @@ function FetchPanel({
 }: {
 	readonly row: LinkRow;
 	readonly write: WriteOfLink | undefined;
-	readonly action: ActionOfLink;
+	readonly action: Action;
 	readonly onEditSource: () => void;
 }) {
 	const { t } = useMessages(messages);
@@ -162,7 +162,7 @@ function SourceEditor({
 }: {
 	readonly row: LinkRow;
 	readonly write: WriteOfLink | undefined;
-	readonly action: ActionOfLink;
+	readonly action: Action;
 	readonly onClose: () => void;
 }) {
 	const { t } = useMessages(messages);
@@ -201,7 +201,7 @@ function Summaries({
 }: {
 	readonly row: LinkRow;
 	readonly write: WriteOfLink | undefined;
-	readonly action: ActionOfLink;
+	readonly action: Action;
 	readonly override: ModelChoice | null;
 }) {
 	const { t } = useMessages(messages);
@@ -237,7 +237,7 @@ function SummaryCard({
 }: {
 	readonly summary: Summary;
 	readonly write: WriteOfLink | undefined;
-	readonly action: ActionOfLink;
+	readonly action: Action;
 }) {
 	const { t } = useMessages(messages);
 	return (
@@ -270,7 +270,7 @@ function Thread({
 }: {
 	readonly row: LinkRow;
 	readonly write: WriteOfLink | undefined;
-	readonly action: ActionOfLink;
+	readonly action: Action;
 	readonly override: ModelChoice | null;
 }) {
 	const { t } = useMessages(messages);
@@ -333,8 +333,7 @@ function TurnView({ turn }: { readonly turn: Turn }) {
 }
 
 /** The link's hold as this file uses it (the `link` member read). */
-export type HeldOfLink = Held<typeof LinkKind.contract, readonly ["link"]>;
+type HeldOfLink = Held<typeof LinkKind.contract, readonly ["link"]>;
 /** The link's Write access (its methods), when the reader has it. */
 type WriteOfLink = NonNullable<HeldOfLink["can"]["write"]>;
 /** The component's calls. */
-type ActionOfLink = Action;

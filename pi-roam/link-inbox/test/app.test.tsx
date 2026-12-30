@@ -1,3 +1,4 @@
+// roam-test: plugins plugin
 // The Link inbox app in a real browser: the capture box saves a link into the list, and a row opens its detail.
 
 import assert from "node:assert/strict";
@@ -7,10 +8,14 @@ import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { CodingRailRows, type RailRow } from "@earendil-works/pi-roam/v1/web/coding";
 import { useState } from "react";
-import { InboxApp, LinkCard } from "../app.tsx";
-import { Inbox, type LinkId, LinkKind, LinkView } from "../contract.ts";
-import { linkInboxPlugin } from "../plugin.ts";
-import type { AppMode } from "../route.ts";
+import { InboxApp, LinkCard } from "../plugin/app.tsx";
+import { Inbox, type LinkId, LinkKind, LinkView } from "../plugin/contract.ts";
+import { linkInboxPlugin } from "../plugin/plugin.ts";
+import type { AppMode } from "../plugin/route.ts";
+import web from "../plugin/web.tsx";
+
+/** The plugin's own page part: the test kit loads it only for tests inside the plugin's folder. */
+const PAGE = [{ name: "link-inbox", facet: web }];
 
 /** The action as the coding rail composes it, with the plugin's own page hold mounted by the page. */
 function RailArchive({ row }: { readonly row: RailRow }) {
@@ -33,7 +38,7 @@ function App() {
 }
 
 it("saves a link from the capture box and lists it", async () => {
-	const page = await componentPage({ as: "owner" });
+	const page = await componentPage({ as: "owner", facets: PAGE });
 	page.render(<App />);
 	await page.loaded();
 	const field = await page.screen.findByLabelText("Link to a post, article or PDF");
@@ -52,7 +57,7 @@ it("saves a link from the capture box and lists it", async () => {
 });
 
 it("settles a search without retriggering it", async () => {
-	const page = await componentPage({ as: "owner" });
+	const page = await componentPage({ as: "owner", facets: PAGE });
 	page.render(<App />);
 	await page.loaded();
 	const field = await page.screen.findByPlaceholderText("Search links");
@@ -65,7 +70,7 @@ it("settles a search without retriggering it", async () => {
 });
 
 it("doesn't say it is summarizing once the summary failed", async () => {
-	const page = await componentPage({ as: "owner" });
+	const page = await componentPage({ as: "owner", facets: PAGE });
 	const error = "Content saved, but the summary failed: no model";
 	page.render(
 		<LinkCard
@@ -86,7 +91,7 @@ it("doesn't say it is summarizing once the summary failed", async () => {
 });
 
 it("archives from the rail without deleting the link or its detail", async () => {
-	const page = await componentPage({ as: "owner" });
+	const page = await componentPage({ as: "owner", facets: PAGE });
 	const link = await page.things.make({
 		kind: LinkKind.name,
 		workspace: page.pi,
