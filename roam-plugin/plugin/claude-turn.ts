@@ -103,7 +103,10 @@ export class ClaudeTurn {
 		if (session?.pid === undefined)
 			throw new Error("The Claude Code session ended before it took your message. Send it again.");
 		if (session.isAsking) return;
-		const { isSent, draft } = await this.cli.say(session, first, this.#draft, () => this.isRunning);
+		const before = this.#draft;
+		// Where typing fails halfway, both may be in the input; clearing what isn't there does nothing.
+		this.#draft = `${before}\n${first}`;
+		const { isSent, draft } = await this.cli.say(session, first, before, () => this.isRunning);
 		this.#draft = draft;
 		if (isSent) {
 			this.outbox.shift();
@@ -133,7 +136,10 @@ export class ClaudeTurn {
 		}
 		// One Claude has taken off its list still has its transcript.
 		const cwd = session?.cwd ?? (await folder());
-		return sessionIdOf(this.cli, await this.cli.resume(this.sessionId, cwd, text, choice));
+		const goesOnAs = await sessionIdOf(this.cli, await this.cli.resume(this.sessionId, cwd, text, choice));
+		// Claude has it now, also where a Stop came meanwhile and forgot it.
+		this.awaited = [text];
+		return goesOnAs;
 	}
 
 	/** Claude's own Stop, where it still works; whether it did. */

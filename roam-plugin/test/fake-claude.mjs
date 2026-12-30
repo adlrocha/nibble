@@ -39,6 +39,7 @@ if (args[0] === "agents") {
 } else if (args[0] === "--bg") {
 	const prompt = args[args.indexOf("--") + 1];
 	const resumed = after("--resume");
+	if (existsSync(join(root, "slow-start"))) await sleep(1_500);
 	const row = rows().find(({ sessionId }) => sessionId === resumed) ?? {
 		kind: "background",
 		id: randomUUID().slice(0, 8),

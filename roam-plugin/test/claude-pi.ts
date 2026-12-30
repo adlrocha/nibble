@@ -32,6 +32,7 @@ import {
 	ids,
 	owner as machineOwner,
 	type PagePerson,
+	person,
 	TEST_MODEL_PROVIDER,
 	type TestServer,
 	testModelProvider,
@@ -215,6 +216,15 @@ export async function asked(): Promise<{ request: RequestId; input: ClaudeAsked 
 }
 export const reply = (request: RequestId, answer: ClaudeAnswered) =>
 	asOwner(async (ctx) => (await ctx.get(Request, { request })).answer!({ answer }, ctx));
+
+/** An answer from somebody who may write in the chat, but isn't an owner or admin. */
+export async function replyAsEditor(session: SessionId, request: RequestId, answer: ClaudeAnswered): Promise<void> {
+	const editor = await person(t, { name: "Editor", in: [session] }, context);
+	await (await t.client(editor, context)).root(
+		async (ctx) => (await ctx.get(Request, { request })).answer!({ answer }, ctx),
+		context,
+	);
+}
 
 /** The chats at the top of Pi, by name. */
 export const chats = () =>

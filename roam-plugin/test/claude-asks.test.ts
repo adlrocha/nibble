@@ -11,6 +11,7 @@ import {
 	natives,
 	pending,
 	reply,
+	replyAsEditor,
 	restart,
 	said,
 	send,
@@ -62,6 +63,17 @@ it("takes an answer that comes after a while", async () => {
 	await new Promise((resolve) => setTimeout(resolve, 5_000));
 	await reply(request, { allow: true, note: "", answers: [] });
 	await said(session, "Allowed touch f");
+});
+
+it("takes no answer from somebody who may only write in the chat", async () => {
+	const session = await chat();
+	await send(session, "ask touch g");
+	const { request } = await asked();
+	await assert.rejects(replyAsEditor(session, request, { allow: true, note: "", answers: [] }));
+	assert.equal((await pending()).length, 1, "it still waits for an owner");
+	assert.ok(!transcript().includes("Allowed"));
+	await reply(request, { allow: true, note: "", answers: [] });
+	await said(session, "Allowed touch g");
 });
 
 it("stops Claude after a restart too", async () => {

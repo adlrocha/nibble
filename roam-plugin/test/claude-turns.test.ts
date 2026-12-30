@@ -1,8 +1,10 @@
 // Turns of a chat with Claude Code: its steps, Stop, and the same native session from one to the next.
 import assert from "node:assert/strict";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { it } from "node:test";
 import { STEP_TOOL } from "../plugin/claude-contract.ts";
-import { calls, chat, eventually, native, natives, said, send, stop, transcript } from "./claude-pi.ts";
+import { calls, chat, eventually, home, native, natives, said, send, stop, transcript } from "./claude-pi.ts";
 
 it("starts a session, goes on in it, and shows its steps", async () => {
 	const session = await chat();
@@ -27,6 +29,24 @@ it("interrupts Claude on Stop and takes the next message in the same session", a
 	await send(session, "say again");
 	await said(session, "again");
 	assert.equal(natives().length, 1);
+});
+
+it("stops a message that is still being given to a session Claude has to start again", async () => {
+	const session = await chat();
+	await send(session, "say one");
+	await said(session, "one");
+	const [row] = natives();
+	native("stop", row!.id);
+	native("rm", row!.id);
+	writeFileSync(join(home, "fake", "slow-start"), "");
+	await send(session, "slow work");
+	await eventually("Claude is started again", () => calls().filter(([first]) => first === "--bg").length === 2);
+	await stop(session);
+	await eventually("Claude was started and interrupted", () => natives()[0]?.state === "done");
+	assert.ok(transcript().includes("[Request interrupted by user]"));
+	rmSync(join(home, "fake", "slow-start"));
+	await send(session, "say again");
+	await said(session, "again");
 });
 
 it("goes on with a session that has no process, with another model where one is picked", async () => {
