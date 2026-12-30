@@ -3,12 +3,15 @@
 
 import { Markdown } from "@earendil-works/elanor-markdown/react";
 import { Button, Stack, Text, TextArea } from "@earendil-works/elanor-react";
-import type { Static } from "@earendil-works/pi-roam/v1";
+import { isChordError, MyMarks, type Static } from "@earendil-works/pi-roam/v1";
+import { ReadAt } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ErrorLine,
+	messageOf,
 	TerminalIcon,
 	type ThingViewProps,
 	useAction,
+	useHeld,
 	useLinks,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
@@ -40,6 +43,9 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 	const latestRef = useRef(latest);
 	const branchRef = useRef(branch);
 	const [draft, setDraft] = useState("");
+	const marksHold = useHeld(MyMarks, {}, []);
+	const marks = marksHold.kind === "ready" ? marksHold.held.plain : undefined;
+	const readAction = useAction(marks);
 
 	useEffect(() => {
 		let current = true;
@@ -62,6 +68,20 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 			current = false;
 		};
 	}, [transcriptOverlap, read, record]);
+
+	useEffect(() => {
+		const readAt = Math.max(record.answeredAt, record.activityAt);
+		if (marks === undefined) return;
+		void readAction.overlap(async (ctx) => {
+			if (readAt > 0)
+				try {
+					await marks.set({ workspace, row: thing, mark: ReadAt.name, value: readAt }, ctx);
+				} catch (error) {
+					if (!(isChordError(error, "invalid") && messageOf(error)?.key === "markBelow")) throw error;
+				}
+			await marks.set({ workspace, row: thing, mark: "nibble.unread.manually-unread", value: false }, ctx);
+		});
+	}, [readAction.overlap, marks, record.answeredAt, record.activityAt, thing, workspace]);
 
 	const loadOlder = async () => {
 		if (read === undefined || nextBeforeId === undefined) return;
@@ -99,6 +119,11 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 					{active && write !== undefined && (
 						<Button pending={action.pending} onClick={() => action.run((ctx) => write.stop(ctx))}>
 							{t("stop")}
+						</Button>
+					)}
+					{write !== undefined && (
+						<Button pending={action.pending} onClick={() => action.run((ctx) => write.archive(ctx))}>
+							{t("archive")}
 						</Button>
 					)}
 					<Button
@@ -150,7 +175,7 @@ export function ClaudeConversation({ workspace, thing, held }: ThingViewProps<ty
 			) : (
 				<Text className={styles.notice}>{t(record.state === "blocked" ? "permissionReply" : "activeReply")}</Text>
 			)}
-			<ErrorLine text={action.error ?? transcriptAction.error} />
+			<ErrorLine text={action.error ?? transcriptAction.error ?? readAction.error} />
 		</Stack>
 	);
 }

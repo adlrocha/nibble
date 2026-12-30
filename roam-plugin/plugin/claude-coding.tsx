@@ -1,9 +1,10 @@
 // Native Claude rows in Coding: their live roster state and an explicit route to the official terminal.
 import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { SmartToyIcon, useMessages, useThing } from "@earendil-works/pi-roam/v1/web";
+import { SmartToyIcon, useThing } from "@earendil-works/pi-roam/v1/web";
 import type { CodingRailRow, RailAction, RailRow } from "@earendil-works/pi-roam/v1/web/coding";
+import { SessionMark } from "@earendil-works/pi-roam/v1/web/sessions";
+import { ARCHIVE_CLAUDE } from "./claude-archive.tsx";
 import { type ClaudeSessionId, ClaudeSessionKind, ClaudeTerminalView } from "./claude-contract.ts";
-import { stateLabel } from "./claude-conversation.tsx";
 import { messages } from "./claude-messages.ts";
 import { nibblePlugin } from "./plugin.ts";
 
@@ -14,10 +15,10 @@ function ClaudeMark({ row }: { readonly row: RailRow }) {
 }
 
 function ClaudeThingMark({ workspace, thing }: { readonly workspace: WorkspaceId; readonly thing: ClaudeSessionId }) {
-	const { t } = useMessages(messages);
 	const hold = useThing(ClaudeSessionKind, workspace, thing, ["record"]);
 	if (hold.kind !== "ready") return null;
-	return <span data-claude-state={hold.held.data.record.state}>{t(stateLabel(hold.held.data.record.state))}</span>;
+	const state = hold.held.data.record.state;
+	return state === "working" || state === "failed" ? <SessionMark status={state} /> : null;
 }
 
 export const CLAUDE_ROWS: CodingRailRow = {
@@ -25,6 +26,7 @@ export const CLAUDE_ROWS: CodingRailRow = {
 	icon: () => <SmartToyIcon />,
 	mark: ClaudeMark,
 	actions: [
+		ARCHIVE_CLAUDE,
 		{
 			id: nibblePlugin.id("open-claude-terminal"),
 			title: messages.message("openTerminal"),

@@ -141,6 +141,58 @@ export function parseTranscript(text: string): ClaudeMessage[] {
 	return parseTranscriptDocument(text).messages;
 }
 
+/** Final assistant text only: tool calls, thinking and sidechain steps are not a new answer to read. */
+export function assistantAnsweredAt(text: string): number {
+	const toolMessages = new Set<string>();
+	const answers: { id?: string; at: number }[] = [];
+	for (const line of text.split("\n")) {
+		try {
+			const raw = JSON.parse(line) as {
+				type?: unknown;
+				isSidechain?: unknown;
+				timestamp?: unknown;
+				message?: unknown;
+			};
+			if (typeof raw !== "object" || raw === null || raw.type !== "assistant" || raw.isSidechain === true) continue;
+			const message = object(raw.message);
+			if (message === undefined) continue;
+			const id = typeof message.id === "string" ? message.id : undefined;
+			const content = message.content;
+			const callsTool =
+				message.stop_reason === "tool_use" ||
+				(Array.isArray(content) && content.some((part) => object(part)?.type === "tool_use"));
+			if (callsTool && id !== undefined) toolMessages.add(id);
+			const hasText =
+				typeof content === "string"
+					? content.trim() !== ""
+					: Array.isArray(content) &&
+						content.some((part) => {
+							const block = object(part);
+							return block?.type === "text" && typeof block.text === "string" && block.text.trim() !== "";
+						});
+			if (hasText && !callsTool && typeof raw.timestamp === "string") {
+				const at = Date.parse(raw.timestamp);
+				if (Number.isFinite(at)) answers.push({ ...(id ? { id } : {}), at });
+			}
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+		}
+	}
+	return answers.filter(({ id }) => id === undefined || !toolMessages.has(id)).at(-1)?.at ?? 0;
+}
+
+/** Newest final assistant answer's own timestamp, never the reader's clock or a user prompt. */
+export async function transcriptAnsweredAt(sessionId: string, home?: string): Promise<number> {
+	const path = await transcriptPath(sessionId, home);
+	return path === undefined ? 0 : assistantAnsweredAt(await readFile(path, "utf8"));
+}
+
+/** Last transcript write time, used only as a read/unread activity fact. */
+export async function transcriptActivityAt(sessionId: string, home?: string): Promise<number | undefined> {
+	const path = await transcriptPath(sessionId, home);
+	return path === undefined ? undefined : Math.floor((await stat(path)).mtimeMs);
+}
+
 export async function readTranscript(sessionId: string, home?: string): Promise<TranscriptDocument> {
 	const path = await transcriptPath(sessionId, home);
 	return path === undefined ? { messages: [], branch: "" } : parseTranscriptDocument(await readFile(path, "utf8"));

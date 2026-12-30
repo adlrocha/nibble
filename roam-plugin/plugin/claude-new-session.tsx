@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useState } from "react";
 import { ClaudeController } from "./claude-contract.ts";
+import { ClaudeActionHost } from "./claude-host.ts";
 import { messages } from "./claude-messages.ts";
 import styles from "./claude-view.module.css";
 import { nibblePlugin } from "./plugin.ts";
@@ -28,6 +29,7 @@ export function NewClaudeSession({ root }: { readonly root: WorkspaceId }) {
 	if (hold.kind !== "ready") return null;
 	return (
 		<>
+			<ClaudeActionHost />
 			<Button hierarchy="tertiary" iconStart={<AddIcon />} onClick={() => sheet.open("nibble-new-claude")}>
 				{t("newSession")}
 			</Button>

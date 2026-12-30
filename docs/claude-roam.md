@@ -51,6 +51,23 @@ The attached terminal needs This device's pi-env daemon. Without it, use
 `claude agents` and `claude attach <id>` in a normal terminal. No systemd unit
 or network listener is added for the dashboard.
 
+## Read, unread and archive
+
+Claude sessions use the same automatic read-at and manual unread marks as Pi
+chats. The Claude Unread section includes new final answers and input-needed
+turns; opening a session advances its read mark and clears its manual mark.
+The rail no longer shows Stopped, Ready or Needs input as text.
+
+Archive removes only the Pi dashboard wrapper and stores an archived record.
+It never stops Claude, deletes a transcript, or touches a worktree. Restore
+recreates one keyed wrapper for the same Claude UUID after archive removal has
+settled.
+
+Legacy fixed wrappers from the initial dashboard implementation remain in Pi's
+local data, but their old kind is no longer registered or displayed. Native
+Claude history is the source of truth. New keyed wrappers deliberately start
+with fresh read/unread state rather than carrying marks across thing IDs.
+
 This release controls native sessions on This device. It does not migrate
 nibble's existing zellij or sandbox runtimes, start remote sessions, or drive
 other agent vendors.

@@ -1,4 +1,4 @@
-// roam-test: plugins ./plugin
+// roam-test: plugins ./plugin ../pi-roam/chat-unread
 // The native start form in a real browser: input reaches the controller intact and a refusal stays beside the form.
 import assert from "node:assert/strict";
 import { it } from "node:test";

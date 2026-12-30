@@ -50,6 +50,7 @@ function fixture(rows: NativeSession[] = [session], beforeStart?: () => Promise<
 			return "thing" as ClaudeSessionId;
 		},
 		abandon: async () => {},
+		archive: async () => {},
 		prune: async (present) => {
 			pruned.push([...present]);
 		},

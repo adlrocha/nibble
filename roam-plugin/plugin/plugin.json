@@ -5,5 +5,5 @@
 	"title": "Nibble sessions",
 	"description": "Keeps nibble's conversation history and drives native Claude Code sessions from Pi Roam.",
 	"icon": "smart_toy",
-	"requires": ["pi.environments", "pi.sign-in"]
+	"requires": ["pi.environments", "pi.sign-in", "nibble.unread"]
 }

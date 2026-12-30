@@ -1,10 +1,12 @@
 // The small persistent mapping between Claude UUIDs and Pi thing ids. Runtime state and transcripts are not duplicated.
 import {
 	arr,
+	bool,
 	type Ctx,
 	eq,
 	type FacetHost,
 	type Implementation,
+	int,
 	method,
 	nul,
 	obj,
@@ -14,12 +16,12 @@ import {
 	str,
 	union,
 } from "@earendil-works/pi-roam/v1";
-import { ClaudeSessionId } from "./claude-contract.ts";
+import { ClaudeArchivedRecord, ClaudeSessionId } from "./claude-contract.ts";
 import { nibblePlugin } from "./plugin.ts";
 
 export const StoredClaudeSession = obj({ thing: ClaudeSessionId, sessionId: str() });
-export const ClaudeStore = nibblePlugin.local("claude-store", {
-	version: 1,
+export const ClaudeStore = nibblePlugin.local("claude-store-v2", {
+	version: 2,
 	params: {},
 	members: {
 		sessions: queries(StoredClaudeSession, {
@@ -32,19 +34,36 @@ export const ClaudeStore = nibblePlugin.local("claude-store", {
 		put: method(StoredClaudeSession),
 		remove: method(obj({ thing: ClaudeSessionId })),
 		list: method(obj({}), arr(StoredClaudeSession)),
+		archived: queries(ClaudeArchivedRecord, { all: obj({}) }),
+		archive: method(ClaudeArchivedRecord),
+		restore: method(obj({ sessionId: str() })),
+		isArchived: method(obj({ sessionId: str() }), bool()),
 	},
 });
 
-const Sessions = nibblePlugin.table("claude-sessions", {
+const Sessions = nibblePlugin.table("claude-sessions-v2", {
 	version: 1,
 	columns: { thing: ClaudeSessionId, sessionId: str() },
 	key: ["thing"],
 	indexes: { by_session: ["sessionId"] },
 });
 
+const Archived = nibblePlugin.table("claude-archive-v2", {
+	version: 1,
+	columns: {
+		sessionId: str(),
+		name: str(),
+		cwd: str(),
+		startedAt: int(),
+		state: str(),
+	},
+	key: ["sessionId"],
+});
+
 export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(ClaudeStore, (_params, self) => {
 		const sessions = self.table(Sessions);
+		const archived = self.table(Archived);
 		const implementation: Implementation<typeof ClaudeStore, Ctx<PiRoamPrincipal>> = {
 			sessions: self.queries(
 				sessions,
@@ -71,6 +90,23 @@ export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
 					return null;
 				}, ctx),
 			list: async (_args, ctx) => (await implementation.sessions.all.page({}, 10_000, ctx)).items,
+			archived: self.queries(
+				archived,
+				{ map: (row) => row, reads: ["sessionId", "name", "cwd", "startedAt", "state"] },
+				{ all: (_args: Record<string, never>) => query(Archived) },
+			),
+			archive: (record, ctx) =>
+				self.tx(async (tx) => {
+					tx.put(archived, record);
+					return null;
+				}, ctx),
+			restore: ({ sessionId }, ctx) =>
+				self.tx(async (tx) => {
+					tx.delete(archived, { sessionId });
+					return null;
+				}, ctx),
+			isArchived: async ({ sessionId }, ctx) =>
+				(await implementation.archived.all.page({}, 10_000, ctx)).items.some((row) => row.sessionId === sessionId),
 		};
 		return implementation;
 	});

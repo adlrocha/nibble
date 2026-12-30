@@ -2,7 +2,7 @@
 // the real nibble binary lists, reads and indexes from it.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
@@ -20,6 +20,7 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-roam/v1/worke
 
 const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
 const NIBBLE = process.env.NIBBLE_BIN ?? fileURLToPath(new URL("../../target/debug/nibble", import.meta.url));
+const UNREAD_SOURCE = fileURLToPath(new URL("../../pi-roam/chat-unread/plugin/", import.meta.url));
 const realHome = process.env.HOME;
 
 let home: string;
@@ -28,7 +29,9 @@ let h: TestHarness | undefined;
 beforeEach(async () => {
 	home = mkdtempSync(join(tmpdir(), "nibble-roam-"));
 	process.env.HOME = home;
-	t = await testServer({ plugins: [ROOT, TEST_MODEL_PROVIDER] }, context);
+	const unread = join(home, "unread");
+	cpSync(UNREAD_SOURCE, unread, { recursive: true });
+	t = await testServer({ plugins: [ROOT, unread, TEST_MODEL_PROVIDER] }, context);
 	h = await testHarness(t, { plugins: [ROOT] }, context);
 });
 afterEach(async () => {

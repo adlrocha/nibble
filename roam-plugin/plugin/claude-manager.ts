@@ -1,13 +1,16 @@
 // Reconciles native sessions and serializes lifecycle operations per conversation. Failed discovery preserves the last
 // good snapshot; resume never guesses that an active or unknown conversation is safe to start again.
-import { type Ctx, invalid } from "@earendil-works/pi-roam/v1";
+import { type Ctx, invalid, reportError } from "@earendil-works/pi-roam/v1";
 import type { ClaudeCli } from "./claude-cli.ts";
 import type { ClaudeRecord, ClaudeSessionId } from "./claude-contract.ts";
 import { messages } from "./claude-messages.ts";
+import { transcriptActivityAt, transcriptAnsweredAt } from "./claude-transcript.ts";
 
 export type DirectoryHooks = {
-	prepare(sessionId: string, name: string, ctx: Ctx): Promise<ClaudeSessionId>;
+	prepare(sessionId: string, name: string, ctx: Ctx): Promise<ClaudeSessionId | undefined>;
+	publish?(records: ReadonlyMap<string, ClaudeRecord>, ctx: Ctx): Promise<void>;
 	abandon(thing: ClaudeSessionId, ctx: Ctx): Promise<void>;
+	archive(record: ClaudeRecord, ctx: Ctx): Promise<void>;
 	prune(present: ReadonlySet<string>, ctx: Ctx): Promise<void>;
 };
 
@@ -20,6 +23,7 @@ export class ClaudeManager {
 	#polling: Promise<void> = Promise.resolve();
 	readonly #queues = new Map<string, Promise<unknown>>();
 	readonly #pendingStarts = new Set<string>();
+	readonly #failedTranscripts = new Set<string>();
 
 	readonly cli: ClaudeCli;
 	readonly hooks: DirectoryHooks;
@@ -55,8 +59,51 @@ export class ClaudeManager {
 		for (const sessionId of this.#pendingStarts) present.add(sessionId);
 		await this.hooks.prune(present, ctx);
 		this.#revision += 1;
-		this.#records = new Map(sessions.map((session) => [session.sessionId, { ...session, revision: this.#revision }]));
+		const nextRecords = new Map<string, ClaudeRecord>();
+		for (const session of sessions) {
+			const previous = this.#records.get(session.sessionId);
+			let modified: number | undefined;
+			let transcriptAnswered = previous?.answeredAt ?? 0;
+			try {
+				modified = await transcriptActivityAt(session.sessionId);
+				transcriptAnswered = await transcriptAnsweredAt(session.sessionId);
+				this.#failedTranscripts.delete(session.sessionId);
+			} catch (error) {
+				// One oversized or changing transcript must not stop every other session's roster and facts.
+				if (!this.#failedTranscripts.has(session.sessionId))
+					reportError(`nibble: could not read Claude transcript ${session.sessionId}`, error, ctx);
+				this.#failedTranscripts.add(session.sessionId);
+				modified = previous?.activityAt;
+			}
+			const activityAt = Math.max(
+				modified ?? 0,
+				transcriptAnswered,
+				previous?.state === session.state ? (previous.activityAt ?? 0) : Date.now(),
+			);
+			const answeredAt = Math.max(transcriptAnswered, session.state === "blocked" ? activityAt : 0);
+			nextRecords.set(session.sessionId, { ...session, revision: this.#revision, activityAt, answeredAt });
+		}
+		this.#records = nextRecords;
 		this.changed(this.#records);
+		await this.hooks.publish?.(this.#records, ctx);
+	}
+
+	/** Archives the Pi entry, with removal settled before a queued restore can run. */
+	async archive(sessionId: string, ctx: Ctx): Promise<void> {
+		return this.#one(sessionId, async () => {
+			const record = this.#records.get(sessionId);
+			if (record === undefined) throw invalid("args", `claude: ${sessionId} is not in the native roster`);
+			await this.hooks.archive(record, ctx);
+		});
+	}
+
+	/** Adopts an archived conversation again after its archive record was cleared. */
+	async restore(sessionId: string, name: string, ctx: Ctx): Promise<ClaudeSessionId> {
+		return this.#one(sessionId, async () => {
+			const thing = await this.hooks.prepare(sessionId, name, ctx);
+			if (thing === undefined) throw invalid("args", `claude: ${sessionId} is still archived`);
+			return thing;
+		});
 	}
 
 	/** Starts after persisting the preselected UUID's wrapper, so a later discovery failure cannot invite a duplicate. */
@@ -68,7 +115,9 @@ export class ClaudeManager {
 			this.#pendingStarts.add(input.sessionId);
 			let thing: ClaudeSessionId;
 			try {
-				thing = await this.hooks.prepare(input.sessionId, input.name ?? "Claude Code", ctx);
+				const prepared = await this.hooks.prepare(input.sessionId, input.name ?? "Claude Code", ctx);
+				if (prepared === undefined) throw invalid("args", `claude: ${input.sessionId} is archived`);
+				thing = prepared;
 			} catch (error) {
 				this.#pendingStarts.delete(input.sessionId);
 				throw error;

@@ -5,16 +5,30 @@ import { isAbsolute } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
 	defineFacet,
+	type EpochMs,
 	type FacetHost,
 	invalid,
 	type PiRoamPrincipal,
 	reportError,
 	uuidv7,
 } from "@earendil-works/pi-roam/v1";
-import { admitOwner, makeThing, Things, thingServer } from "@earendil-works/pi-roam/v1/server";
+import {
+	admitOwner,
+	makeThing,
+	serveSelections,
+	setRowFacts,
+	Things,
+	thingServer,
+} from "@earendil-works/pi-roam/v1/server";
 import { persistClaudeMapping } from "./claude-adoption.ts";
 import { ClaudeCli } from "./claude-cli.ts";
-import { ClaudeController, ClaudeDirectory, type ClaudeRecord, ClaudeSessionKind } from "./claude-contract.ts";
+import {
+	ClaudeController,
+	ClaudeDirectory,
+	type ClaudeRecord,
+	ClaudeSessionKind,
+	ClaudeUnreadSessions,
+} from "./claude-contract.ts";
 import { ClaudeManager } from "./claude-manager.ts";
 import { ClaudeStore, serveClaudeStore } from "./claude-store.ts";
 import { attachUrl, serveClaudeTerminal } from "./claude-terminal.ts";
@@ -26,6 +40,7 @@ const POLL_MS = 3000;
 
 export default defineFacet((host) => {
 	serveClaudeStore(host);
+	serveSelections(host, [ClaudeUnreadSessions]);
 	serveDirectory(host);
 	serveOwnerController(host);
 	serveKind(host);
@@ -36,11 +51,13 @@ export default defineFacet((host) => {
 function serveDirectory(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(ClaudeDirectory, (_params, self) => {
 		const records = self.writable<ClaudeRecord[]>([]);
+		const store = self.get(ClaudeStore, {});
+		const archived = self.liveQuery(store.archived.all, {}, { first: 10_000 });
 		const manager = new ClaudeManager(
 			new ClaudeCli(),
 			{
 				prepare: async (sessionId, name, ctx) => {
-					const store = await ctx.get(ClaudeStore, {});
+					if (await store.isArchived({ sessionId }, ctx)) return undefined;
 					const existing = await store.find({ sessionId }, ctx);
 					if (existing !== null) return existing.thing;
 					const things = await ctx.get(Things, {});
@@ -51,7 +68,7 @@ function serveDirectory(host: FacetHost<PiRoamPrincipal>): void {
 								await makeThing(
 									things,
 									ClaudeSessionKind,
-									{ workspace, name, input: { sessionId }, by: BY, fixed: true },
+									{ workspace, name, input: { sessionId }, by: BY, key: sessionId },
 									ctx,
 								)
 							).thing,
@@ -69,14 +86,59 @@ function serveDirectory(host: FacetHost<PiRoamPrincipal>): void {
 					const store = await ctx.get(ClaudeStore, {});
 					await store.remove({ thing }, ctx);
 				},
+				archive: async (record, ctx) => {
+					await store.archive(
+						{
+							sessionId: record.sessionId,
+							name: record.name,
+							cwd: record.cwd,
+							startedAt: record.startedAt,
+							state: record.state,
+						},
+						ctx,
+					);
+					const stored = await store.find({ sessionId: record.sessionId }, ctx);
+					if (stored === null) throw invalid("args", `claude: ${record.sessionId} has no Pi mapping`);
+					const things = await ctx.get(Things, {});
+					await things.remove({ thing: stored.thing }, ctx);
+					for (let attempt = 0; (await store.find({ sessionId: record.sessionId }, ctx)) !== null; attempt++) {
+						if (attempt >= 100) throw new Error("Claude archive did not finish removing its Pi entry");
+						await delay(50);
+					}
+				},
 				prune: async (present, ctx) => {
-					const store = await ctx.get(ClaudeStore, {});
 					const stale = (await store.list({}, ctx)).filter(({ sessionId }) => !present.has(sessionId));
 					if (stale.length === 0) return;
 					const things = await ctx.get(Things, {});
 					for (const { thing } of stale) {
 						await things.remove({ thing }, ctx);
 						await store.remove({ thing }, ctx);
+					}
+				},
+				publish: async (records, ctx) => {
+					const things = await ctx.get(Things, {});
+					for (const record of records.values()) {
+						const stored = await store.find({ sessionId: record.sessionId }, ctx);
+						if (stored === null) continue;
+						const attention =
+							record.state === "blocked"
+								? "needs-you"
+								: record.state === "working"
+									? "working"
+									: record.state === "failed"
+										? "failed"
+										: "none";
+						await setRowFacts(
+							things,
+							ClaudeSessionKind,
+							{
+								row: stored.thing,
+								touchedAt: record.activityAt as EpochMs,
+								attention,
+								summary: { answeredAt: record.answeredAt },
+							},
+							ctx,
+						);
 					}
 				},
 			},
@@ -95,6 +157,7 @@ function serveDirectory(host: FacetHost<PiRoamPrincipal>): void {
 		});
 		return {
 			records: self.derive([records], ([rows]) => rows),
+			archived: self.derive([archived], ([{ rows }]) => rows),
 			start: async ({ folder, prompt, name }, ctx) => {
 				if (!isAbsolute(folder)) throw invalid("args", "claude: the project folder must be absolute");
 				if (!(await stat(folder)).isDirectory())
@@ -112,6 +175,19 @@ function serveDirectory(host: FacetHost<PiRoamPrincipal>): void {
 				await manager.stop(sessionId, ctx);
 				return null;
 			},
+			archive: async ({ sessionId }, ctx) => {
+				await manager.archive(sessionId, ctx);
+				return null;
+			},
+			restore: async ({ sessionId }, ctx) => {
+				const row = (await store.archived.all.page({}, 10_000, ctx)).items.find(
+					(candidate) => candidate.sessionId === sessionId,
+				);
+				if (row === undefined) throw invalid("args", `claude: ${sessionId} is not archived`);
+				if (!manager.records.has(sessionId)) throw invalid("args", `claude: ${sessionId} is no longer available`);
+				await store.restore({ sessionId }, ctx);
+				return manager.restore(sessionId, row.name, ctx);
+			},
 		};
 	});
 }
@@ -123,9 +199,12 @@ function serveOwnerController(host: FacetHost<PiRoamPrincipal>): void {
 			const directory = self.get(ClaudeDirectory, {});
 			return {
 				records: directory.records,
+				archived: directory.archived,
 				start: (args, ctx) => directory.start(args, ctx),
 				resume: (args, ctx) => directory.resume(args, ctx),
 				stop: (args, ctx) => directory.stop(args, ctx),
+				archive: (args, ctx) => directory.archive(args, ctx),
+				restore: (args, ctx) => directory.restore(args, ctx),
 			};
 		},
 		{ admit: admitOwner },
@@ -157,11 +236,14 @@ function serveKind(host: FacetHost<PiRoamPrincipal>): void {
 							state: "unknown",
 							startedAt: 0,
 							revision: 0,
+							activityAt: 0,
+							answeredAt: 0,
 						};
 					}),
 				transcript: async ({ beforeId }) => transcriptPage(await readTranscript(sessionId()), beforeId),
 				resume: ({ prompt }, ctx) => directory.resume({ sessionId: sessionId(), prompt }, ctx),
 				stop: (ctx) => directory.stop({ sessionId: sessionId() }, ctx),
+				archive: (ctx) => directory.archive({ sessionId: sessionId() }, ctx),
 				attach: async (_args, ctx) => ({ url: await attachUrl(thing, ctx) }),
 			};
 		},

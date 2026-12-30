@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { mergeTranscriptPages, preserveEvictedMessages } from "../plugin/claude-message-utils.ts";
-import { parseTranscript, transcriptPage } from "../plugin/claude-transcript.ts";
+import { assistantAnsweredAt, parseTranscript, transcriptPage } from "../plugin/claude-transcript.ts";
 
 const message = (uuid: string, parentUuid: string | null, text: string, extra = {}) =>
 	JSON.stringify({
@@ -66,6 +66,43 @@ it("handles tool results, unknown records and an empty transcript", () => {
 	);
 	assert.deepEqual(parseTranscript(""), []);
 	assert.deepEqual(parseTranscript("null\n[]\n42\n{}"), []);
+});
+
+it("counts final text answers but not thinking or tool-call steps", () => {
+	const timestamp = (hour: number) => `2026-01-01T0${hour}:00:00Z`;
+	const lines = [
+		JSON.stringify({
+			type: "assistant",
+			timestamp: timestamp(1),
+			message: { id: "thinking", content: [{ type: "thinking", thinking: "working" }] },
+		}),
+		JSON.stringify({
+			type: "assistant",
+			timestamp: timestamp(2),
+			message: {
+				id: "tool",
+				stop_reason: "tool_use",
+				content: [{ type: "text", text: "Checking" }, { type: "tool_use" }],
+			},
+		}),
+		JSON.stringify({
+			type: "assistant",
+			timestamp: timestamp(3),
+			message: { id: "answer", content: [{ type: "text", text: "Done" }] },
+		}),
+	];
+	assert.equal(assistantAnsweredAt(lines.join("\n")), Date.parse(timestamp(3)));
+	assert.equal(assistantAnsweredAt(lines.slice(0, 2).join("\n")), 0);
+	assert.equal(
+		assistantAnsweredAt(
+			JSON.stringify({
+				type: "assistant",
+				timestamp: timestamp(2),
+				message: { stop_reason: "tool_use", content: [{ type: "text", text: "Checking" }, { type: "tool_use" }] },
+			}),
+		),
+		0,
+	);
 });
 
 it("pages backwards with stable message-ID cursors", () => {
