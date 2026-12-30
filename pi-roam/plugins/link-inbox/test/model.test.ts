@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it } from "node:test";
-import type { Ctx, PiRoamPrincipal, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { type Ctx, type PiRoamPrincipal, PluginError, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { type ModelId, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { authorize, fileProviders, type ProviderAccess, piConfigHome, resolveModel, textOf } from "../model.ts";
 
@@ -34,7 +34,9 @@ it("resolves a file-backed model and uses its configured auth", async () => {
 				models: [{ id: "chosen", name: "Chosen" }],
 			},
 		});
-		const access = accessFor("pi.providers.openai", "openai");
+		const access = accessFor("pi.providers.openai", "openai", async () => {
+			throw new PluginError("pi.providers.needs-model", "Model-bound auth.");
+		});
 		const resolved = await resolveModel(
 			workspace,
 			undefined,
@@ -47,6 +49,20 @@ it("resolves a file-backed model and uses its configured auth", async () => {
 		const authorized = await authorize(resolved, access, workspace, provider, {} as Ctx<PiRoamPrincipal>);
 		assert.equal(authorized.auth.apiKey, "file-key");
 		assert.equal(authorized.auth.baseUrl, "https://api.example/v1");
+	});
+});
+
+it("uses provider-contract auth before a file credential when the contract allows it", async () => {
+	await withConfig(async (config) => {
+		await writeModels(config, "default", { openai: { apiKey: "file-key" } });
+		const access = accessFor("pi.providers.openai", "openai", async () => ({ auth: { apiKey: "contract-key" } }));
+		const resolved = {
+			choice: { provider, model, thinking: "medium" as const },
+			definition: { id: model } as never,
+			providerName: "openai",
+		};
+		const authorized = await authorize(resolved, access, workspace, provider, {} as Ctx<PiRoamPrincipal>);
+		assert.equal(authorized.auth.apiKey, "contract-key");
 	});
 });
 

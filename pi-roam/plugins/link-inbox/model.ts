@@ -1,7 +1,8 @@
 // Running one model request for a saved link, on the server: the model comes from the inbox settings, else the Pi's
 // Session defaults, else the first offered model. Its definition comes from the owner's models.json or pi-ai's
-// catalog. Auth comes from that file first, then the provider thing's `authorize`, held through the interface's
-// contract. The request runs through pi-ai's `streamSimple`. Credentials never reach a summary, a thread, an error
+// catalog. Auth comes through the provider thing's `authorize` first; a configured model-bound provider falls
+// back to that file because its definition revision is not public. The request runs through pi-ai's `streamSimple`.
+// Credentials never reach a summary, a thread, an error
 // text or a log.
 
 import { execFile as execFileCallback } from "node:child_process";
@@ -256,7 +257,7 @@ function compatibleProvider(api: string | undefined): string {
 	return "openai";
 }
 
-/** One request's auth for `providerThing`, from the owner's `models.json` entry (the same configuration Pi uses). */
+/** One request's auth: the provider contract first, then its models.json entry only for model-bound auth. */
 export async function authorize(
 	resolved: ResolvedModel,
 	access: ProviderAccess,
@@ -267,10 +268,19 @@ export async function authorize(
 	readonly auth: { apiKey?: string; headers?: Record<string, string | null>; baseUrl?: string };
 	readonly requestProvider?: string;
 }> {
-	// The provider's models.json entry is found by its thing's name (the keeper names file providers after their key):
-	// this needs no answer on the provider thing, so a session's agents can summarize too.
 	const files = await fileProviders();
 	const entry = resolved.providerName === undefined ? undefined : files[resolved.providerName];
+	try {
+		// An unconfigured provider, or another plugin's kind, answers through its own contract.
+		const provider = await access.providers({ workspace, thing: providerThing }, ctx);
+		const authorized = await provider.authorize?.({}, ctx);
+		if (authorized === undefined) throw new Error("This model provider didn't authorize the request.");
+		return { auth: authorized.auth };
+	} catch (error) {
+		// A configured provider needs its definition revision, which the public contract does not expose. Only that
+		// refusal falls back to the owner's models.json; a credential or transport failure is never masked.
+		if (entry === undefined || !needsModelAuth(error)) throw error;
+	}
 	if (entry !== undefined) {
 		const apiKey = await resolveKey(entry.apiKey);
 		const headers: Record<string, string> = { ...entry.headers };
@@ -278,15 +288,15 @@ export async function authorize(
 			headers.Authorization = `Bearer ${apiKey}`;
 		return {
 			auth: { apiKey, headers, baseUrl: entry.baseUrl },
-			// A compatible endpoint goes through the request code of its API; a built-in provider through its own.
 			requestProvider: entry.api === undefined ? resolved.providerName : compatibleProvider(entry.api),
 		};
 	}
-	// A provider not from models.json (another plugin's kind): its own `authorize`, without a bound revision.
-	const provider = await access.providers({ workspace, thing: providerThing }, ctx);
-	const authorized = await provider.authorize?.({}, ctx);
-	if (authorized === undefined) throw new Error("This model provider didn't authorize the request.");
-	return { auth: authorized.auth };
+	throw new Error("This model provider didn't authorize the request.");
+}
+
+/** Whether the provider contract requires a model and definition revision that the public API cannot supply. */
+function needsModelAuth(error: unknown): boolean {
+	return error instanceof PluginError && error.code === "pi.providers.needs-model";
 }
 
 /** The text of a link for the model: its note, source and (for answers) summary. */
