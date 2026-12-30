@@ -497,7 +497,8 @@ fi
 # Install the CLI before install_roam_plugin: that step returns early when the CLI is absent.
 if [ "$RUN_PI_ROAM" = true ]; then
     step "Setting up Pi Roam and its plugins"
-    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR"
+    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR" \
+        || warn "The Pi Roam plugins were not installed; run scripts/install-pi-roam.sh to try again"
 else
     ok "Pi Roam install skipped (--no-pi-roam)"
 fi
