@@ -1,18 +1,48 @@
 // Owner-only nibble history and native recovery orchestration on the server.
 import { stat } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { type FacetHost, invalid, type PiRoamPrincipal, sessionOf } from "@earendil-works/pi-roam/v1";
+import {
+	type Ctx,
+	type FacetHost,
+	invalid,
+	type PiRoamPrincipal,
+	sessionOf,
+	type WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { admitOwner, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { ClaudeStore } from "./claude-store.ts";
 import { nibblePlugin } from "./plugin.ts";
 import { NibbleCli, type NibbleSessionRecord } from "./recovery-cli.ts";
 import { NibbleCatalog, SessionImporter } from "./recovery-contract.ts";
+import { RecoveryStore, serveRecoveryStore } from "./recovery-store.ts";
 import { importedEntriesError, readTranscript, transcriptPreview } from "./recovery-transcript.ts";
 
 const BY = { kind: "plugin", plugin: nibblePlugin.name } as const;
 
-function listed(record: NibbleSessionRecord) {
+/** The chats that have one of `records` already: a chat of Pi's own, one of a Claude session, or one recovered before. */
+async function chatsOf(
+	records: readonly NibbleSessionRecord[],
+	ctx: Ctx<PiRoamPrincipal>,
+): Promise<Map<string, WorkspaceId>> {
+	const wanted = new Set(records.map(({ sessionId }) => sessionId));
+	const chats = new Map<string, WorkspaceId>();
+	for (const { sessionId, workspace } of await (await ctx.get(RecoveryStore, {})).list({}, ctx))
+		if (wanted.has(sessionId)) chats.set(sessionId, workspace);
+	for (const { sessionId, workspace, isMain, isGone } of await (await ctx.get(ClaudeStore, {})).list({}, ctx))
+		if (isMain && !isGone && wanted.has(sessionId)) chats.set(sessionId, workspace);
+	// Pi Roam's sessions are kept under their own ids.
+	for (const { agent, sessionId } of records) if (agent === "roam") chats.set(sessionId, sessionId as WorkspaceId);
+	if (chats.size === 0) return chats;
+	const things = await ctx.get(Things, {});
+	const there = new Set(
+		(await things.archivedOf({ workspaces: [...new Set(chats.values())] }, ctx)).map(({ workspace }) => workspace),
+	);
+	return new Map([...chats].filter(([, workspace]) => there.has(workspace)));
+}
+
+function listed(record: NibbleSessionRecord, chat: WorkspaceId | undefined) {
 	return {
 		agent: record.agent,
 		sessionId: record.sessionId,
@@ -22,6 +52,7 @@ function listed(record: NibbleSessionRecord) {
 		hostWorkspace: record.hostWorkspace,
 		updatedAt: record.updatedAt,
 		sizeBytes: record.sizeBytes,
+		chat: chat ?? null,
 		...(record.matches === undefined ? {} : { matches: record.matches }),
 	};
 }
@@ -51,10 +82,15 @@ async function sourceFolder(folder: string): Promise<void> {
 
 /** Adds the catalog remote to the existing nibble server facet. */
 export function serveNibbleCatalog(host: FacetHost<PiRoamPrincipal>, cli = new NibbleCli()): void {
+	serveRecoveryStore(host);
 	host.serve(
 		NibbleCatalog,
 		(_params, principal, _admitted, _self) => ({
-			search: async ({ query, limit }) => (await cli.search(query, limit)).map(listed),
+			search: async ({ query, limit }, ctx) => {
+				const records = await cli.search(query, limit);
+				const chats = await chatsOf(records, ctx);
+				return records.map((record) => listed(record, chats.get(record.sessionId)));
+			},
 			preview: async ({ sessionId }) => {
 				const record = await cli.info(sessionId);
 				await sourceFile(record.path);
@@ -103,6 +139,7 @@ export function serveNibbleCatalog(host: FacetHost<PiRoamPrincipal>, cli = new N
 					},
 					ctx,
 				);
+				await (await ctx.get(RecoveryStore, {})).put({ sessionId, workspace: made.workspace }, ctx);
 				return {
 					session: made.workspace,
 					entries: imported.entries,

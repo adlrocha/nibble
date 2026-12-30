@@ -60,8 +60,10 @@ does every backup.
 
 Open the **Nibble sessions** app in Pi Roam. Search by title, summary or
 transcript text, narrow the results by agent, and select a session to read its
-summary and a bounded transcript preview. **Recover in Pi Roam** creates a new
-native session; **Open recovered session** opens it after the import finishes.
+summary and a bounded transcript preview. **Recover as a chat** creates
+a new native session and opens it. Where Pi has the session as a chat already
+(its own, one of a Claude Code session, or one recovered before), the button is
+**Open chat**. Once that chat is deleted, the session can be recovered again.
 
 - Recovery works with pi, omp and Pi Roam's pi-format copies. Claude Code JSONL
   is converted on a best-effort basis, including its tool calls and results.

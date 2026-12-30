@@ -16,7 +16,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, type SessionId, sessionOf } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as context, type SessionId, sessionOf, Workspace } from "@earendil-works/pi-roam/v1";
+import { Things } from "@earendil-works/pi-roam/v1/server";
 import { AgentConversation, ROOT_MAIN } from "@earendil-works/pi-roam/v1/sessions";
 import { owner, TEST_MODEL_PROVIDER, type TestServer, testServer } from "@earendil-works/pi-roam/v1/testing";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/worker";
@@ -231,6 +232,29 @@ it("recovers a pi session as native Durable entries and preserves its source", a
 	assert.ok(edit, "the recovered Durable edit reaches nibble's copy");
 	assert.equal(edit.targetId, `${recoveredId}:${firstEntryId}`);
 	assert.equal(edit.replacement, null);
+});
+
+it("names the chat that has a session already, until that chat is deleted", async () => {
+	const repo = join(home, "repo");
+	mkdirSync(repo);
+	const sessionId = "44444444-4444-4444-8444-444444444444";
+	piSession(sessionId, repo);
+	const principal = await owner(server!, context);
+	await server!.host.root(
+		async (ctx) => {
+			const catalog = await ctx.get(NibbleCatalog, {});
+			const chat = async () =>
+				(await catalog.search({ query: "", limit: 20 }, ctx)).find((one) => one.sessionId === sessionId)?.chat;
+			assert.equal(await chat(), null);
+			const { session } = await catalog.recover({ sessionId }, ctx);
+			assert.equal(await chat(), session);
+			const pi = await server!.host.root(async (own) => (await own.get(Things, {})).pi({}, own), context);
+			await (await ctx.get(Workspace, { workspace: pi })).removeWorkspace!({ workspace: session }, ctx);
+			assert.equal(await chat(), null);
+		},
+		context,
+		{ principal },
+	);
 });
 
 it("imports a self-edit at the end of a transcript", async () => {
