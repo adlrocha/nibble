@@ -104,7 +104,7 @@ export function serveClaude(
 	serveLinks(host, mirror);
 	serveNewChats(host);
 	serveProvider(host);
-	// The old dashboards' entries are listed no more; the native sessions they stood for come back as chats.
+	// The old dashboards' entries are listed no more; their native sessions come back as chats, but for the archived.
 	thingServer(host, FirstClaudeSession, { implement: () => ({}) });
 	thingServer(host, OldClaudeSession, { implement: () => ({}) });
 	facet.contribute(ModelDefinitions, [
