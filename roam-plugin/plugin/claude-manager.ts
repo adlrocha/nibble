@@ -80,7 +80,11 @@ export class ClaudeManager {
 				transcriptAnswered,
 				previous?.state === session.state ? (previous.activityAt ?? 0) : Date.now(),
 			);
-			const answeredAt = Math.max(transcriptAnswered, session.state === "blocked" ? activityAt : 0);
+			const answeredAt = Math.max(
+				previous?.answeredAt ?? 0,
+				transcriptAnswered,
+				session.state === "blocked" ? activityAt : 0,
+			);
 			nextRecords.set(session.sessionId, { ...session, revision: this.#revision, activityAt, answeredAt });
 		}
 		this.#records = nextRecords;

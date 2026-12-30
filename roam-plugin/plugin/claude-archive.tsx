@@ -1,7 +1,7 @@
 // Non-destructive Claude archive: remove only the Pi wrapper, and restore it from the persistent archive record.
 import { Button, SideNavigation } from "@earendil-works/elanor-react";
 import type { Context, WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { useAction, useHeld, useLinks, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { ErrorLine, useAction, useHeld, useLinks, useMessages } from "@earendil-works/pi-roam/v1/web";
 import type { CodingRailSection, RailAction, RailRow } from "@earendil-works/pi-roam/v1/web/coding";
 import { useId } from "react";
 import { ClaudeController, ClaudeSessionKind } from "./claude-contract.ts";
@@ -66,6 +66,7 @@ export function ClaudeArchiveSection({ root }: { readonly root: WorkspaceId }) {
 						</SideNavigation.Item>
 					))}
 				</SideNavigation.List>
+				<ErrorLine text={action.error} />
 			</SideNavigation.Group>
 		</SideNavigation.Root>
 	);

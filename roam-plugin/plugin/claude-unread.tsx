@@ -125,6 +125,7 @@ export function ClaudeUnreadSection({ root, model }: { readonly root: WorkspaceI
 						)}
 					</SideNavigation.List>
 				)}
+				<ErrorLine text={action.error} />
 			</SideNavigation.Group>
 		</SideNavigation.Root>
 	);
