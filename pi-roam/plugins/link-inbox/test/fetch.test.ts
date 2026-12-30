@@ -1,16 +1,17 @@
-// The fetch helpers' pure behavior: URL admission (SSRF guard), X link recognition, and HTML to readable text.
-// Network fetchers are not tested here; the server tests cover the failure path a person sees.
+// URL admission (SSRF guard), X link recognition, HTML to readable text, and the bounded HTTP transport.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	assertPublicUrl,
 	decodeEntities,
+	getBytes,
 	htmlTitle,
 	htmlToText,
 	isXStatus,
 	parseHttpUrl,
 	redirectTarget,
+	validatingLookup,
 	xStatusId,
 } from "../fetch.ts";
 
@@ -60,6 +61,55 @@ describe("link URLs", () => {
 		}
 		assert.equal(isXStatus(parseHttpUrl("https://x.com/jack")), false);
 		assert.equal(isXStatus(parseHttpUrl("https://example.com/jack/status/20")), false);
+	});
+});
+
+describe("HTTP transport", () => {
+	it("refuses a public redirect to localhost before making a second request", async () => {
+		let requests = 0;
+		await assert.rejects(
+			getBytes(
+				"https://example.com/start",
+				"text/plain",
+				16,
+				async () => {
+					requests += 1;
+					return { status: 302, headers: { location: "http://127.0.0.1/admin" }, bytes: new Uint8Array() };
+				},
+				assertPublicUrl,
+			),
+			/Local addresses/,
+		);
+		assert.equal(requests, 1);
+	});
+
+	it("offers only public resolved addresses to the connection", async () => {
+		const addresses = await new Promise<readonly { address: string; family: number }[]>((resolve, reject) => {
+			validatingLookup(
+				"example.com",
+				{ all: true },
+				(error, answer) => {
+					if (error !== null) reject(error);
+					else resolve(answer as { address: string; family: number }[]);
+				},
+				async () => [
+					{ address: "93.184.216.34", family: 4 },
+					{ address: "127.0.0.1", family: 4 },
+				],
+			);
+		});
+		assert.deepEqual(addresses, [{ address: "93.184.216.34", family: 4 }]);
+		await assert.rejects(
+			new Promise((resolve, reject) => {
+				validatingLookup(
+					"example.com",
+					{ all: true },
+					(error) => (error === null ? resolve(undefined) : reject(error)),
+					async () => [{ address: "127.0.0.1", family: 4 }],
+				);
+			}),
+			/local address/,
+		);
 	});
 });
 

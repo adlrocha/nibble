@@ -89,13 +89,20 @@ function looksLikePdf(url: URL): boolean {
 }
 
 /** A response body's byte limit, decided from its content type when the format is not known by the URL. */
-type BodyLimit = number | ((contentType: string) => number);
+export type BodyLimit = number | ((contentType: string) => number);
 
 /** A fetched byte body with its final content type, bounded and timed out. */
-async function getBytes(
+export async function getBytes(
 	url: string,
 	accept: string,
 	maxBytes: BodyLimit,
+	request: (
+		url: string,
+		accept: string,
+		maxBytes: BodyLimit,
+		signal: AbortSignal,
+	) => Promise<Requested> = requestBytes,
+	validate: (url: string) => Promise<void> = assertPublicUrl,
 ): Promise<{ readonly bytes: Uint8Array; readonly contentType: string }> {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -105,8 +112,8 @@ async function getBytes(
 		let current = url;
 		let answered: Requested | undefined;
 		for (let hop = 0; hop < 6; hop += 1) {
-			await assertPublicUrl(current);
-			const response = await requestBytes(current, accept, maxBytes, controller.signal);
+			await validate(current);
+			const response = await request(current, accept, maxBytes, controller.signal);
 			if (response.status >= 300 && response.status < 400) {
 				const location = response.headers.location;
 				if (location === undefined) throw new FetchFailure("The site redirected without a target.");
@@ -130,7 +137,7 @@ async function getBytes(
 }
 
 /** One response's status, headers and bounded body. */
-type Requested = {
+export type Requested = {
 	readonly status: number;
 	readonly headers: Readonly<Record<string, string | undefined>>;
 	readonly bytes: Uint8Array;
@@ -186,17 +193,21 @@ function requestBytes(url: string, accept: string, maxBytes: BodyLimit, signal: 
 }
 
 /** `http(s).request`'s `lookup`: only public addresses are offered to the connection. */
-function validatingLookup(
+export function validatingLookup(
 	hostname: string,
 	options: { all?: boolean },
 	callback: (error: Error | null, address?: string | { address: string; family: number }[], family?: number) => void,
+	resolve: (
+		hostname: string,
+		options: { all: true; verbatim: true },
+	) => Promise<{ address: string; family: number }[]> = dnsLookup,
 ): void {
 	if (isIP(hostname) !== 0) {
 		if (options.all === true) callback(null, [{ address: hostname, family: isIP(hostname) }]);
 		else callback(null, hostname, isIP(hostname));
 		return;
 	}
-	dnsLookup(hostname, { all: true, verbatim: true }).then(
+	resolve(hostname, { all: true, verbatim: true }).then(
 		(addresses) => {
 			const good = addresses.filter(({ address }) => !isPrivateHost(address));
 			if (good.length === 0) {
