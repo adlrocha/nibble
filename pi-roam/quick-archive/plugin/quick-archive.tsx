@@ -24,9 +24,7 @@ export function QuickArchive({ model }: { readonly root: WorkspaceId; readonly m
 	return (
 		<>
 			{lines.map((line) =>
-				line === undefined ? null : (
-					<RowArchive action={action} key={line.workspace} line={line} menus={model.menus} />
-				),
+				line === undefined ? null : <RowArchive action={action} key={line.key} line={line} menus={model.menus} />,
 			)}
 			{action.error === undefined ? null : <ErrorLine text={action.error} />}
 		</>
@@ -65,16 +63,28 @@ function RowArchive({
 	const menu = row === undefined ? undefined : menus.menu(row, { own, parent, sessions: LOADING });
 	const archive = menu?.kind === "ready" ? menu.end.find((item) => item.id === ARCHIVE_ITEM) : undefined;
 	const place = usePlaceBefore(line.more);
-	if (row === undefined || archive?.kind !== "run" || place === undefined) return null;
-	const label = t("archive", row.name);
+	const offered = row !== undefined && archive?.kind === "run" ? { name: row.name, run: archive.run } : undefined;
+	// An archived session is refused before its row goes. The icon stays until then, so the row leaves with the focus in
+	// it and the rail hands that on to the next row.
+	const [pressed, setPressed] = useState<typeof offered>();
+	const shown = pressed ?? offered;
+	if (shown === undefined || place === undefined) return null;
+	const label = t("archive", shown.name);
+	const press = async () => {
+		if (action.pending || pressed !== undefined) return;
+		setPressed(shown);
+		const result = await action.run(shown.run);
+		if (result.kind !== "done") setPressed(undefined);
+	};
 	return createPortal(
 		<IconButton
+			// Not `disabled`, which would drop the keyboard's focus.
+			aria-disabled={action.pending || undefined}
 			aria-label={label}
-			data-nibble-quick-archive={row.workspace}
+			data-nibble-quick-archive={line.workspace}
 			density="compact"
-			disabled={action.pending}
 			hierarchy="tertiary"
-			onClick={() => void action.run(archive.run)}
+			onClick={() => void press()}
 			title={label}
 		>
 			<ArchiveIcon />
