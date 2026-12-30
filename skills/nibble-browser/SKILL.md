@@ -1,6 +1,7 @@
 ---
 name: nibble-browser
-description: Control the user's Chromium browser via CDP to read pages and mail
+description: >-
+  Control the user's Chromium browser via CDP to read pages and mail
   (such as Tuta webmail), extract content from tabs, click elements, run
   JavaScript, and navigate. Use for browser tasks; check
   ~/.nibble/browser-playbooks/<app>.md then references/apps/<app>.md for a
