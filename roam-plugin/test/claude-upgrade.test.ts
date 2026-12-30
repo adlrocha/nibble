@@ -29,14 +29,14 @@ const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
 it("shows Claude's sessions in place of the first dashboard's entries", async () => {
 	const home = realpathSync(mkdtempSync(join(tmpdir(), "nibble-upgrade-")));
-	for (const name of ["fake", "run"]) mkdirSync(join(home, name), { mode: 0o700 });
+	for (const name of ["work", "fake", "run"]) mkdirSync(join(home, name), { mode: 0o700 });
 	Object.assign(process.env, {
 		HOME: home,
 		NIBBLE_CLAUDE_BIN: at("fake-claude.mjs"),
 		FAKE_CLAUDE: join(home, "fake"),
 		XDG_RUNTIME_DIR: join(home, "run"),
 	});
-	execFileSync(at("fake-claude.mjs"), ["--bg", "--", "say from before"], { cwd: home });
+	execFileSync(at("fake-claude.mjs"), ["--bg", "--", "say from before"], { cwd: join(home, "work") });
 	const sessions = join(home, "fake", "sessions");
 	const file = join(sessions, readdirSync(sessions).find((name) => name.endsWith(".json"))!);
 	const native = JSON.parse(readFileSync(file, "utf8"));
