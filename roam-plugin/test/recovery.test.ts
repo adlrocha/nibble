@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import {
 	appendFileSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -22,6 +23,7 @@ import type { EntryRecord } from "@earendil-works/pi-roam/v1/worker";
 import { NibbleCatalog, SessionImporter } from "../plugin/recovery-contract.ts";
 
 const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
+const UNREAD_SOURCE = fileURLToPath(new URL("../../pi-roam/chat-unread/plugin/", import.meta.url));
 const NIBBLE = process.env.NIBBLE_BIN ?? fileURLToPath(new URL("../../target/debug/nibble", import.meta.url));
 const realHome = process.env.HOME;
 const realBinary = process.env.NIBBLE_BIN;
@@ -32,7 +34,9 @@ beforeEach(async () => {
 	home = mkdtempSync(join(tmpdir(), "nibble-native-recovery-"));
 	process.env.HOME = home;
 	process.env.NIBBLE_BIN = NIBBLE;
-	server = await testServer({ plugins: [ROOT, TEST_MODEL_PROVIDER] }, context);
+	const unread = join(home, "unread");
+	cpSync(UNREAD_SOURCE, unread, { recursive: true });
+	server = await testServer({ plugins: [ROOT, unread, TEST_MODEL_PROVIDER] }, context);
 });
 
 afterEach(async () => {
