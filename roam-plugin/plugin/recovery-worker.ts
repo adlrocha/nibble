@@ -1,4 +1,5 @@
 // The one write path for native recovery: a fresh session's main Durable conversation, never the source JSONL.
+import { isDeepStrictEqual } from "node:util";
 import type { Context, FacetHost, PiRoamPrincipal } from "@earendil-works/pi-roam/v1";
 import { invalid, until } from "@earendil-works/pi-roam/v1";
 import {
@@ -22,7 +23,7 @@ export function serveSessionImporter(host: FacetHost<PiRoamPrincipal>): void {
 			const harness = self.registry(SessionHarness);
 			let writing = false;
 			return {
-				write: async ({ entries }, ctx: Context) => {
+				write: async ({ entries, resumes }, ctx: Context) => {
 					if (writing) throw invalid("args", "nibble: this session is already being recovered");
 					writing = true;
 					try {
@@ -31,15 +32,25 @@ export function serveSessionImporter(host: FacetHost<PiRoamPrincipal>): void {
 						const open = (await until(harness, (value) => value !== undefined, ctx))!;
 						const conversation = await open.durable.conversation(ROOT_CONVERSATION_ID, ctx);
 						if (conversation === undefined) throw invalid("args", "nibble: the session has no main conversation");
-						const existing = await conversation.entries({ order: "ascending" }, 1, undefined, ctx);
-						if (existing.items.length > 0)
+						const existing = await conversation.entries(
+							{ order: "ascending" },
+							entries.length + 1,
+							undefined,
+							ctx,
+						);
+						const isStart = existing.items.every(({ kind, model }, at) => {
+							const same = entries[at];
+							return kind === same?.kind && isDeepStrictEqual(model ?? [], same.model ?? []);
+						});
+						const done = existing.items.length;
+						if (done > 0 && !(resumes === true && isStart))
 							throw invalid("args", "nibble: native recovery requires an empty Pi Roam session");
-						const ids = new Map<string, EntryId>();
+						const ids = new Map<string, EntryId>(existing.items.map(({ id }, at) => [entries[at]!.sourceId, id]));
 						const warnings: string[] = [];
 						let count = 0;
 						// pi-ai has no single wire schema for its provider-native Message union. The catalog's converter produces
 						// these values; a direct session caller can affect only its own transcript and can read no host path.
-						for (let start = 0; start < entries.length; start += BATCH) {
+						for (let start = done; start < entries.length; start += BATCH) {
 							const batch = entries.slice(start, start + BATCH);
 							await open.durable.commit(async (tx) => {
 								for (const imported of batch) {

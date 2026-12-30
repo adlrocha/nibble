@@ -24,7 +24,8 @@ import { messages } from "./claude-messages.ts";
 import { nibblePlugin } from "./plugin.ts";
 
 /**
- * How new sessions are allowed to act: `own`, as Claude Code's own settings say. The mode that never asks is left out on
+ * How new sessions are allowed to act, by the names `claude --help` has for `--permission-mode` (2.1.357: `manual` is the
+ * one that asks first; `default` isn't among them). `own`, as Claude Code's own settings say. The mode that never asks is left out on
  * purpose; whoever wants it sets it in Claude Code.
  */
 export const PERMISSION_MODES = ["own", "manual", "acceptEdits", "auto", "plan"] as const;
@@ -156,19 +157,18 @@ export const ClaudeAsks = nibblePlugin.request("claude-asks", {
 export type ClaudeAsked = Static<typeof ClaudeAsks.input>;
 export type ClaudeAnswered = Static<typeof ClaudeAsks.answer>;
 
-/** Instead of an offset: the chat's history isn't in it yet. */
-export const NO_HISTORY = -1;
-
 /** A native session and the chat that shows it. */
 export const ClaudeLink = obj({
 	sessionId: str({ max: 100 }),
 	workspace: WorkspaceId,
 	/** How much of its transcript the chat has, in bytes. */
-	through: int({ min: NO_HISTORY }),
+	through: int({ min: 0 }),
 	/** Whether it is the chat's own; false for a fork's or a subagent's, and one the chat has left. */
 	isMain: bool(),
 	/** Deleted in Pi: never shown again. */
 	isGone: bool(),
+	/** The history before `through` isn't all in the chat yet. */
+	isPending: bool(),
 });
 export type ClaudeLink = Static<typeof ClaudeLink>;
 

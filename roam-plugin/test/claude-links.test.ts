@@ -3,30 +3,49 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
-import { sessionOf } from "@earendil-works/pi-roam/v1";
-import { NO_HISTORY } from "../plugin/claude-contract.ts";
-import { chats, eventually, home, inputs, native, natives, said, store } from "./claude-pi.ts";
+import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { historyOf } from "../plugin/claude-history.ts";
+import { ClaudeLog } from "../plugin/claude-log.ts";
+import { SessionImporter } from "../plugin/recovery-contract.ts";
+import { answers, chat, chats, eventually, home, inputs, native, natives, said, store } from "./claude-pi.ts";
 
-it("keeps a chat's session when a subagent tells of it, and brings a chat in anew that lacks its history", async () => {
+const linked = () => store(async (links, ctx) => (await links.list({}, ctx)).map((link) => ({ ...link })));
+
+it("keeps a chat's session when a subagent tells of it", async () => {
 	native("--bg", "--", "say from the terminal");
 	const [row] = natives();
 	writeFileSync(join(home, "fake", "sessions", `${row!.id}.json`), JSON.stringify({ ...row, startedAt: 1 }));
-	const chatNow = async () => (await chats()).find(({ name }) => name === "say from the terminal")?.workspace;
-	await eventually("a chat for it", async () => (await chatNow()) !== undefined);
-	const first = (await chatNow())!;
-	await said(sessionOf(first), "from the terminal");
-	const linked = () => store(async (links, ctx) => (await links.list({}, ctx)).map((link) => ({ ...link })));
-	await eventually("its history is in", async () => (await linked())[0]!.through > 0);
-
+	await eventually("a chat with its history", async () => (await linked())[0]?.isPending === false);
 	const [link] = await linked();
 	await store((links, ctx) => links.put({ ...link!, through: 1, isMain: false }, ctx));
-	assert.deepEqual(await linked(), [link], "the chat's own link stays");
-
-	// As the server leaves it when it ends while the history goes in.
-	await store((links, ctx) => links.put({ ...link!, through: NO_HISTORY }, ctx));
-	await eventually("a new chat in its place", async () => ![undefined, first].includes(await chatNow()));
-	const again = (await chatNow())!;
-	assert.deepEqual(inputs(await said(sessionOf(again), "from the terminal")), ["say from the terminal"]);
+	assert.deepEqual(await linked(), [link]);
 	assert.equal((await chats()).filter(({ name }) => name === "say from the terminal").length, 1);
-	assert.equal(natives().length, 1);
+});
+
+it("puts the rest of a chat's history in where that stopped halfway", async () => {
+	native("--bg", "--", "run ls");
+	const [row] = natives();
+	const { sessionId } = row!;
+	await eventually("Claude is done", () => natives()[0]?.state === "done");
+	const events = await new ClaudeLog(sessionId).read();
+	const entries = historyOf(events);
+	assert.ok(entries.length > 2);
+
+	// As a server that ended halfway leaves it.
+	const session = await chat();
+	const workspace = session as string as WorkspaceId;
+	await store(async (_links, ctx) => {
+		const importer = await ctx.get(SessionImporter, { session });
+		await importer.write!({ entries: entries.slice(0, 2) }, ctx);
+		importer.release();
+	});
+	const through = events.at(-1)!.to;
+	await store((links, ctx) =>
+		links.put({ sessionId, workspace, through, isMain: true, isGone: false, isPending: true }, ctx),
+	);
+	await eventually("its history is whole", async () => (await linked())[0]?.isPending === false);
+	const view = await said(session, "Ran ls");
+	assert.deepEqual(inputs(view), ["run ls"]);
+	assert.equal(answers(view).filter((one) => one === "Ran ls").length, 1);
+	assert.equal((await linked())[0]!.workspace, workspace, "it is still the same chat");
 });

@@ -2,7 +2,7 @@
 
 This plugin has three jobs around one thing, the sessions nibble knows:
 
-- copy every Pi Roam conversation into nibble's searchable, backed-up history;
+- copy every Pi Roam conversation into nibble's searchable, backed-up history, except those only Claude Code answered: nibble reads Claude's own transcripts;
 - make Claude Code a model of Pi Roam, and its native sessions on This device ordinary chats;
 - search nibble history in the Nibble sessions app and recover pi, omp and Claude Code transcripts as native Pi Roam conversations.
 

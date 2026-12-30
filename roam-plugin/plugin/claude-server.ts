@@ -157,7 +157,8 @@ function serveLinks(host: FacetHost<PiRoamPrincipal>, mirror: ClaudeMirror): voi
 				hold: async () => ({ typed: mirror.hold(mine()) }),
 				mine: (_args, ctx) => store.of({ workspace: mine() }, ctx),
 				keep: async (link, ctx) => {
-					await store.put({ ...link, workspace: mine(), isGone: false }, ctx);
+					// Once Claude goes on in it, no older history can go in before that.
+					await store.put({ ...link, workspace: mine(), isGone: false, isPending: false }, ctx);
 					return null;
 				},
 			};

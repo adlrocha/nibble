@@ -93,7 +93,11 @@ export const SessionImporter = nibblePlugin.remote("session-importer", {
 	admission: obj({}),
 	state: {},
 	methods: {
-		write: method(obj({ entries: arr(ImportedEntry) }), obj({ entries: int({ min: 0 }), warnings: arr(str()) })),
+		/** `resumes`: a session with only the first of these entries gets the rest. */
+		write: method(
+			obj({ entries: arr(ImportedEntry), resumes: opt(bool()) }),
+			obj({ entries: int({ min: 0 }), warnings: arr(str()) }),
+		),
 	},
 	ticks: {
 		configure: { label: messages.message("tickRecover"), gives: ["write"] },

@@ -36,7 +36,6 @@ export const ClaudeStore = nibblePlugin.local("claude-store-v2", {
 		of: method(obj({ workspace: WorkspaceId }), union([ClaudeLink, nul()])),
 		list: method(obj({}), arr(ClaudeLink)),
 		put: method(ClaudeLink),
-		forget: method(obj({ sessionId: str() })),
 		/** Chats without their first read mark. */
 		fresh: arr(NewChat),
 		bring: method(NewChat),
@@ -50,7 +49,14 @@ export const ClaudeStore = nibblePlugin.local("claude-store-v2", {
 
 const Links = nibblePlugin.table("claude-links", {
 	version: 1,
-	columns: { sessionId: str(), workspace: WorkspaceId, through: int(), isMain: bool(), isGone: bool() },
+	columns: {
+		sessionId: str(),
+		workspace: WorkspaceId,
+		through: int(),
+		isMain: bool(),
+		isGone: bool(),
+		isPending: bool(),
+	},
 	key: ["sessionId"],
 	indexes: { by_workspace: ["workspace"] },
 });
@@ -80,7 +86,10 @@ export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
 		const implementation: Implementation<typeof ClaudeStore, Ctx<PiRoamPrincipal>> = {
 			links: self.queries(
 				links,
-				{ map: (row) => ({ ...row }), reads: ["sessionId", "workspace", "through", "isMain", "isGone"] },
+				{
+					map: (row) => ({ ...row }),
+					reads: ["sessionId", "workspace", "through", "isMain", "isGone", "isPending"],
+				},
 				{
 					ofWorkspace: ({ workspace }: { workspace: WorkspaceId }) =>
 						query(Links).where((row) => eq(row.workspace, workspace)),
@@ -113,11 +122,6 @@ export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
 					return null;
 				}, ctx);
 			},
-			forget: ({ sessionId }, ctx) =>
-				self.tx(async (tx) => {
-					tx.delete(links, { sessionId });
-					return null;
-				}, ctx),
 			old: self.queries(
 				old,
 				{ map: (row) => ({ ...row }), reads: ["thing", "sessionId"] },

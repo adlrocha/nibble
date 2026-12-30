@@ -8,7 +8,6 @@ import {
 	type Reference,
 	reportError,
 	sessionOf,
-	Workspace,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
@@ -16,7 +15,7 @@ import type { ProviderId } from "@earendil-works/pi-roam/v1/providers";
 import { makeWorkspace, OneThing, People, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import type { ClaudeCli, NativeSession } from "./claude-cli.ts";
-import { CLAUDE_NAME, type ClaudeLink, DEFAULT_MODEL, NO_HISTORY } from "./claude-contract.ts";
+import { CLAUDE_NAME, type ClaudeLink, DEFAULT_MODEL } from "./claude-contract.ts";
 import { finishedIn, type HistoryEntry, historyOf } from "./claude-history.ts";
 import { ClaudeLog, type LoggedEvent, logPath } from "./claude-log.ts";
 import { PROMPT_MAX } from "./claude-prompt.ts";
@@ -31,8 +30,8 @@ const NEW_MS = 15_000;
 /** How long a chat may take to be seen at work after its worker typed something. */
 const HOLD_MS = 20_000;
 
-/** How often a history that won't go in is tried while the server runs. */
-const HISTORY_TRIES = 3;
+/** How many looks a history that won't go in is tried for; the chat then goes on without it, as Claude knows it. */
+const HISTORY_TRIES = 20;
 
 type Call = Ctx<PiRoamPrincipal>;
 /** What each look needs, held once for all of them. */
@@ -102,7 +101,7 @@ export class ClaudeMirror {
 					if (mirrors && !old.has(native.sessionId)) await this.#bring(native, provider, services, ctx);
 				} else if (present.has(`${link.workspace}:false`)) {
 					if (link.isMain && !link.isGone) {
-						if (link.through === NO_HISTORY) await this.#bringAgain(native, link, provider, services, ctx);
+						if (link.isPending) await this.#fill(link, store, ctx);
 						else await this.#follow(native, link, services, ctx);
 					}
 				} else if (!link.isGone && !present.has(`${link.workspace}:true`))
@@ -148,36 +147,39 @@ export class ClaudeMirror {
 			ctx,
 		);
 		// Linked before its history: whatever fails after this, the next look knows of the chat and what it lacks.
-		const link = { sessionId: native.sessionId, workspace, isMain: true, isGone: false };
-		await store.put({ ...link, through: NO_HISTORY }, ctx);
-		const entries = historyOf(finished);
-		if (entries.length > 0) await this.#import(workspace, entries, ctx);
-		await store.put({ ...link, through: finished.at(-1)?.to ?? 0 }, ctx);
-		await store.bring({ workspace, at: Date.now() }, ctx);
+		const link: ClaudeLink = {
+			sessionId: native.sessionId,
+			workspace,
+			through: finished.at(-1)?.to ?? 0,
+			isMain: true,
+			isGone: false,
+			isPending: true,
+		};
+		await store.put(link, ctx);
+		await this.#fill(link, store, ctx);
 	}
 
-	/** Its history didn't all go in, and can only go into an empty chat: the half one makes room for a new one. */
-	async #bringAgain(
-		native: NativeSession,
-		link: ClaudeLink,
-		provider: ProviderId,
-		services: Services,
-		ctx: Call,
-	): Promise<void> {
-		const tries = (this.#tries.get(link.sessionId) ?? 0) + 1;
-		if (tries > HISTORY_TRIES) return;
-		this.#tries.set(link.sessionId, tries);
-		const parent = await ctx.get(Workspace, { workspace: await services.things.pi({}, ctx) });
-		await parent.removeWorkspace!({ workspace: link.workspace }, ctx);
-		await services.store.forget({ sessionId: link.sessionId }, ctx);
-		await this.#bring(native, provider, services, ctx);
-		this.#tries.delete(link.sessionId);
+	/** Puts a new chat's history in, or what is missing of it. The chat stays the same: somebody may use it already. */
+	async #fill(link: ClaudeLink, store: Reference<typeof ClaudeStore>, ctx: Call): Promise<void> {
+		const { sessionId, workspace, through } = link;
+		const tries = (this.#tries.get(sessionId) ?? 0) + 1;
+		this.#tries.set(sessionId, tries);
+		if (tries <= HISTORY_TRIES) {
+			const events = await new ClaudeLog(sessionId).read();
+			const entries = historyOf(events.filter(({ to }) => to <= through));
+			if (entries.length > 0) await this.#import(workspace, entries, ctx);
+		}
+		this.#tries.delete(sessionId);
+		// The chat may have gone on meanwhile, and its link with it.
+		const now = await store.of({ workspace }, ctx);
+		if (now?.isPending === true) await store.put({ ...now, isPending: false }, ctx);
+		await store.bring({ workspace, at: Date.now() }, ctx);
 	}
 
 	async #import(workspace: WorkspaceId, entries: HistoryEntry[], ctx: Call): Promise<void> {
 		const importer = await ctx.get(SessionImporter, { session: sessionOf(workspace) });
 		try {
-			await importer.write!({ entries }, ctx);
+			await importer.write!({ entries, resumes: true }, ctx);
 		} finally {
 			// Held, it would keep the chat's worker running.
 			importer.release();

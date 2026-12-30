@@ -469,7 +469,7 @@ class Engine {
 		// A chat the server made for a native session.
 		const link = await this.#links((links, ctx) => links.mine({}, ctx));
 		if (link === null) return kept;
-		const change = { session: link.sessionId, through: Math.max(link.through, 0) };
+		const change = { session: link.sessionId, through: link.through };
 		await durable.commit(
 			async (tx) => void Object.assign(await tx.doc(SessionDoc, conversation), change),
 			BACKGROUND_CONTEXT,
