@@ -13,7 +13,6 @@ import {
 	method,
 	nul,
 	obj,
-	oneOf,
 	opt,
 	participant,
 	Server,
@@ -41,11 +40,20 @@ export const LINKS_MAX = 500;
 /** A link to save: an http(s) URL. */
 export const LinkUrl = str({ min: 8, max: 4_000 });
 
+// The three sets below are typed strings, not `oneOf`: tables that owners already have are recorded with a plain string,
+// and Pi refuses to open one whose definition changed in place.
+
+/** How a link's fetch stands. */
+type FetchStatus = "pending" | "fetching" | "fetched" | "failed";
+/** What read a link's text; `manual`: the owner wrote it. */
+type Fetcher = "fxtwitter" | "web" | "pdf" | "browser" | "manual";
+/** How a turn stands. */
+export const TurnStatus = str<"answering" | "answered" | "failed">();
+
 /** How the content fetch went, and from where it was read. */
 export const FetchState = obj({
-	status: oneOf("pending", "fetching", "fetched", "failed"),
-	/** What read it; `manual`: the owner wrote the text. */
-	fetcher: opt(oneOf("fxtwitter", "web", "pdf", "browser", "manual")),
+	status: str<FetchStatus>(),
+	fetcher: opt(str<Fetcher>()),
 	title: opt(str()),
 	author: opt(str()),
 	/** One line a person can act on (never an HTML error page). */
@@ -67,9 +75,6 @@ export const Summary = obj({
 	preferred: opt(int({ min: 0, max: 1 })), // 1: the one shown first
 });
 export type Summary = import("@earendil-works/pi-roam/v1").Static<typeof Summary>;
-
-/** How a turn stands. */
-export const TurnStatus = oneOf("answering", "answered", "failed");
 
 /** One turn of a link's thread: a question and, once it finished, its answer. */
 export const Turn = obj({
