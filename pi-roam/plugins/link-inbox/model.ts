@@ -22,7 +22,7 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import { type ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { type ModelId, type ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { loadProvider, type Things, type thingAs } from "@earendil-works/pi-roam/v1/server";
 import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
 import { ANSWER_MAX, DEFAULT_PROMPT, type InboxSettings, type LinkRow, SUMMARY_MAX } from "./contract.ts";
@@ -105,9 +105,31 @@ export async function resolveModel(
 		const pi = await loadProvider(providerType);
 		definition = pi?.getModels().find((each) => each.id === choice.model) as Model<Api> | undefined;
 	}
+	// Another plugin's provider kind has no file/catalog mapping here: the public session catalog is its definition.
+	if (definition === undefined)
+		definition = await sessionDefinition(workspace, choice.provider as ProviderId, choice.model, ctx);
 	if (definition === undefined)
 		throw new Error(`The provider doesn't offer the model ${choice.model} (pick another in Settings).`);
 	return { choice, definition, providerName: fileKey ?? info.name };
+}
+
+/** One model's definition through the public session catalog, when the provider is not file/catalog-backed. */
+async function sessionDefinition(
+	workspace: WorkspaceId,
+	provider: ProviderId,
+	model: ModelId,
+	ctx: Ctx<PiRoamPrincipal>,
+): Promise<Model<Api> | undefined> {
+	try {
+		const models = await ctx.get(SessionModels, { workspace, agents: "new" });
+		try {
+			return (await models.definition?.({ provider, model }, ctx)) as Model<Api> | undefined;
+		} finally {
+			models.release();
+		}
+	} catch {
+		return undefined;
+	}
 }
 
 /** The nearest Session defaults' model (null when they name none): the last not-hidden row of its things list. */
@@ -172,25 +194,36 @@ type FileProvider = {
 	}[];
 };
 
-/** Every `models.json` of this machine's Pis (usually one), merged: the providers by their entry key. */
-async function fileProviders(): Promise<Readonly<Record<string, FileProvider>>> {
-	const home = process.env.HOME ?? "";
-	const config = process.env.XDG_CONFIG_HOME ?? join(home, ".config");
-	const dir = join(config, "pi", "server");
+/** Pi Roam's config home: XDG on Linux, always ~/.config on macOS. */
+export function piConfigHome(
+	env: Readonly<Record<string, string | undefined>> = process.env,
+	platform: NodeJS.Platform = process.platform,
+): string {
+	const home = env.HOME ?? "";
+	return platform === "darwin" ? join(home, ".config") : (env.XDG_CONFIG_HOME ?? join(home, ".config"));
+}
+
+/** Every `models.json` of this machine's Pis (usually one), merged deterministically by provider entry key. */
+export async function fileProviders(): Promise<Readonly<Record<string, FileProvider>>> {
+	const dir = join(piConfigHome(), "pi", "server");
 	const out: Record<string, FileProvider> = {};
 	let names: string[] = [];
 	try {
-		names = await readdir(dir);
+		names = (await readdir(dir)).sort();
 	} catch {
 		return out;
 	}
 	for (const name of names) {
+		let parsed: { providers?: Record<string, FileProvider> };
 		try {
-			const text = await readFile(join(dir, name, "models.json"), "utf8");
-			const parsed = JSON.parse(text) as { providers?: Record<string, FileProvider> };
-			Object.assign(out, parsed.providers ?? {});
+			parsed = JSON.parse(await readFile(join(dir, name, "models.json"), "utf8")) as typeof parsed;
 		} catch {
 			// A Pi without a models.json, or one being written: nothing from it.
+			continue;
+		}
+		for (const [key, value] of Object.entries(parsed.providers ?? {})) {
+			if (out[key] !== undefined) throw new Error(`More than one Pi configures the model provider ${key}.`);
+			out[key] = value;
 		}
 	}
 	return out;
@@ -224,7 +257,7 @@ function compatibleProvider(api: string | undefined): string {
 }
 
 /** One request's auth for `providerThing`, from the owner's `models.json` entry (the same configuration Pi uses). */
-async function authorize(
+export async function authorize(
 	resolved: ResolvedModel,
 	access: ProviderAccess,
 	workspace: import("@earendil-works/pi-roam/v1").WorkspaceId,
