@@ -577,6 +577,13 @@ install_roam_plugin() {
         warn "Could not stage the Pi Roam plugin and its dependencies; the previous install was left alone"
         return 0
     fi
+    # Pi Roam compares a lockfile with what npm installed, and this one lists development packages that aren't. With it,
+    # a later change of package.json would wait for an install forever ("needs install").
+    if ! rm -f "$staged/package-lock.json"; then
+        rm -rf "$staged" || warn "Could not clear $staged"
+        warn "Could not stage the Pi Roam plugin and its dependencies; the previous install was left alone"
+        return 0
+    fi
     # Both the last recovery copy and this upgrade's pre-upgrade copy stay until the staged move succeeds.
     if [ -e "$plugin" ] && ! mv "$plugin" "$replaced"; then
         rm -rf "$staged" || warn "Could not clear $staged"
