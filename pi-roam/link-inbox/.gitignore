@@ -1,0 +1,4 @@
+node_modules/
+.tools/
+*.js
+*.js.map

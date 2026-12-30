@@ -1,0 +1,311 @@
+// Fetching a saved link's content, on the server: X/Twitter posts through the public FxTwitter JSON API, ordinary
+// pages as HTML with the readable text extracted, PDFs with `pdftotext`, and — only when asked for a full thread or
+// a plain fetch failed — through the owner's logged-in Chromium (nibble's `browser` script, read-only commands).
+// Every fetch is read-only and bounded in size and time. The requests and their guard against local addresses are in
+// `http.ts`.
+
+import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type FetchState, SOURCE_MAX } from "./contract.ts";
+import { FETCH_TIMEOUT_MS, FetchFailure, getBytes, messageOf, parseHttpUrl } from "./http.ts";
+
+/** What a fetch produced: the source text and how it describes itself. */
+export type Fetched = {
+	readonly text: string;
+	readonly title?: string;
+	readonly author?: string;
+	readonly fetcher: Exclude<FetchState["fetcher"], "manual" | undefined>;
+	/** Set when a browser pass could add more (an X post's reply chain). */
+	readonly threadAvailable?: string;
+};
+
+const BROWSER_TIMEOUT_MS = 90_000;
+const HTML_MAX_BYTES = 4 * 1024 * 1024;
+const PDF_MAX_BYTES = 30 * 1024 * 1024;
+const TEXT_MAX_BYTES = SOURCE_MAX * 2;
+
+/** Fetches `url`, choosing the fetcher from its shape. `fullThread` forces the browser pass for an X post. */
+export async function fetchLink(url: string, options?: { readonly fullThread?: boolean }): Promise<Fetched> {
+	const parsed = parseHttpUrl(url);
+	if (isXStatus(parsed)) {
+		if (options?.fullThread === true) return fetchWithBrowser(url, { thread: true });
+		try {
+			return await fetchX(parsed);
+		} catch (error) {
+			// A public post FxTwitter can't read (protected, deleted, API down): the owner's browser may read it.
+			try {
+				return await fetchWithBrowser(url, { thread: false });
+			} catch {
+				throw error instanceof FetchFailure ? error : new FetchFailure(messageOf(error));
+			}
+		}
+	}
+	if (looksLikePdf(parsed)) return fetchPdf(url);
+	return fetchWeb(url);
+}
+
+/** Whether `url` names an X/Twitter status. */
+export function isXStatus(url: URL): boolean {
+	const host = url.hostname.replace(/^www\./, "");
+	return (
+		(host === "x.com" || host === "twitter.com" || host === "mobile.twitter.com") &&
+		/^\/[^/]+\/status(?:es)?\/\d+/.test(url.pathname)
+	);
+}
+
+/** The status id of an X/Twitter URL, or undefined. */
+export function xStatusId(url: URL): string | undefined {
+	return url.pathname.match(/^\/[^/]+\/status(?:es)?\/(\d+)/)?.[1];
+}
+
+function looksLikePdf(url: URL): boolean {
+	return url.pathname.toLowerCase().endsWith(".pdf");
+}
+
+/** An X post through FxTwitter's public JSON API: the post, its author, quoted post and community note. */
+async function fetchX(url: URL): Promise<Fetched> {
+	const id = xStatusId(url);
+	if (id === undefined) throw new FetchFailure("This X link has no post id.");
+	const api = `https://api.fxtwitter.com/i/status/${id}`;
+	const { bytes } = await getBytes(api, "application/json", TEXT_MAX_BYTES);
+	let data: FxTweet;
+	try {
+		const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {
+			code?: number;
+			message?: string;
+			tweet?: FxTweet;
+		};
+		if (parsed.tweet === undefined) throw new FetchFailure(parsed.message ?? "FxTwitter couldn't read this post.");
+		data = parsed.tweet;
+	} catch (error) {
+		if (error instanceof FetchFailure) throw error;
+		throw new FetchFailure("FxTwitter sent an unreadable answer.");
+	}
+	const author = data.author?.screen_name ?? data.author?.name;
+	const parts: string[] = [];
+	parts.push(`X post by @${author ?? "unknown"}${data.author?.name !== undefined ? ` (${data.author.name})` : ""}`);
+	if (data.created_at !== undefined) parts.push(`Posted: ${data.created_at}`);
+	parts.push("", data.text ?? data.raw_text?.text ?? "");
+	if (data.quote !== undefined) {
+		const quoted = data.quote;
+		parts.push(
+			"",
+			"--- Quoted post ---",
+			`@${quoted.author?.screen_name ?? "unknown"}: ${quoted.text ?? quoted.raw_text?.text ?? ""}`,
+		);
+	}
+	if (data.community_note?.text !== undefined) {
+		parts.push("", "--- Community note ---", data.community_note.text);
+	}
+	if (data.replies !== undefined || data.retweets !== undefined || data.likes !== undefined) {
+		parts.push(
+			"",
+			`Engagement: ${data.replies ?? "?"} replies, ${data.retweets ?? "?"} reposts, ${data.likes ?? "?"} likes, ${data.views ?? "?"} views`,
+		);
+	}
+	const media = data.media?.all ?? [];
+	if (media.length > 0) {
+		parts.push("", "Media in the post (not read):");
+		for (const item of media) if (item.url !== undefined) parts.push(`- ${item.type ?? "media"}: ${item.url}`);
+	}
+	return {
+		text: parts.join("\n"),
+		title: data.text?.slice(0, 80),
+		author: author === undefined ? undefined : `@${author}`,
+		fetcher: "fxtwitter",
+		threadAvailable:
+			"If this post is part of a longer thread by the same author, use “Fetch full thread” to read the replies too.",
+	};
+}
+
+type FxTweet = {
+	text?: string;
+	raw_text?: { text?: string };
+	created_at?: string;
+	author?: { screen_name?: string; name?: string };
+	replies?: number;
+	retweets?: number;
+	likes?: number;
+	views?: number;
+	quote?: FxTweet;
+	community_note?: { text?: string };
+	media?: { all?: { type?: string; url?: string }[] };
+};
+
+/** An ordinary web page: HTML stripped to readable text; a PDF answered by content type goes to `pdftotext`. */
+async function fetchWeb(url: string): Promise<Fetched> {
+	const { bytes, contentType } = await getBytes(
+		url,
+		"text/html,application/xhtml+xml,application/pdf,text/plain",
+		(contentType) => (contentType.includes("application/pdf") ? PDF_MAX_BYTES : HTML_MAX_BYTES),
+	);
+	if (contentType.includes("application/pdf") || looksLikePdf(parseHttpUrl(url))) return pdfText(bytes, url);
+	if (contentType.startsWith("text/plain")) {
+		return { text: new TextDecoder().decode(bytes).slice(0, SOURCE_MAX), fetcher: "web" };
+	}
+	const html = new TextDecoder().decode(bytes);
+	return { text: htmlToText(html), title: htmlTitle(html), fetcher: "web" };
+}
+
+/** A PDF's text through `pdftotext` (installed on the machine; the temp file goes away). */
+async function fetchPdf(url: string): Promise<Fetched> {
+	const { bytes } = await getBytes(url, "application/pdf", PDF_MAX_BYTES);
+	return pdfText(bytes, url);
+}
+
+async function pdfText(bytes: Uint8Array, url: string): Promise<Fetched> {
+	const dir = await mkdtemp(join(tmpdir(), "pi-link-inbox-"));
+	try {
+		const file = join(dir, "link.pdf");
+		await writeFile(file, bytes);
+		const { stdout, stderr, code } = await run("pdftotext", ["-layout", file, "-"], FETCH_TIMEOUT_MS);
+		if (code !== 0) throw new FetchFailure(`pdftotext couldn't read this PDF: ${stderr.trim().slice(0, 200)}`);
+		return { text: stdout.slice(0, SOURCE_MAX), title: lastSegment(url), fetcher: "pdf" };
+	} finally {
+		await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+	}
+}
+
+/**
+ * Reads a page through the owner's logged-in Chromium (nibble's `browser` script: `start` and `page` only,
+ * never eval or click), in a tab opened and closed through its debug port. Used for protected posts and full threads; fails with a clear line when
+ * Chromium isn't installed or X asks for a sign-in.
+ */
+async function fetchWithBrowser(url: string, options: { readonly thread: boolean }): Promise<Fetched> {
+	const script = process.env.PI_LINK_INBOX_BROWSER ?? `${process.env.HOME ?? ""}/.local/bin/browser`;
+	const started = await run(script, ["start"], BROWSER_TIMEOUT_MS);
+	if (started.code !== 0) throw new FetchFailure(`Chromium couldn't start: ${started.stderr.trim().slice(0, 200)}`);
+	// A tab of its own for this read (never navigating a tab the owner is using), closed afterwards.
+	const opened = await cdpJson(`new?${encodeURIComponent(url)}`, "PUT");
+	const tabId = typeof opened.id === "string" ? opened.id : undefined;
+	if (tabId === undefined) throw new FetchFailure("Chromium's debug port didn't open a tab for this link.");
+	try {
+		let text = "";
+		for (let attempt = 0; attempt < 6; attempt += 1) {
+			await new Promise((resolve) => setTimeout(resolve, 2_000));
+			const read = await run(script, ["page", tabId], FETCH_TIMEOUT_MS);
+			text = read.stdout;
+			if (read.code === 0 && text.trim().length > 200) break;
+		}
+		if (text.trim().length === 0)
+			throw new FetchFailure("The browser couldn't read this link (Chromium running and signed in to X?).");
+		text = text.slice(0, SOURCE_MAX);
+		if (/Log in|Sign in to X|Something went wrong/i.test(text) && text.length < 600)
+			throw new FetchFailure("X asked the browser to sign in. Sign in to X in the nibble Chromium and retry.");
+		return {
+			text: options.thread ? `Full thread as seen in the browser:\n\n${text}` : text,
+			fetcher: "browser",
+		};
+	} finally {
+		await cdpJson(`close/${tabId}`).catch(() => ({}));
+	}
+}
+
+/** One CDP HTTP endpoint call on the owner's Chromium (nibble's debug port), JSON answered. */
+async function cdpJson(path: string, method = "GET"): Promise<{ readonly id?: string }> {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), 10_000);
+	try {
+		const response = await fetch(`http://localhost:9222/json/${path}`, { method, signal: controller.signal });
+		if (!response.ok) throw new FetchFailure(`Chromium's debug port answered ${response.status}.`);
+		return (await response.json()) as { readonly id?: string };
+	} catch (error) {
+		if (error instanceof FetchFailure) throw error;
+		throw new FetchFailure("Chromium's debug port isn't reachable.");
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+/** Runs a program, capturing its output; never a shell. */
+function run(
+	command: string,
+	args: readonly string[],
+	timeoutMs: number,
+): Promise<{ readonly stdout: string; readonly stderr: string; readonly code: number }> {
+	return new Promise((resolve, reject) => {
+		const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+		let stdout = "";
+		let stderr = "";
+		const timer = setTimeout(() => {
+			child.kill("SIGKILL");
+			reject(new FetchFailure(`${command} took too long.`));
+		}, timeoutMs);
+		child.stdout.on("data", (chunk: Buffer) => {
+			if (stdout.length < TEXT_MAX_BYTES) stdout += chunk.toString("utf8");
+		});
+		child.stderr.on("data", (chunk: Buffer) => {
+			if (stderr.length < 8_000) stderr += chunk.toString("utf8");
+		});
+		child.on("error", (error) => {
+			clearTimeout(timer);
+			reject(new FetchFailure(`${command} couldn't run: ${error.message}`));
+		});
+		child.on("close", (code) => {
+			clearTimeout(timer);
+			resolve({ stdout, stderr, code: code ?? 1 });
+		});
+	});
+}
+
+/** HTML to readable text: scripts and styles out, tags to whitespace, entities decoded. */
+export function htmlToText(html: string): string {
+	let text = html
+		.replace(/<(script|style|noscript|template|svg|iframe)[^>]*>[\s\S]*?<\/\1>/gis, " ")
+		.replace(/<!--[\s\S]*?-->/gis, " ")
+		.replace(/<\/(p|div|article|section|li|tr|h[1-6]|blockquote|pre)>/gis, "\n")
+		.replace(/<br[^>]*>/gis, "\n")
+		.replace(/<[^>]+>/gis, " ");
+	text = decodeEntities(text);
+	const lines = text
+		.split("\n")
+		.map((line) => line.replace(/[ \t]+/g, " ").trim())
+		.filter((line) => line.length > 0);
+	return lines.join("\n").slice(0, SOURCE_MAX);
+}
+
+/** The page's `<title>` (or `og:title`), decoded. */
+export function htmlTitle(html: string): string | undefined {
+	const og = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1];
+	const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/is)?.[1];
+	const value = og ?? title;
+	return value === undefined ? undefined : decodeEntities(value).replace(/\s+/g, " ").trim().slice(0, 200);
+}
+
+/** The named and numeric HTML entities a page's text actually uses. */
+export function decodeEntities(text: string): string {
+	const named: Record<string, string> = {
+		amp: "&",
+		lt: "<",
+		gt: ">",
+		quot: '"',
+		apos: "'",
+		nbsp: " ",
+		mdash: "—",
+		ndash: "–",
+		hellip: "…",
+		lsquo: "‘",
+		rsquo: "’",
+		ldquo: "“",
+		rdquo: "”",
+	};
+	return text
+		.replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => fromCodePoint(Number.parseInt(hex, 16)))
+		.replace(/&#(\d+);/g, (_m, dec: string) => fromCodePoint(Number.parseInt(dec, 10)))
+		.replace(/&([a-zA-Z]+);/g, (match, name: string) => named[name] ?? match);
+}
+
+function fromCodePoint(code: number): string {
+	return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+}
+
+function lastSegment(url: string): string | undefined {
+	try {
+		const segment = new URL(url).pathname.split("/").filter(Boolean).pop();
+		return segment === undefined ? undefined : decodeURIComponent(segment).slice(0, 200);
+	} catch {
+		return undefined;
+	}
+}

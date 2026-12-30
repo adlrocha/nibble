@@ -78,6 +78,14 @@ jobs:
           npm test
           npm run test:page
 
+      - name: Pi Roam link inbox checks and tests
+        working-directory: pi-roam/link-inbox
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
+          npm run test:page
+
   changes:
     runs-on: ubuntu-latest
     outputs:

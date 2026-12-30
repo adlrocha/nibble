@@ -48,6 +48,7 @@ What it aims for:
 | 28 | **Slack remote control** | experimental | `/nibble-rc` in a Claude Code, pi or omp session (host or sandbox) continues it from a Slack thread while it stays live in zellij: thread replies are typed into the pane, finished turns post their reply, Slack's stop button interrupts. `/nibble` in Slack starts a new session (host or sandbox, any repo) in a new tab of the `nibble mux` session (`rc.zellij_session`, default `main`). Disconnect leaves a session running; End session stops a host session started from Slack and closes its tab. `nibble-rc.service` holds the Socket Mode connection and also posts `nibble cron` report cards; tokens stay outside sandbox reach. Needs a Slack app you create once ([setup](#slack-remote-control-nibble-rc)). See [docs/rc.md](docs/rc.md) |
 | 29 | **SDLC flow** | dx | `nibble sdlc` installs nibble-review and the delivery flow into one or more repos through a PR each (no `AGENTS.md` edits; agents follow the `nibble-sdlc` skill), and reports drift. `nibble land` then merges finished PRs the repo's policy allows, after a fresh judge agent reads them, and calls you for the rest. Start with `nibble sdlc runbook` or [docs/runbook.md](docs/runbook.md); details in [docs/sdlc.md](docs/sdlc.md) and [docs/land.md](docs/land.md) |
 | 30 | **Pi Roam sessions and Claude Code chats** | core | Pi Roam and the `nibble-sessions` plugin install with nibble. Every Pi Roam conversation is copied to `~/.nibble/sessions/roam` for search, usage and backups, except those only Claude Code answered, which nibble reads from Claude's own transcripts. The Nibble sessions app searches that history and recovers pi, omp and Claude Code transcripts as native Pi Roam conversations. The plugin also makes Claude Code one of Pi Roam's models: its sessions, also those started in a terminal, are ordinary Pi chats, and its permission requests, plans and questions are answered there. **Chat unread** is installed too: a complete Unread rail section holds automatic unread responses and manually marked chats until they are opened or marked read. See [docs/claude-roam.md](docs/claude-roam.md) and [docs/session-recovery.md](docs/session-recovery.md#pi-roam-sessions) |
+| 31 | **Link inbox for Pi Roam** | experimental | A Pi Roam plugin that replaces emailing links to yourself: paste a post, article or PDF link, Pi fetches it, summarizes it (models and prompts comparable), and keeps a Q&A thread per link. Installed with the other Pi Roam plugins. See [docs/link-inbox.md](docs/link-inbox.md) |
 
 ---
 
@@ -132,7 +133,7 @@ curl -fsSL https://raw.githubusercontent.com/adlrocha/nibble/main/install.sh | b
 | `--recover ZIP`                  | —                             | Restore from a backup after installing    |
 | `NIBBLE_SRC_DIR`                 | `~/.local/share/nibble/src`, or `$XDG_DATA_HOME/nibble/src` when that is set | Where the source is kept |
 | `NIBBLE_REPO_URL`                | this repository on GitHub     | Repository to fetch from                  |
-| `NIBBLE_SKIP_PI_ROAM`            | unset                         | Set to `1` to skip Pi Roam and its nibble plugins |
+| `--no-pi-roam` / `NIBBLE_SKIP_PI_ROAM` | unset                   | Pass the flag, or set to `1`, to skip Pi Roam and its nibble plugins |
 
 `--ref` and `NIBBLE_REF` only apply to this one-command install; from a clone,
 check out the ref you want instead. The installer only ever updates a
@@ -677,6 +678,7 @@ tests/browser_test.sh    # browser CDP script and PAGE_TEXT_JS fixture (needs no
 pytest -q tests/skills_sync_test.py  # skill sync and PR tests
 (cargo build --bin nibble && cd roam-plugin && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Pi Roam sessions and Claude Code chats (Node 26.15.1+)
 (cd pi-roam/chat-unread && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Chat unread plugin
+(cd pi-roam/link-inbox && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Link inbox plugin
 scripts/skills-lock.sh --check      # skill manifest drift
 cargo build         # dev build
 cargo build --release

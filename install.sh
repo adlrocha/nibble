@@ -177,6 +177,7 @@ RECOVER_ZIP=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --browser)    RUN_BROWSER=true; shift ;;
+        --no-pi-roam) NIBBLE_SKIP_PI_ROAM=1; shift ;;
         --ref)        die "--ref only applies to the one-command install; in a checkout, check out the ref and re-run" ;;
         --rebuild)    REBUILD_IMAGE=true; shift ;;
         --recover)
@@ -197,6 +198,7 @@ echo -e "${BOLD}=== Nibble — Install / Upgrade ===${NC}"
 echo ""
 echo "  Flags: --browser        set up Chromium CDP integration for agents"
 echo "         --rebuild        force rebuild the sandbox container image"
+echo "         --no-pi-roam     skip installing Pi Roam and its plugins"
 echo "         --recover        restore from a backup zip after install"
 echo "         --ref REF        branch or tag to install (one-command install only)"
 echo ""
@@ -596,6 +598,7 @@ install_roam_plugin() {
             warn "Could not install the Pi Roam plugin $plugin_name in $config_dir/plugins"
         fi
     done
+    command -v pdftotext &>/dev/null || warn "Link inbox can't read PDFs without pdftotext; install poppler"
     # The agents read skills from ~/.config/pi whatever XDG_CONFIG_HOME says.
     if [ ! -e "$HOME/.config/pi/skills" ] && [ ! -L "$HOME/.config/pi/skills" ]; then
         if mkdir -p "$HOME/.config/pi" && ln -s "$NIBBLE_SKILLS_DIR" "$HOME/.config/pi/skills"; then
