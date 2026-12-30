@@ -4,7 +4,16 @@
 // permission), "choose A or B" (a question), "slow X" (works until interrupted); anything else is answered "Did: …".
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,7 +25,12 @@ const args = process.argv.slice(2);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const fileOf = (id) => join(sessions, `${id}.json`);
 const read = (id) => JSON.parse(readFileSync(fileOf(id), "utf8"));
-const save = (row) => writeFileSync(fileOf(row.id), JSON.stringify(row));
+/** Whole or not at all: other processes read the file meanwhile. */
+const save = (row) => {
+	const written = `${fileOf(row.id)}.${process.pid}`;
+	writeFileSync(written, JSON.stringify(row));
+	renameSync(written, fileOf(row.id));
+};
 const inbox = (id) => join(sessions, `${id}.in`);
 const after = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined);
 const alive = (pid) => {
