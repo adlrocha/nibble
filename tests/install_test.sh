@@ -333,6 +333,8 @@ pass "a Pi Roam config folder that can't be written is reported and the install 
 tested="$(node -p 'require(process.argv[1]).devDependencies["@earendil-works/pi-roam"]' "$ROOT/pi-roam/nibble-sessions/package.json")"
 out=$(ROAM_VERSION=1.9.0 roam install_roam_plugin "$WORK/roam-old") || fail "an older Pi Roam: $out"
 grep -qF "warn: Pi Roam 1.9.0 is older than the $tested nibble's plugins need" <<<"$out" || fail "an older Pi Roam was not reported: $out"
+out=$(UNAME=Darwin ROAM_VERSION=1.9.0 roam install_roam_plugin "$WORK/roam-old-mac") || fail "an older Pi Roam on macOS: $out"
+grep -qF "warn: Pi Roam 1.9.0 is older than" <<<"$out" || fail "an older Pi Roam was not reported on macOS: $out"
 grep -qF "@earendil-works/pi-roam@$tested" <<<"$out" || fail "an older Pi Roam's upgrade was not named: $out"
 for current in "$tested" 99.0.0; do
     out=$(ROAM_VERSION="$current" roam install_roam_plugin "$WORK/roam-current") || fail "Pi Roam $current: $out"
@@ -396,7 +398,7 @@ out=$(ROAM_NPM=fail roam install_roam_plugin "$RHOME") || fail "a dependency fai
 mkdir -p "$WORK/roam-no-npm"
 ln -s "$WORK/roam-bin/pi-roam" "$WORK/roam-no-npm/pi-roam"
 ln -s "$WORK/roam-bin/uname" "$WORK/roam-no-npm/uname"
-for tool in bash cp rm mkdir mv node sed; do ln -s "$(command -v "$tool")" "$WORK/roam-no-npm/$tool"; done
+for tool in bash cp rm mkdir mv node jq; do ln -s "$(command -v "$tool")" "$WORK/roam-no-npm/$tool"; done
 out=$(ROAM_PATH="$WORK/roam-no-npm" roam install_roam_plugin "$RHOME") || fail "missing npm aborted the install: $out"
 [ "$(cat "$RHOME/.config/pi/plugins/nibble-sessions/keep-me")" = working ] || fail "missing npm replaced the working plugin"
 pass "failed or missing npm leaves the previous Pi Roam plugin working"

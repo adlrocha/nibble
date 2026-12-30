@@ -504,7 +504,7 @@ install_roam_plugin() {
     }
     local roam version installed node_ok
     # The version nibble's plugins are tested with.
-    version="$(sed -n 's/.*"@earendil-works\/pi-roam": "\([0-9.]*\)".*/\1/p' "$REPO_DIR/pi-roam/nibble-sessions/package.json")"
+    version="$(jq -r '.devDependencies["@earendil-works/pi-roam"]' "$REPO_DIR/pi-roam/nibble-sessions/package.json")"
     roam="$(command -v pi-roam 2>/dev/null || true)"
     if [ -z "$roam" ]; then
         if ! command -v node &>/dev/null || ! command -v npm &>/dev/null; then
@@ -525,8 +525,12 @@ install_roam_plugin() {
         fi
     else
         installed="$("$roam" --version 2>/dev/null || true)"
-        if [ -n "$installed" ] && [ "$installed" != "$version" ] \
-            && [ "$(printf '%s\n' "$installed" "$version" | sort -V | head -n1)" = "$installed" ]; then
+        # Not `sort -V`, which macOS may lack.
+        if [ -n "$installed" ] && awk -v a="$installed" -v b="$version" 'BEGIN {
+            split(a, x, /[.-]/); split(b, y, /[.-]/)
+            for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 < y[i] + 0)
+            exit 1
+        }'; then
             warn "Pi Roam $installed is older than the $version nibble's plugins need; upgrade it, then run: pi-roam restart"
             warn "  npm install -g --prefix ~/.local @earendil-works/pi-roam@$version"
         fi
