@@ -63,6 +63,7 @@ if (args[0] === "agents") {
 } else if (args[0] === "rm") {
 	rmSync(fileOf(args[1]));
 } else if (args[0] === "attach") {
+	if (existsSync(join(root, "slow-attach"))) await sleep(2_000);
 	process.stdin.setRawMode(true);
 	process.stdout.write("\u001b[?2004h> ");
 	let typed = "";

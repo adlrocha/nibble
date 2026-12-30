@@ -1,7 +1,8 @@
 name: Install
 
-# Runs the tests, then install.sh end to end. macOS is not covered: GitHub
-# often had no Mac to run it on, which held up every merge.
+# Runs the tests on every pull request, and install.sh end to end where one
+# changes the files listed in the changes job, and always on main. macOS is not covered: GitHub often had no
+# Mac to run it on, which held up every merge.
 
 on:
   pull_request:
@@ -12,10 +13,16 @@ permissions:
   contents: read
 
 jobs:
-  install:
+  tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Pull requests can read main's cache, but not each other's.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: debug
 
       - name: Build and test
         run: cargo test
@@ -39,6 +46,17 @@ jobs:
       - name: Claude Code hook tests
         run: tests/claude_hooks_test.sh
 
+  plugins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The tests job saves it, on main.
+          save-if: false
+          shared-key: debug
+
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '26.15.1'
@@ -59,6 +77,38 @@ jobs:
           npm run check
           npm test
           npm run test:page
+
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      installer: ${{ steps.paths.outputs.installer }}
+    steps:
+      # The pull request's merge commit and its parents.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Does this change what install.sh does?
+        id: paths
+        run: |
+          installer=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --quiet HEAD^1 HEAD -- \
+              install.sh uninstall.sh scripts \
+              src/main.rs src/cli src/sandbox src/sandbox_instructions \
+              Cargo.toml Cargo.lock build.rs .cargo rust-toolchain rust-toolchain.toml \
+              roam-plugin/package.json roam-plugin/package-lock.json \
+              .github/workflows/install.yml && installer=false
+          fi
+          echo "installer=$installer" | tee -a "$GITHUB_OUTPUT"
+
+  # Without a cache: this is what a new machine does.
+  full-install:
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
       # The one-command install (`curl … | bash`), fetching this commit: it
       # clones into ~/.local/share/nibble/src and runs that checkout's
@@ -81,3 +131,22 @@ jobs:
           # vert is not installed on the runner: expect the install hint.
           out=$(~/.local/bin/nibble vert </dev/null || true)
           echo "$out" | grep -q 'raw.githubusercontent.com/adlrocha/vert'
+
+  # The check that merging requires (`required_checks` in .nibble/sdlc.toml).
+  install:
+    needs: [tests, plugins, changes, full-install]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Everything that had to run passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+          FULL: ${{ needs.full-install.result }}
+          INSTALLER: ${{ needs.changes.outputs.installer }}
+        run: |
+          echo "$RESULTS"
+          for result in $RESULTS; do
+            case "$result" in success | skipped) ;; *) exit 1 ;; esac
+          done
+          # Skipped only where nothing asked for it.
+          [ "$FULL" = success ] || [ "$INSTALLER" = false ]

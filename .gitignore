@@ -15,3 +15,6 @@ __pycache__/
 
 # Local worktrees and agent staging dirs (session transcripts, model configs)
 .worktrees/
+
+# A Pi plugin being updated in a test
+roam-plugin/.upgrade-*
