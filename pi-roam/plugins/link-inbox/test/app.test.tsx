@@ -1,10 +1,28 @@
 // The Link inbox app in a real browser: the capture box saves a link into the list, and a row opens its detail.
 
+import assert from "node:assert/strict";
 import { it } from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
+import { useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { CodingRailRows, type RailRow } from "@earendil-works/pi-roam/v1/web/coding";
 import { useState } from "react";
 import { InboxApp } from "../app.tsx";
+import { LinkKind, LinkView } from "../contract.ts";
+import { linkInboxPlugin } from "../plugin.ts";
 import type { AppMode } from "../route.ts";
+
+/** The action as the coding rail composes it, with the plugin's own page hold mounted by the page. */
+function RailArchive({ row }: { readonly row: RailRow }) {
+	const rows = useRegistry(CodingRailRows);
+	const action = rows?.get(LinkKind.name)?.actions?.[0];
+	if (action === undefined || action.appliesTo?.(row) === false) return null;
+	return (
+		<button type="button" onClick={() => void action.run(row, BACKGROUND_CONTEXT, { open: async () => {} })}>
+			Archive from the rail
+		</button>
+	);
+}
 
 /** The app with a route of the test's own (the address is the app host's, not the component's). */
 function App() {
@@ -31,4 +49,39 @@ it("saves a link from the capture box and lists it", async () => {
 		timeout: 20_000,
 	});
 	if (failures.length === 0) throw new Error("the failed fetch is not shown in the list");
+});
+
+it("archives from the rail without deleting the link or its detail", async () => {
+	const page = await componentPage({ as: "owner" });
+	const link = await page.things.make({
+		kind: LinkKind.name,
+		workspace: page.pi,
+		name: "A post",
+		input: { url: "https://nonexistent.invalid/post", note: "why I saved it" },
+		by: { kind: "plugin", plugin: linkInboxPlugin.name },
+	});
+	const row: RailRow = {
+		kind: "thing",
+		workspace: page.pi,
+		thing: link,
+		thingKind: LinkKind.name,
+		name: "A post",
+		from: null,
+		letIn: true,
+		shares: true,
+		places: true,
+		fixed: false,
+		kept: false,
+		hidden: false,
+		path: [page.pi],
+	};
+	page.render(null);
+	await page.loaded();
+	page.render(<RailArchive row={row} />);
+	await page.user.click(await page.screen.findByRole("button", { name: "Archive from the rail" }));
+
+	page.show(link, LinkView);
+	await page.screen.findByRole("button", { name: "Unarchive" });
+	await page.screen.findByText("why I saved it");
+	assert.ok(await page.things.thing(link));
 });
