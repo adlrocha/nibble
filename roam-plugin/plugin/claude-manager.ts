@@ -15,6 +15,13 @@ export type DirectoryHooks = {
 };
 
 const RESUMABLE = new Set(["done", "failed", "stopped"]);
+const ACTIVE = new Set(["working", "blocked"]);
+const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** Whether a native session belongs in the active dashboard without an explicit restore. */
+export function visibleClaudeSession(state: string, activityAt: number, now = Date.now()): boolean {
+	return ACTIVE.has(state) || activityAt >= now - RECENT_WINDOW_MS;
+}
 
 /** Native session directory and lifecycle guard. */
 export class ClaudeManager {
@@ -24,6 +31,7 @@ export class ClaudeManager {
 	readonly #queues = new Map<string, Promise<unknown>>();
 	readonly #pendingStarts = new Set<string>();
 	readonly #failedTranscripts = new Set<string>();
+	readonly #restored = new Set<string>();
 
 	readonly cli: ClaudeCli;
 	readonly hooks: DirectoryHooks;
@@ -53,11 +61,6 @@ export class ClaudeManager {
 
 	async #poll(ctx: Ctx): Promise<void> {
 		const sessions = await this.cli.list();
-		for (const session of sessions) await this.hooks.prepare(session.sessionId, session.name, ctx);
-		const present = new Set(sessions.map(({ sessionId }) => sessionId));
-		for (const sessionId of present) this.#pendingStarts.delete(sessionId);
-		for (const sessionId of this.#pendingStarts) present.add(sessionId);
-		await this.hooks.prune(present, ctx);
 		this.#revision += 1;
 		const nextRecords = new Map<string, ClaudeRecord>();
 		for (const session of sessions) {
@@ -75,11 +78,13 @@ export class ClaudeManager {
 				this.#failedTranscripts.add(session.sessionId);
 				modified = previous?.activityAt;
 			}
-			const activityAt = Math.max(
-				modified ?? 0,
-				transcriptAnswered,
-				previous?.state === session.state ? (previous.activityAt ?? 0) : Date.now(),
-			);
+			const changedAt =
+				previous === undefined && !ACTIVE.has(session.state)
+					? session.startedAt
+					: previous?.state === session.state
+						? (previous.activityAt ?? 0)
+						: Date.now();
+			const activityAt = Math.max(modified ?? 0, transcriptAnswered, changedAt);
 			const answeredAt = Math.max(
 				previous?.answeredAt ?? 0,
 				transcriptAnswered,
@@ -87,6 +92,19 @@ export class ClaudeManager {
 			);
 			nextRecords.set(session.sessionId, { ...session, revision: this.#revision, activityAt, answeredAt });
 		}
+		const visible = new Set(
+			sessions
+				.filter((session) => {
+					const record = nextRecords.get(session.sessionId)!;
+					return this.#restored.has(session.sessionId) || visibleClaudeSession(session.state, record.activityAt);
+				})
+				.map(({ sessionId }) => sessionId),
+		);
+		for (const session of sessions)
+			if (visible.has(session.sessionId)) await this.hooks.prepare(session.sessionId, session.name, ctx);
+		for (const sessionId of visible) this.#pendingStarts.delete(sessionId);
+		for (const sessionId of this.#pendingStarts) visible.add(sessionId);
+		await this.hooks.prune(visible, ctx);
 		this.#records = nextRecords;
 		this.changed(this.#records);
 		await this.hooks.publish?.(this.#records, ctx);
@@ -97,6 +115,7 @@ export class ClaudeManager {
 		return this.#one(sessionId, async () => {
 			const record = this.#records.get(sessionId);
 			if (record === undefined) throw invalid("args", `claude: ${sessionId} is not in the native roster`);
+			this.#restored.delete(sessionId);
 			await this.hooks.archive(record, ctx);
 		});
 	}
@@ -104,6 +123,7 @@ export class ClaudeManager {
 	/** Adopts an archived conversation again after its archive record was cleared. */
 	async restore(sessionId: string, name: string, ctx: Ctx): Promise<ClaudeSessionId> {
 		return this.#one(sessionId, async () => {
+			this.#restored.add(sessionId);
 			const thing = await this.hooks.prepare(sessionId, name, ctx);
 			if (thing === undefined) throw invalid("args", `claude: ${sessionId} is still archived`);
 			return thing;

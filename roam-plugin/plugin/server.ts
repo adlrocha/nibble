@@ -251,6 +251,23 @@ function serveKind(host: FacetHost<PiRoamPrincipal>): void {
 		},
 		deleted: async (thing, ctx) => {
 			const store = await ctx.get(ClaudeStore, {});
+			const stored = await store.findThing({ thing }, ctx);
+			if (stored !== null && !(await store.isArchived({ sessionId: stored.sessionId }, ctx))) {
+				const directory = await ctx.get(ClaudeDirectory, {});
+				const record = directory.records.value.find((candidate) => candidate.sessionId === stored.sessionId);
+				if (record !== undefined) {
+					await store.archive(
+						{
+							sessionId: record.sessionId,
+							name: record.name,
+							cwd: record.cwd,
+							startedAt: record.startedAt,
+							state: record.state,
+						},
+						ctx,
+					);
+				}
+			}
 			await store.remove({ thing }, ctx);
 		},
 	});

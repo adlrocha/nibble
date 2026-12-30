@@ -192,10 +192,13 @@ it("archives and restores only the Pi wrapper without stopping or deleting the n
 			}
 			assert.ok(stored);
 			const things = await ctx.get(Things, {});
-			const workspace = await things.pi({}, ctx);
-			const ref = await ctx.get(ClaudeSessionKind.contract, { workspace, thing: stored.thing });
-			await ref.archive!(ctx);
-			assert.equal(await store.find({ sessionId: SESSION }, ctx), null);
+			await things.remove({ thing: stored.thing }, ctx);
+			let deleted = await store.find({ sessionId: SESSION }, ctx);
+			for (let attempt = 0; deleted !== null && attempt < 100; attempt++) {
+				await delay(50);
+				deleted = await store.find({ sessionId: SESSION }, ctx);
+			}
+			assert.equal(deleted, null);
 			assert.equal((await store.archived.all.page({}, 10, ctx)).items.length, 1);
 			const restored = await _controller.restore({ sessionId: SESSION }, ctx);
 			assert.ok(restored);

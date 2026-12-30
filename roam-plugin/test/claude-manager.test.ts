@@ -129,6 +129,13 @@ it("treats roster failure after a successful resume as reconciliation work, not 
 	await manager.resume(session.sessionId, "Continue", context);
 });
 
+it("does not adopt an old inactive native session into the active dashboard", async () => {
+	const { manager, adopted, pruned } = fixture([{ ...session, state: "stopped", startedAt: 1 }]);
+	await manager.poll(context);
+	assert.deepEqual(adopted, []);
+	assert.deepEqual(pruned.at(-1), []);
+});
+
 it("stops by the short native id and reconciles the resulting state", async () => {
 	const { manager, calls, failRosterAt } = fixture();
 	failRosterAt(2);
