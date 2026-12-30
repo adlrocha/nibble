@@ -19,6 +19,7 @@ export const messages = linkInboxPlugin.messages({
 		openTab: "Open",
 		archivedTab: "Archived",
 		emptyInbox: "No links yet. Paste a link above to save the first one.",
+		emptyOpen: "No open links. The ones you archived are under Archived.",
 		emptyArchived: "No archived links.",
 		noResults: "No links match your search.",
 		searching: "Searching…",

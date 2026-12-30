@@ -13,7 +13,15 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type { ModelId, ProviderId } from "@earendil-works/pi-roam/v1/providers";
-import { authorize, fileProviders, type ProviderAccess, piConfigHome, resolveModel, textOf } from "../plugin/model.ts";
+import {
+	authorize,
+	fileProviders,
+	type ProviderAccess,
+	piConfigHome,
+	resolveModel,
+	textOf,
+	withoutSecrets,
+} from "../plugin/model.ts";
 
 it("caps completion text at the destination field's limit", () => {
 	const message = { content: [{ type: "text", text: "  abcdef  " }] };
@@ -23,6 +31,18 @@ it("caps completion text at the destination field's limit", () => {
 
 it("still rejects a completion with no text", () => {
 	assert.throws(() => textOf({ content: [], errorMessage: "No answer." }, 20), /No answer\./);
+});
+
+it("keeps credentials a provider repeats out of the error text", () => {
+	const auth = {
+		apiKey: "sk-test-123456",
+		headers: { Authorization: "Bearer token-abcdef", "x-version": "v1", gone: null },
+	};
+	assert.equal(
+		withoutSecrets("Wrong key sk-test-123456 (Bearer token-abcdef, token-abcdef) for v1", auth),
+		"Wrong key [hidden] ([hidden], [hidden]) for v1",
+	);
+	assert.equal(withoutSecrets("No credit left.", {}), "No credit left.");
 });
 
 it("honors XDG on Linux and ~/.config on macOS", () => {

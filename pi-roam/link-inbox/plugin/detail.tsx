@@ -20,6 +20,26 @@ import styles from "./app.module.css";
 import { type LinkId, LinkKind, type LinkRow, type Summary, type Turn } from "./contract.ts";
 import { messages } from "./messages.ts";
 
+/** Archives the link, or takes it out of the archive. */
+export function toggleArchived(action: Action, write: WriteOfLink, row: LinkRow): void {
+	void action.run((ctx) => write.setArchived({ archived: row.archived === 1 ? 0 : 1 }, ctx));
+}
+
+/** Deletes the link for good once the person confirms `question`, then calls `onDeleted`. */
+export function deleteLink(
+	action: Action,
+	move: MoveOfPlace,
+	row: LinkRow,
+	question: string,
+	onDeleted?: () => void,
+): void {
+	if (!window.confirm(question)) return;
+	void action.run(async (ctx) => {
+		await move.removeThing({ thing: row.link as LinkId }, ctx);
+		onDeleted?.();
+	});
+}
+
 /** The detail in the app: holds the link thing at Pi. */
 export function LinkDetail({ link, onBack }: { readonly link: LinkId; readonly onBack: () => void }) {
 	const hold = useHeld(LinkKind.contract, { workspace: PI_WORKSPACE, thing: link }, ["link"]);
@@ -53,12 +73,7 @@ export function DetailBody({ held, onBack }: { readonly held: HeldOfLink; readon
 						{t("openOriginal")} ↗
 					</a>
 					{write !== undefined && (
-						<Button
-							hierarchy="tertiary"
-							onClick={() =>
-								void action.run((ctx) => write.setArchived({ archived: row.archived === 1 ? 0 : 1 }, ctx))
-							}
-						>
+						<Button hierarchy="tertiary" onClick={() => toggleArchived(action, write, row)}>
 							{row.archived === 1 ? t("unarchive") : t("archive")}
 						</Button>
 					)}
@@ -66,13 +81,7 @@ export function DetailBody({ held, onBack }: { readonly held: HeldOfLink; readon
 						<Button
 							hierarchy="tertiary"
 							semantic="negative"
-							onClick={() => {
-								if (!window.confirm(t("deleteConfirm"))) return;
-								void action.run(async (ctx) => {
-									await move.removeThing({ thing: row.link as LinkId }, ctx);
-									onBack?.();
-								});
-							}}
+							onClick={() => deleteLink(action, move, row, t("deleteConfirm"), onBack)}
 							data-link-inbox-delete
 						>
 							{t("delete")}
@@ -336,4 +345,5 @@ function TurnView({ turn }: { readonly turn: Turn }) {
 type HeldOfLink = Held<typeof LinkKind.contract, readonly ["link"]>;
 /** The link's Write access (its methods), when the reader has it. */
 type WriteOfLink = NonNullable<HeldOfLink["can"]["write"]>;
-/** The component's calls. */
+/** Global's Move access, which deletes what is in it. */
+type MoveOfPlace = NonNullable<Held<typeof Workspace, readonly []>["can"]["move"]>;

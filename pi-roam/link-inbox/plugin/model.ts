@@ -270,8 +270,6 @@ export async function authorize(
 		// A configured provider needs its definition revision, which the public contract does not expose. Only that
 		// refusal falls back to the owner's models.json; a credential or transport failure is never masked.
 		if (entry === undefined || !needsModelAuth(error)) throw error;
-	}
-	if (entry !== undefined) {
 		const apiKey = await resolveKey(entry.apiKey);
 		const headers: Record<string, string> = { ...entry.headers };
 		if (entry.authHeader === true && apiKey !== undefined && apiKey !== "")
@@ -281,8 +279,24 @@ export async function authorize(
 			requestProvider: entry.api === undefined ? resolved.providerName : compatibleProvider(entry.api),
 		};
 	}
-	throw new Error("This model provider didn't authorize the request.");
 }
+
+/** A provider's error text without the credentials of the request, which some repeat in it: it is kept on the row. */
+export function withoutSecrets(
+	text: string,
+	auth: { readonly apiKey?: string; readonly headers?: Readonly<Record<string, string | null>> },
+): string {
+	const values = [auth.apiKey, ...Object.values(auth.headers ?? {})].flatMap((value) =>
+		value ? [value, value.replace(/^\S+ /, "")] : [],
+	);
+	return values
+		.filter((value) => value.length >= SECRET_MIN)
+		.sort((one, other) => other.length - one.length)
+		.reduce((clean, value) => clean.replaceAll(value, "[hidden]"), text);
+}
+
+/** A shorter header value is a setting (`true`, `v1`), not a credential. */
+const SECRET_MIN = 8;
 
 /** Whether the provider contract requires a model and definition revision that the public API cannot supply. */
 function needsModelAuth(error: unknown): boolean {
@@ -346,13 +360,17 @@ async function complete(
 			...messages.map((each) => ({ ...each, timestamp: Date.now() })),
 		],
 	} as unknown as Parameters<typeof code.streamSimple>[1];
-	const stream = code.streamSimple(model, transcript, {
-		apiKey: auth.apiKey,
-		reasoning: (choice.thinking ?? "medium") as never,
-	});
-	for await (const event of stream) {
-		if (event.type === "done") return textOf(event.message as never, maxCharacters);
-		if (event.type === "error") throw new Error(event.error.errorMessage ?? "The model request failed.");
+	try {
+		const stream = code.streamSimple(model, transcript, {
+			apiKey: auth.apiKey,
+			reasoning: (choice.thinking ?? "medium") as never,
+		});
+		for await (const event of stream) {
+			if (event.type === "done") return textOf(event.message as never, maxCharacters);
+			if (event.type === "error") throw new Error(event.error.errorMessage ?? "The model request failed.");
+		}
+	} catch (error) {
+		throw new Error(withoutSecrets(error instanceof Error ? error.message : String(error), auth));
 	}
 	throw new Error("The model request ended with no answer.");
 }

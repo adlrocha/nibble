@@ -2,18 +2,8 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-	assertPublicUrl,
-	decodeEntities,
-	getBytes,
-	htmlTitle,
-	htmlToText,
-	isXStatus,
-	parseHttpUrl,
-	redirectTarget,
-	validatingLookup,
-	xStatusId,
-} from "../plugin/fetch.ts";
+import { decodeEntities, htmlTitle, htmlToText, isXStatus, xStatusId } from "../plugin/fetch.ts";
+import { assertPublicUrl, getBytes, parseHttpUrl, redirectTarget, validatingLookup } from "../plugin/http.ts";
 
 describe("link URLs", () => {
 	it("takes http and https links only", () => {

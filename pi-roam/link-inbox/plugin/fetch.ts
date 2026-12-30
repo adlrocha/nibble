@@ -1,32 +1,26 @@
 // Fetching a saved link's content, on the server: X/Twitter posts through the public FxTwitter JSON API, ordinary
 // pages as HTML with the readable text extracted, PDFs with `pdftotext`, and — only when asked for a full thread or
 // a plain fetch failed — through the owner's logged-in Chromium (nibble's `browser` script, read-only commands).
-// Every fetch is read-only, bounded in size and time, and never follows a redirect to a local address (SSRF guard).
+// Every fetch is read-only and bounded in size and time. The requests and their guard against local addresses are in
+// `http.ts`.
 
 import { spawn } from "node:child_process";
-import { lookup as dnsLookup, lookup } from "node:dns/promises";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
-import { isIP, isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SOURCE_MAX } from "./contract.ts";
+import { type FetchState, SOURCE_MAX } from "./contract.ts";
+import { FETCH_TIMEOUT_MS, FetchFailure, getBytes, messageOf, parseHttpUrl } from "./http.ts";
 
 /** What a fetch produced: the source text and how it describes itself. */
 export type Fetched = {
 	readonly text: string;
 	readonly title?: string;
 	readonly author?: string;
-	readonly fetcher: "fxtwitter" | "web" | "pdf" | "browser";
+	readonly fetcher: Exclude<FetchState["fetcher"], "manual" | undefined>;
 	/** Set when a browser pass could add more (an X post's reply chain). */
 	readonly threadAvailable?: string;
 };
 
-/** A fetch that couldn't produce text, in one line a person can act on. */
-export class FetchFailure extends Error {}
-
-const FETCH_TIMEOUT_MS = 30_000;
 const BROWSER_TIMEOUT_MS = 90_000;
 const HTML_MAX_BYTES = 4 * 1024 * 1024;
 const PDF_MAX_BYTES = 30 * 1024 * 1024;
@@ -52,24 +46,6 @@ export async function fetchLink(url: string, options?: { readonly fullThread?: b
 	return fetchWeb(url);
 }
 
-/** The absolute target of a redirect's `location`, refused when it is not an http(s) URL. */
-export function redirectTarget(current: string, location: string): URL {
-	return parseHttpUrl(new URL(location, current).href);
-}
-
-/** Parses an http(s) URL, refusing anything else. */
-export function parseHttpUrl(url: string): URL {
-	let parsed: URL;
-	try {
-		parsed = new URL(url);
-	} catch {
-		throw new FetchFailure("This isn't a valid URL.");
-	}
-	if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
-		throw new FetchFailure("Only http:// and https:// links can be fetched.");
-	return parsed;
-}
-
 /** Whether `url` names an X/Twitter status. */
 export function isXStatus(url: URL): boolean {
 	const host = url.hostname.replace(/^www\./, "");
@@ -86,206 +62,6 @@ export function xStatusId(url: URL): string | undefined {
 
 function looksLikePdf(url: URL): boolean {
 	return url.pathname.toLowerCase().endsWith(".pdf");
-}
-
-/** A response body's byte limit, decided from its content type when the format is not known by the URL. */
-export type BodyLimit = number | ((contentType: string) => number);
-
-/** A fetched byte body with its final content type, bounded and timed out. */
-export async function getBytes(
-	url: string,
-	accept: string,
-	maxBytes: BodyLimit,
-	request: (
-		url: string,
-		accept: string,
-		maxBytes: BodyLimit,
-		signal: AbortSignal,
-	) => Promise<Requested> = requestBytes,
-	validate: (url: string) => Promise<void> = assertPublicUrl,
-): Promise<{ readonly bytes: Uint8Array; readonly contentType: string }> {
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-	try {
-		// Redirects are followed by hand: every hop is validated *before* it is requested, and the request
-		// itself resolves through `validatingLookup`, so the address validated is the one connected to.
-		let current = url;
-		let answered: Requested | undefined;
-		for (let hop = 0; hop < 6; hop += 1) {
-			await validate(current);
-			const response = await request(current, accept, maxBytes, controller.signal);
-			if (response.status >= 300 && response.status < 400) {
-				const location = response.headers.location;
-				if (location === undefined) throw new FetchFailure("The site redirected without a target.");
-				current = redirectTarget(current, location).href;
-				continue;
-			}
-			answered = response;
-			break;
-		}
-		if (answered === undefined) throw new FetchFailure("Too many redirects.");
-		if (answered.status < 200 || answered.status >= 300)
-			throw new FetchFailure(`The site answered ${answered.status}.`);
-		return { bytes: answered.bytes, contentType: answered.headers["content-type"] ?? "" };
-	} catch (error) {
-		if (controller.signal.aborted) throw new FetchFailure("The site took too long to answer.");
-		if (error instanceof FetchFailure) throw error;
-		throw new FetchFailure(messageOf(error));
-	} finally {
-		clearTimeout(timer);
-	}
-}
-
-/** One response's status, headers and bounded body. */
-export type Requested = {
-	readonly status: number;
-	readonly headers: Readonly<Record<string, string | undefined>>;
-	readonly bytes: Uint8Array;
-};
-
-/**
- * A GET over Node's http(s), with the DNS lookup pinned to validation: `lookup` answers the connection's
- * address only after checking it is public, so a rebinding DNS server can't give validation a public
- * address and the connection a private one. The Host header and TLS SNI keep the hostname.
- */
-function requestBytes(url: string, accept: string, maxBytes: BodyLimit, signal: AbortSignal): Promise<Requested> {
-	return new Promise((resolve, reject) => {
-		const parsed = parseHttpUrl(url);
-		const request = (parsed.protocol === "https:" ? httpsRequest : httpRequest)(
-			parsed,
-			{
-				method: "GET",
-				headers: { accept, "user-agent": "PiRoamLinkInbox/0.1 (+personal read-later)" },
-				lookup: validatingLookup as unknown as import("node:net").LookupFunction,
-				signal,
-			},
-			(response) => {
-				const chunks: Uint8Array[] = [];
-				const limit = typeof maxBytes === "function" ? maxBytes(response.headers["content-type"] ?? "") : maxBytes;
-				let size = 0;
-				response.on("data", (chunk: Buffer) => {
-					size += chunk.byteLength;
-					if (size > limit) {
-						response.destroy(new FetchFailure("The content is too large to keep."));
-						return;
-					}
-					chunks.push(chunk);
-				});
-				response.on("end", () => {
-					const bytes = new Uint8Array(size);
-					let offset = 0;
-					for (const chunk of chunks) {
-						bytes.set(chunk, offset);
-						offset += chunk.byteLength;
-					}
-					resolve({
-						status: response.statusCode ?? 0,
-						headers: response.headers as Record<string, string | undefined>,
-						bytes,
-					});
-				});
-				response.on("error", reject);
-			},
-		);
-		request.on("error", reject);
-		request.end();
-	});
-}
-
-/** `http(s).request`'s `lookup`: only public addresses are offered to the connection. */
-export function validatingLookup(
-	hostname: string,
-	options: { all?: boolean },
-	callback: (error: Error | null, address?: string | { address: string; family: number }[], family?: number) => void,
-	resolve: (
-		hostname: string,
-		options: { all: true; verbatim: true },
-	) => Promise<{ address: string; family: number }[]> = dnsLookup,
-): void {
-	if (isIP(hostname) !== 0) {
-		if (options.all === true) callback(null, [{ address: hostname, family: isIP(hostname) }]);
-		else callback(null, hostname, isIP(hostname));
-		return;
-	}
-	resolve(hostname, { all: true, verbatim: true }).then(
-		(addresses) => {
-			const good = addresses.filter(({ address }) => !isPrivateHost(address));
-			if (good.length === 0) {
-				callback(new FetchFailure("This link resolves to a local address; not fetched."));
-				return;
-			}
-			// Node's happy-eyeballs path asks for all addresses; a single one otherwise.
-			if (options.all === true) callback(null, good);
-			else callback(null, good[0]!.address, good[0]!.family);
-		},
-		(error: Error) => callback(error),
-	);
-}
-
-/**
- * Refuses local targets before any request: the literal host, every resolved address (a public name that resolves
- * privately is refused too), and — in `getBytes` — every redirect hop, each checked before it is requested.
- */
-export async function assertPublicUrl(url: string): Promise<void> {
-	const parsed = parseHttpUrl(url);
-	if (isPrivateHost(parsed.hostname)) throw new FetchFailure("Local addresses can't be saved as links.");
-	// Literal IPs need no lookup; names resolve privately or not at all.
-	const host = parsed.hostname.replace(/^\[|\]$/g, "");
-	if (isIP(host) !== 0) return;
-	let addresses: { address: string }[];
-	try {
-		addresses = await lookup(host, { all: true, verbatim: true });
-	} catch {
-		// An unresolvable host fails the fetch itself with its own error; nothing private to guard here.
-		return;
-	}
-	for (const { address } of addresses) {
-		if (isPrivateHost(address)) throw new FetchFailure("This link resolves to a local address; not fetched.");
-	}
-}
-
-/** Whether a hostname or IP literal is local, private, link-local or otherwise not a public web target. */
-export function isPrivateHost(hostname: string): boolean {
-	const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-	if (
-		host === "localhost" ||
-		host === "localhost.localdomain" ||
-		host.endsWith(".localhost") ||
-		host.endsWith(".local") ||
-		host.endsWith(".internal") ||
-		host === "0.0.0.0" ||
-		host === "::" ||
-		host === "::1"
-	)
-		return true;
-	if (isIPv6(host)) {
-		// IPv4-mapped and IPv4-compatible forms judge by their embedded v4 address.
-		const mapped = host.match(/^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/)?.[1];
-		if (mapped !== undefined) return isPrivateHost(mapped);
-		const mappedHex = host.match(/^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)?.[0];
-		if (mappedHex !== undefined && /^::(?:ffff:)?[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(host) && !/^::$/.test(host))
-			return true; // ::/96 and ::ffff:0:0/96 space: not a public destination.
-		return (
-			host.startsWith("fe8") || // fe80::/10 link-local (fe8..feb)
-			host.startsWith("fe9") ||
-			host.startsWith("fea") ||
-			host.startsWith("feb") ||
-			host.startsWith("fc") || // fc00::/7 unique local
-			host.startsWith("fd") ||
-			host.startsWith("ff") // multicast
-		);
-	}
-	return (
-		/^127\./.test(host) ||
-		/^0\./.test(host) ||
-		/^10\./.test(host) ||
-		/^192\.168\./.test(host) ||
-		/^169\.254\./.test(host) ||
-		/^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-		/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) || // CGNAT 100.64/10
-		/^198\.18\./.test(host) ||
-		/^198\.19\./.test(host)
-	);
 }
 
 /** An X post through FxTwitter's public JSON API: the post, its author, quoted post and community note. */
@@ -393,8 +169,8 @@ async function pdfText(bytes: Uint8Array, url: string): Promise<Fetched> {
 }
 
 /**
- * Reads a page through the owner's logged-in Chromium (nibble's `browser` script: `start`, `tabs`, `navigate`,
- * `page` only — never eval or click). Used for protected posts and full threads; fails with a clear line when
+ * Reads a page through the owner's logged-in Chromium (nibble's `browser` script: `start` and `page` only,
+ * never eval or click), in a tab opened and closed through its debug port. Used for protected posts and full threads; fails with a clear line when
  * Chromium isn't installed or X asks for a sign-in.
  */
 async function fetchWithBrowser(url: string, options: { readonly thread: boolean }): Promise<Fetched> {
@@ -421,7 +197,6 @@ async function fetchWithBrowser(url: string, options: { readonly thread: boolean
 		return {
 			text: options.thread ? `Full thread as seen in the browser:\n\n${text}` : text,
 			fetcher: "browser",
-			title: lastSegment(url),
 		};
 	} finally {
 		await cdpJson(`close/${tabId}`).catch(() => ({}));
@@ -475,7 +250,7 @@ function run(
 	});
 }
 
-/** HTML to readable text: scripts/styles/navigation out, tags to whitespace, entities decoded. */
+/** HTML to readable text: scripts and styles out, tags to whitespace, entities decoded. */
 export function htmlToText(html: string): string {
 	let text = html
 		.replace(/<(script|style|noscript|template|svg|iframe)[^>]*>[\s\S]*?<\/\1>/gis, " ")
@@ -533,8 +308,4 @@ function lastSegment(url: string): string | undefined {
 	} catch {
 		return undefined;
 	}
-}
-
-function messageOf(error: unknown): string {
-	return error instanceof Error ? error.message.slice(0, 300) : "The fetch failed.";
 }

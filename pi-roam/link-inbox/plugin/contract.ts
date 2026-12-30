@@ -13,6 +13,7 @@ import {
 	method,
 	nul,
 	obj,
+	oneOf,
 	opt,
 	participant,
 	Server,
@@ -25,7 +26,7 @@ import { linkInboxPlugin } from "./plugin.ts";
 
 /** The largest source text kept per link, in UTF-16 code units (~200 KB): beyond it the model can't use it anyway. */
 export const SOURCE_MAX = 200_000;
-/** The longest question, note, summary or answer. */
+/** The longest question; notes, summaries and answers have their own limits. */
 export const QUESTION_MAX = 4_000;
 export const NOTE_MAX = 500;
 export const SUMMARY_MAX = 20_000;
@@ -42,8 +43,9 @@ export const LinkUrl = str({ min: 8, max: 4_000 });
 
 /** How the content fetch went, and from where it was read. */
 export const FetchState = obj({
-	status: str(), // "pending" | "fetching" | "fetched" | "failed"
-	fetcher: opt(str()), // "fxtwitter" | "web" | "pdf" | "browser" | "manual"
+	status: oneOf("pending", "fetching", "fetched", "failed"),
+	/** What read it; `manual`: the owner wrote the text. */
+	fetcher: opt(oneOf("fxtwitter", "web", "pdf", "browser", "manual")),
 	title: opt(str()),
 	author: opt(str()),
 	/** One line a person can act on (never an HTML error page). */
@@ -66,13 +68,16 @@ export const Summary = obj({
 });
 export type Summary = import("@earendil-works/pi-roam/v1").Static<typeof Summary>;
 
+/** How a turn stands. */
+export const TurnStatus = oneOf("answering", "answered", "failed");
+
 /** One turn of a link's thread: a question and, once it finished, its answer. */
 export const Turn = obj({
 	id: str(),
 	question: str({ min: 1, max: QUESTION_MAX }),
 	answer: opt(str({ max: ANSWER_MAX })),
 	model: opt(str()),
-	status: str(), // "answering" | "answered" | "failed"
+	status: TurnStatus,
 	error: opt(str()),
 	askedAt: EpochMs,
 });

@@ -300,6 +300,50 @@ describe("editing", () => {
 		assert.equal((await store.read({ link }, context))?.summaries.length, 1);
 	});
 
+	it("a run that ends after its link was deleted leaves nothing behind", async () => {
+		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
+		const { LinksStore } = await import("../plugin/store.ts");
+		const store = await k.host.get(LinksStore, {}, context);
+		await store.clear({ link }, context);
+		await store.finishRun({ link, run: "run-1" }, context);
+		assert.equal(await store.runDone({ link, run: "run-1" }, context), false);
+	});
+
+	it("fails the questions a restart left waiting, and no others", async () => {
+		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
+		const { LinksStore } = await import("../plugin/store.ts");
+		const store = await k.host.get(LinksStore, {}, context);
+		const turn = (id: string, status: "answering" | "answered", askedAt: number) =>
+			store.appendTurn({ link, turn: { id, question: "Why?", status, askedAt: askedAt as never } }, context);
+		await turn("answered", "answered", 1);
+		await turn("cut off", "answering", 1);
+		await turn("new", "answering", 20);
+		await store.failStaleTurns({ before: 10 as never, error: "Pi restarted." }, context);
+		const stands = async () =>
+			(await store.read({ link }, context))?.thread.map(({ status, error }) => [status, error]);
+		assert.deepEqual(await stands(), [
+			["answered", undefined],
+			["failed", "Pi restarted."],
+			["answering", undefined],
+		]);
+		await store.updateTurn({ link, turn: "cut off", status: "answered", answer: "Because." }, context);
+		assert.deepEqual((await stands())?.[1], ["answered", undefined]);
+	});
+
+	it("says so when a link is asked for again while it is still being fetched", async () => {
+		const ann = await k.person("Ann");
+		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
+		await k.holding(ann, k.pi, link, async (ref, ctx) => {
+			await until(ref.link!, (row) => row.fetch.status === "failed", within("the first fetch", ctx));
+			// The row says "failed" just before that run ends: ask until a new one starts.
+			const ask = () => Promise.allSettled([ref.fetch!({}, ctx), ref.fetch!({ fullThread: 1 }, ctx)]);
+			let both = await ask();
+			while (both.every(({ status }) => status === "rejected")) both = await ask();
+			assert.deepEqual(both.map(({ status }) => status).sort(), ["fulfilled", "rejected"]);
+			assert.match(String(both.find((each) => each.status === "rejected")?.reason), /still being fetched/);
+		});
+	});
+
 	it("deleting the thing clears its row and runs, and clearing again is harmless", async () => {
 		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
 		const { LinksStore } = await import("../plugin/store.ts");

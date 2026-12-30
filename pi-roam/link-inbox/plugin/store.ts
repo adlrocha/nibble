@@ -33,6 +33,7 @@ import {
 	Summary,
 	THREAD_TURNS_MAX,
 	Turn,
+	TurnStatus,
 } from "./contract.ts";
 import { linkInboxPlugin } from "./plugin.ts";
 
@@ -92,8 +93,6 @@ export const LinksStore = linkInboxPlugin.local("store", {
 				link: LinkId,
 				source: opt(str()),
 				fetch: opt(FetchState),
-				summaries: opt(arr(Summary)),
-				thread: opt(arr(Turn)),
 				archived: opt(int()),
 			}),
 			nul(),
@@ -108,7 +107,7 @@ export const LinksStore = linkInboxPlugin.local("store", {
 		),
 		/** Whether pipeline run `run` of a link already finished (its summary and run record committed). */
 		runDone: method(obj({ link: LinkId, run: str() }), bool()),
-		/** Marks a run finished without a summary (a failed fetch): a crash's replay stops here too. */
+		/** Marks a run finished without a summary (a failed fetch): a crash's replay stops here too. Nothing for a deleted link. */
 		finishRun: method(obj({ link: LinkId, run: str() }), nul()),
 		/** Marks one summary preferred, on the latest row. */
 		preferSummary: method(obj({ link: LinkId, summary: str() }), nul()),
@@ -119,13 +118,15 @@ export const LinksStore = linkInboxPlugin.local("store", {
 			obj({
 				link: LinkId,
 				turn: str(),
-				status: str(),
+				status: TurnStatus,
 				answer: opt(str()),
 				model: opt(str()),
 				error: opt(str()),
 			}),
 			nul(),
 		),
+		/** Fails every turn asked before `before` that still waits for its answer: a restart ended what wrote it. */
+		failStaleTurns: method(obj({ before: EpochMs, error: str() }), nul()),
 		/**
 		 * Lands a fetch on the latest row: its metadata always; its text only when the source is still
 		 * `ifSource` (undefined: the run started with none), so a manual edit made during the fetch wins.
@@ -252,7 +253,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			runDone: ({ link, run }, ctx) => self.tx(async (tx) => (await tx.get(runs, { link, run })) !== undefined, ctx),
 			finishRun: ({ link, run }, ctx) =>
 				self.tx(async (tx) => {
-					tx.put(runs, { link, run, doneAt: epochNow() });
+					if ((await tx.get(rows, { link })) !== undefined) tx.put(runs, { link, run, doneAt: epochNow() });
 					return null;
 				}, ctx),
 			preferSummary: ({ link, summary }, ctx) =>
@@ -286,9 +287,28 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						rows,
 						{ link },
 						{
-							thread: row.thread.map((each) => (each.id === turn ? { ...each, ...outcome } : each)),
+							thread: row.thread.map((each) =>
+								each.id === turn ? { ...each, error: undefined, ...outcome } : each,
+							),
 						},
 					);
+					return null;
+				}, ctx),
+			failStaleTurns: ({ before, error }, ctx) =>
+				self.tx(async (tx) => {
+					const isStale = (turn: Turn) => turn.status === "answering" && turn.askedAt < before;
+					for await (const { link, thread } of tx.rows(rows, query(Rows))) {
+						if (!thread.some(isStale)) continue;
+						tx.update(
+							rows,
+							{ link },
+							{
+								thread: thread.map((turn) =>
+									isStale(turn) ? { ...turn, status: "failed" as const, error } : turn,
+								),
+							},
+						);
+					}
 					return null;
 				}, ctx),
 			writeFetched: ({ link, fetch, source, ifSource }, ctx) =>
@@ -339,8 +359,6 @@ async function patch(
 	parts: {
 		readonly source?: string | undefined;
 		readonly fetch?: FetchState;
-		readonly summaries?: Summary[];
-		readonly thread?: Turn[];
 		readonly archived?: number;
 	},
 ): Promise<void> {
@@ -350,8 +368,6 @@ async function patch(
 	const next: Partial<Omit<typeof row, "link">> = {};
 	if (parts.source !== undefined) next.source = parts.source;
 	if (parts.fetch !== undefined) next.fetch = parts.fetch;
-	if (parts.summaries !== undefined) next.summaries = [...parts.summaries];
-	if (parts.thread !== undefined) next.thread = [...parts.thread];
 	if (parts.archived !== undefined) next.archived = parts.archived;
 	tx.update(rows, { link }, next);
 }

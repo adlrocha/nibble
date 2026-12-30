@@ -1,13 +1,14 @@
 // The link-inbox plugin on the server: the store, the two kinds, and the inbox object the app reads.
 // A saved link's pipeline (fetch content, then summarize) runs as one persisted job per link on a server-local
 // pipeline object, started at the make and by Retry. Progress lands in the store, so pages see each step live and a
-// restart resumes the run. Model calls authorize as the caller; the pipeline's calls run as the plugin (trusted
-// server code), with the owner's model providers.
+// restart resumes the run. A model call authorizes as the agent that asks; for a person and for the pipeline the plugin
+// authorizes itself (trusted server code), with the owner's model providers.
 
 import { createHash } from "node:crypto";
 import {
 	BACKGROUND_CONTEXT,
 	type Ctx,
+	contribute,
 	defineFacet,
 	epochNow,
 	type FacetHost,
@@ -35,7 +36,8 @@ import {
 	LinkKind,
 	type LinkRow,
 } from "./contract.ts";
-import { assertPublicUrl, fetchLink } from "./fetch.ts";
+import { fetchLink } from "./fetch.ts";
+import { assertPublicUrl, messageOf } from "./http.ts";
 import * as model from "./model.ts";
 import { nameOf } from "./name.ts";
 import { linkInboxPlugin } from "./plugin.ts";
@@ -46,7 +48,7 @@ const Pipeline = linkInboxPlugin.local("pipeline", {
 	version: 1,
 	params: {},
 	members: {
-		/** Starts (or dedupes) a link's fetch + summary run. */
+		/** Starts a link's fetch + summary run. Refused while the link has one: its second click would be lost. */
 		start: method(obj({ link: str(), fullThread: opt(str()) }), nul()),
 	},
 });
@@ -69,6 +71,7 @@ export default defineFacet((host) => {
 	serveStore(host);
 	servePipeline(host);
 	serveInbox(host);
+	settleStaleTurns(host);
 	thingServer(host, LinkKind, {
 		implement: ({ thing, workspace, self }) => {
 			const store = self.get(LinksStore, {});
@@ -127,7 +130,7 @@ export default defineFacet((host) => {
 							linkInboxPlugin.id("no-source"),
 							"Fetch this link's content before asking about it.",
 						);
-					const turn = { id: uuidv7(), question, status: "answering", askedAt: epochNow() };
+					const turn = { id: uuidv7(), question, status: "answering" as const, askedAt: epochNow() };
 					if (!(await store.appendTurn({ link: thing, turn }, ctx)))
 						throw new PluginError(
 							linkInboxPlugin.id("thread-full"),
@@ -239,14 +242,42 @@ function servePipeline(host: FacetHost<PiRoamPrincipal>): void {
 		return {
 			start: async ({ link, fullThread }, ctx) => {
 				// One run id per start: its summary and run record commit together, so a crash's replay stops.
-				await job.start({ link, fullThread, run: uuidv7() }, ctx, { key: link });
+				const run = uuidv7();
+				await job.start({ link, fullThread, run }, ctx, { key: link });
+				// The key gives back a run that hasn't ended instead of starting this one.
+				const isOther = job.running.value.some(
+					(each) => each.phase !== "blocked" && each.args.link === link && each.args.run !== run,
+				);
+				if (isOther)
+					throw new PluginError(
+						linkInboxPlugin.id("busy"),
+						"This link is still being fetched or summarized. Try again when that is done.",
+					);
 				return null;
 			},
 		};
 	});
 }
 
-/** One pipeline run: fetch the content, write it, then summarize it. Failures land on the row, never silently. */
+/** Ends, once the plugin is up, the answers a restart cut off: nothing writes them any more. */
+function settleStaleTurns(host: FacetHost<PiRoamPrincipal>): void {
+	const before = epochNow();
+	contribute(host, linkInboxPlugin.id("stale-turns"), (self) => {
+		self.onLive(async (ctx) => {
+			const store = await ctx.get(LinksStore, {});
+			try {
+				await store.failStaleTurns({ before, error: "Pi restarted before the answer was in. Ask again." }, ctx);
+			} finally {
+				store.release();
+			}
+		});
+	});
+}
+
+/**
+ * One pipeline run: fetch the content, write it, then summarize it. Failures land on the row, never silently; a link
+ * deleted meanwhile ends the run.
+ */
 async function runPipeline(
 	link: LinkId,
 	pi: WorkspaceId,
@@ -258,7 +289,8 @@ async function runPipeline(
 	const store = await ctx.get(LinksStore, {});
 	try {
 		if (await store.runDone({ link, run }, ctx)) return;
-		const current = await readRow(store, link, ctx);
+		const current = await store.read({ link }, ctx);
+		if (current === null) return;
 		await store.update({ link, fetch: { ...current.fetch, status: "fetching", error: undefined } }, ctx);
 		let fetched: Awaited<ReturnType<typeof fetchLink>>;
 		try {
@@ -269,16 +301,18 @@ async function runPipeline(
 			return;
 		}
 		const nextFetch = {
-			status: "fetched",
+			status: "fetched" as const,
 			fetcher: fetched.fetcher,
-			title: fetched.title,
-			author: fetched.author,
+			// The browser reads a thread's text only: what an earlier fetch said of the post stays.
+			title: fetched.title ?? current.fetch.title,
+			author: fetched.author ?? current.fetch.author,
 			fetchedAt: epochNow(),
 			threadAvailable: fetched.threadAvailable,
 		};
 		// A manual source edit made while the fetch was out wins over the fetched text.
 		await store.writeFetched({ link, fetch: nextFetch, source: fetched.text, ifSource: current.source ?? null }, ctx);
-		const row = await readRow(store, link, ctx);
+		const row = await store.read({ link }, ctx);
+		if (row === null) return;
 		try {
 			const settings = await readSettings(ctx);
 			const resolved = await model.resolveModel(pi, settings, undefined, access, ctx);
@@ -306,6 +340,7 @@ async function runPipeline(
 			if (!(await store.appendSummary({ link, summary, source: row.source, key: summaryKey, run }, ctx)))
 				throw new PluginError(linkInboxPlugin.id("source-changed"), SOURCE_CHANGED);
 		} catch (error) {
+			if ((await store.read({ link }, ctx)) === null) return;
 			reportError(`link-inbox: summarizing ${link} failed`, error, BACKGROUND_CONTEXT);
 			// The content is saved; only the summary failed, and Re-summarize redoes it alone.
 			await store.writeFetched(
@@ -422,8 +457,4 @@ function pipelineSummaryId(
 
 function modelLabelOf(resolved: model.ResolvedModel): string {
 	return `${resolved.choice.provider}/${resolved.choice.model}`;
-}
-
-function messageOf(error: unknown): string {
-	return (error instanceof Error ? error.message : String(error)).slice(0, 300);
 }

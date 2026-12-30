@@ -19,7 +19,7 @@ import {
 import { useEffect, useState } from "react";
 import styles from "./app.module.css";
 import { Inbox, type LinkId, LinkKind, type LinkRow } from "./contract.ts";
-import { LinkDetail } from "./detail.tsx";
+import { deleteLink, LinkDetail, toggleArchived } from "./detail.tsx";
 import { messages } from "./messages.ts";
 import type { AppMode } from "./route.ts";
 
@@ -97,9 +97,11 @@ function InboxList({ archived, route }: { readonly archived: boolean; readonly r
 								? action.pending
 									? t("searching")
 									: t("noResults")
-								: rows.length === 0 && !archived
-									? t("emptyInbox")
-									: t("emptyArchived")}
+								: archived
+									? t("emptyArchived")
+									: rows.length === 0
+										? t("emptyInbox")
+										: t("emptyOpen")}
 						</Text>
 					</div>
 				) : (
@@ -243,9 +245,7 @@ function CardActions({ row }: { readonly row: LinkRow }) {
 					aria-label={row.archived === 1 ? t("unarchive") : t("archive")}
 					title={row.archived === 1 ? t("unarchive") : t("archive")}
 					hierarchy="tertiary"
-					onClick={() =>
-						void action.run((ctx) => write.setArchived({ archived: row.archived === 1 ? 0 : 1 }, ctx))
-					}
+					onClick={() => toggleArchived(action, write, row)}
 					data-link-inbox-card-archive={row.link}
 				>
 					{row.archived === 1 ? <UnarchiveIcon /> : <ArchiveIcon />}
@@ -256,10 +256,7 @@ function CardActions({ row }: { readonly row: LinkRow }) {
 					aria-label={t("delete")}
 					title={t("delete")}
 					hierarchy="tertiary"
-					onClick={() => {
-						if (!window.confirm(t("deleteConfirm"))) return;
-						void action.run((ctx) => move.removeThing({ thing: row.link as LinkId }, ctx));
-					}}
+					onClick={() => deleteLink(action, move, row, t("deleteConfirm"))}
 					data-link-inbox-card-delete={row.link}
 				>
 					<DeleteIcon />

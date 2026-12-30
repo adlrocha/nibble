@@ -90,6 +90,17 @@ it("doesn't say it is summarizing once the summary failed", async () => {
 	assert.equal(page.screen.queryByText("Summarizing…"), null);
 });
 
+it("says the links are archived, not missing, once the last open one is", async () => {
+	const page = await componentPage({ as: "owner", facets: PAGE });
+	const input = { url: "https://nonexistent.invalid/post" };
+	const by = { kind: "plugin", plugin: linkInboxPlugin.name } as const;
+	await page.things.make({ kind: LinkKind.name, workspace: page.pi, name: "A post", input, by });
+	page.render(<App />);
+	await page.user.click(await page.screen.findByRole("button", { name: "Archive" }));
+	await page.screen.findByText(/^No open links\./);
+	assert.equal(page.screen.queryByText("No archived links."), null);
+});
+
 it("archives from the rail without deleting the link or its detail", async () => {
 	const page = await componentPage({ as: "owner", facets: PAGE });
 	const link = await page.things.make({
