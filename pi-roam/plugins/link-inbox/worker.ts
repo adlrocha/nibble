@@ -2,7 +2,17 @@
 // and thread, save new links, summarize and ask follow-ups — the same methods the app calls, as the agents, with the
 // tick the things layer grants them. Nothing is held: each tool opens the link for its call.
 
-import { agentTool, defineFacet, int, obj, opt, str, Workspace, WorkspaceId } from "@earendil-works/pi-roam/v1";
+import {
+	agentTool,
+	defineFacet,
+	int,
+	obj,
+	opt,
+	PI_WORKSPACE,
+	str,
+	Workspace,
+	WorkspaceId,
+} from "@earendil-works/pi-roam/v1";
 import { chord } from "@earendil-works/pi-roam/v1/worker";
 import {
 	answered,
@@ -12,7 +22,6 @@ import {
 	makeAsAgents,
 	type SessionObjects,
 	thingTools,
-	WORKSPACE_FROM,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { LinkId, LinkKind } from "./contract.ts";
 
@@ -48,7 +57,7 @@ function save(here: SessionObjects["here"]) {
 	return defineTool({
 		name: "save",
 		description:
-			`Saves a link in the owner's inbox, or in a place (${WORKSPACE_FROM}), with an optional note on why. ` +
+			"Saves a link in the owner's Global inbox, with an optional note on why. " +
 			"The content is fetched and a first summary written automatically. Answers `{ link }`. " +
 			MAKER_NOTE,
 		parameters: obj({
@@ -60,11 +69,25 @@ function save(here: SessionObjects["here"]) {
 		execute: async ({ workspace, url, note }, _api, context) =>
 			answered({
 				link: await chord(
-					(ctx) => makeAsAgents(here, workspace, LinkKind, { name: note ?? url, input: { url, note } }, ctx),
+					(ctx) =>
+						makeAsAgents(
+							here,
+							inboxWorkspace(workspace),
+							LinkKind,
+							{ name: note ?? url, input: { url, note } },
+							ctx,
+						),
 					context,
 				),
 			}),
 	});
+}
+
+/** Every save lands at Pi, where the inbox lists links and its detail/card actions hold them. */
+export function inboxWorkspace(workspace: WorkspaceId | undefined): WorkspaceId {
+	if (workspace !== undefined && workspace !== PI_WORKSPACE)
+		throw new Error("Links are saved in the owner's Global inbox, not another workspace.");
+	return PI_WORKSPACE;
 }
 
 function summarize() {
