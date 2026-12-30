@@ -86,6 +86,14 @@ jobs:
           npm test
           npm run test:page
 
+      - name: Pi Roam quick archive checks and tests
+        working-directory: pi-roam/quick-archive
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
+          npm run test:page
+
   changes:
     runs-on: ubuntu-latest
     outputs:
