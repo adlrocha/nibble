@@ -50,7 +50,7 @@ const VARIABLES = ["HOME", "NIBBLE_CLAUDE_BIN", "FAKE_CLAUDE", "XDG_RUNTIME_DIR"
 const before = Object.fromEntries(VARIABLES.map((name) => [name, process.env[name]]));
 
 export let home: string;
-let folder: string;
+export let folder: string;
 export let t: TestServer;
 export let owner: PagePerson;
 export let pi: WorkspaceId;
@@ -127,7 +127,7 @@ export const calls = (): string[][] => {
 		.map((line) => JSON.parse(line));
 };
 
-export function chat(model = "default"): Promise<SessionId> {
+export function chat(model = "default", at = folder): Promise<SessionId> {
 	return asServer(async (ctx) => {
 		const machine = (await ctx.get(OneThing, { kind: ThisDevice.name })).thing.value as MachineId;
 		const { workspace } = await makeWorkspace(
@@ -138,7 +138,7 @@ export function chat(model = "default"): Promise<SessionId> {
 				name: "Work",
 				input: {
 					model: { provider: claude, model: ids.model(model), thinking: "off" },
-					location: { kind: "folder", location: { machine, folder: ids.folder(folder) } },
+					location: { kind: "folder", location: { machine, folder: ids.folder(at) } },
 				},
 				by: { kind: "person", person: owner.person },
 			},

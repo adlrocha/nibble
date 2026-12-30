@@ -21,7 +21,8 @@ import {
 } from "@earendil-works/pi-roam/v1/worker";
 import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { answerAsk, asksOf, type ClaudeAsk } from "./claude-asks.ts";
-import { type ClaudeAnswered, ClaudeAsks, STEP_TOOL } from "./claude-contract.ts";
+import { type ClaudeAnswered, type ClaudeAsked, ClaudeAsks, STEP_TOOL } from "./claude-contract.ts";
+import { FOLDER_STEP } from "./claude-folder.ts";
 import { askedOf, codeOf, decisionOf } from "./claude-steps.ts";
 import { type ClaudeTurn, sleep } from "./claude-turn.ts";
 
@@ -39,12 +40,21 @@ const failed = (text: string) => ({
 	isError: true,
 });
 
+/** The folder of a chat Claude Code can't start in. */
+export type Folders = {
+	/** What a person is asked. */
+	readonly ask: (conversation: ConversationId) => Promise<ClaudeAsked>;
+	/** Moves the chat to the folder somebody chose, if it is one; says what came of it. */
+	readonly move: (conversation: ConversationId, written: string) => Promise<string>;
+};
+
 export function claudeStepTool(
 	runtime: RegistryValue<WorkerRuntime>,
 	turnOf: (conversation: ConversationId) => Promise<ClaudeTurn | undefined>,
 	interrupt: (conversation: ConversationId) => Promise<void>,
 	/** Hears how many questions wait for a person: Pi must keep the session's worker for them. */
 	waiting: (count: number) => void,
+	folders: Folders,
 ) {
 	const withdraw = async (request: RequestId): Promise<void> => {
 		const { session, host } = runtime.value;
@@ -87,6 +97,22 @@ export function claudeStepTool(
 		parameters: obj({ step: str(), tool: str(), title: str(), kind: str(), file: str() }),
 		structuredOutputSchema: str(),
 		execute: async ({ step, tool }, api, context) => {
+			if (tool === FOLDER_STEP) {
+				const asked = api.checkpoint as Asked | undefined;
+				if (asked === undefined) {
+					const input = await folders.ask(api.conversationId);
+					const why = "Claude Code can't start in this chat's folder.";
+					const { request } = await raiseAsAgents(ClaudeAsks, { input, why }, context);
+					return sleepOn({ request, ask: step });
+				}
+				const settled = await api.readSignal(RequestSettled, asked.request, context);
+				if (settled?.kind !== "value") return sleepOn(asked);
+				const { status, result } = settled.value;
+				const answer = status === "resolved" ? (result as ClaudeAnswered) : undefined;
+				if (answer?.allow !== true) return failed("No folder was chosen.");
+				const text = await folders.move(api.conversationId, answer.answers[0] ?? "");
+				return { output: [{ type: "text" as const, text }], structuredOutput: text };
+			}
 			const turn = await turnOf(api.conversationId);
 			if (turn === undefined) return failed("The Claude Code session behind this step is gone.");
 			// After a restart nothing else says that its turn goes on, and Stop must reach it.
@@ -124,11 +150,7 @@ export function claudeStepTool(
 						continue;
 					}
 					watch(turn.sessionId, asked);
-					return {
-						kind: "sleep" as const,
-						checkpoint: { request, ask: id },
-						signals: [RequestSettled.key(request)],
-					};
+					return sleepOn({ request, ask: id });
 				}
 				const ask = await turn.claim(call);
 				const input = ask === undefined ? undefined : askedOf(ask);
@@ -154,6 +176,13 @@ export function claudeStepTool(
 		},
 	});
 }
+
+/** Waits for a person, however long that takes. */
+const sleepOn = (asked: Asked) => ({
+	kind: "sleep" as const,
+	checkpoint: { ...asked },
+	signals: [RequestSettled.key(asked.request)],
+});
 
 const goesOn = (details: JsonObject) => ({
 	output: [{ type: "text" as const, text: "Claude asks something else below." }],

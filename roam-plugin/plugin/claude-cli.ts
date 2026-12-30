@@ -5,6 +5,7 @@ import { execFile, spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { FolderRefused, isRefusal } from "./claude-folder.ts";
 
 const execFileAsync = promisify(execFile);
 const MAX_OUTPUT = 4 * 1024 * 1024;
@@ -122,7 +123,9 @@ export class ClaudeCli {
 	#withPrompt(args: readonly string[], prompt: string, cwd: string): Promise<string> {
 		if (Buffer.byteLength(prompt) > ARGUMENT_MAX)
 			throw new Error("This message is too long to start Claude Code with. Put it in a file and name the file.");
-		return this.#run([...args, "--", prompt], cwd);
+		return this.#run([...args, "--", prompt], cwd).catch((error: unknown) => {
+			throw error instanceof Error && isRefusal(error.message) ? new FolderRefused(error.message) : error;
+		});
 	}
 
 	async #run(args: readonly string[], cwd?: string): Promise<string> {

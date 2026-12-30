@@ -36,6 +36,17 @@ if (args[0] !== "agents" && args[0] !== "serve") appendFileSync(join(root, "log"
 if (args[0] === "agents") {
 	const list = rows().map(({ pid, ...row }) => (alive(pid) ? { ...row, pid } : { ...row, status: undefined }));
 	process.stdout.write(JSON.stringify(list));
+} else if (
+	args[0] === "--bg" &&
+	(process.cwd() === process.env.HOME || existsSync(join(process.cwd(), ".untrusted")))
+) {
+	// As Claude Code 2.1.357 says it.
+	process.stderr.write(
+		process.cwd() === process.env.HOME
+			? "Workspace not trusted. The home directory is trusted one session at a time — start this from an interactive terminal there, or from a project directory.\n"
+			: `Workspace not trusted. Run \`claude\` in ${process.cwd()} once and accept the trust prompt, then retry.\n`,
+	);
+	process.exitCode = 1;
 } else if (args[0] === "--bg") {
 	const prompt = args[args.indexOf("--") + 1];
 	const resumed = after("--resume");
