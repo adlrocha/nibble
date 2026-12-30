@@ -1,11 +1,15 @@
 // The rules behind Claude's chats that are cheap to get wrong: what its transcript means, what is typed, what is asked.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { it } from "node:test";
 import type { Message } from "@earendil-works/pi-roam/v1/worker";
 import { parseRoster, pasted, scriptArgs, startedId } from "../plugin/claude-cli.ts";
 import { DETAIL_MAX } from "../plugin/claude-contract.ts";
 import { finishedIn, historyOf } from "../plugin/claude-history.ts";
-import { type ClaudeEvent, eventsOf } from "../plugin/claude-log.ts";
+import { type ClaudeEvent, ClaudeLog, eventsOf } from "../plugin/claude-log.ts";
 import { historyPause, turnIn } from "../plugin/claude-mirror.ts";
 import { beforeIn, isSame, PROMPT_MAX, toldOf, untypedIn } from "../plugin/claude-prompt.ts";
 import { askedOf, decisionOf } from "../plugin/claude-steps.ts";
@@ -23,6 +27,28 @@ it("tells people's messages from Claude Code's own records", () => {
 	const [report] = eventsOf(user("<task-notification><summary>Build done</summary></task-notification>"));
 	assert.deepEqual(report, { kind: "prompt", id: "u", text: "Build done", byPerson: false });
 	assert.deepEqual(eventsOf(null), []);
+});
+
+it("loses and repeats nothing where steps of one turn read the transcript at the same moment", async (t) => {
+	const config = mkdtempSync(join(tmpdir(), "nibble-claude-log-"));
+	const before = process.env.CLAUDE_CONFIG_DIR;
+	process.env.CLAUDE_CONFIG_DIR = config;
+	t.after(() => {
+		if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+		else process.env.CLAUDE_CONFIG_DIR = before;
+		rmSync(config, { recursive: true });
+	});
+	const session = randomUUID();
+	mkdirSync(join(config, "projects", "p"), { recursive: true });
+	const log = new ClaudeLog(session);
+	const seen: string[] = [];
+	const all = Array.from({ length: 6 }, (_, at) => `message ${at}`);
+	for (const text of all) {
+		appendFileSync(join(config, "projects", "p", `${session}.jsonl`), `${JSON.stringify(user(text))}\n`);
+		for (const events of await Promise.all([log.read(), log.read(), log.read()]))
+			for (const { event } of events) if (event.kind === "prompt") seen.push(event.text);
+	}
+	assert.deepEqual(seen, all);
 });
 
 it("reads the roster: which session runs, works or has a dialog open", () => {

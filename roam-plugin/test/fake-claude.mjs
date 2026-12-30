@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // A stand-in for Claude Code: its roster, its background sessions with transcripts, `attach` on a terminal, and the
 // permission hook. A prompt says what the session does: "say X", "run X" (a tool call), "ask X" (one that needs a
-// permission), "choose A or B" (a question), "slow X" (works until interrupted); anything else is answered "Did: …".
+// permission), "choose A or B" (a question), "slow X" (works until interrupted),
+// "together X" (three tool calls at once); anything else is answered "Did: …".
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -165,12 +166,28 @@ async function serve(id) {
 		const prompt = JSON.parse(line);
 		set({ state: "working", status: "busy" });
 		write({ type: "user", origin: { kind: "human" }, message: { role: "user", content: prompt } });
-		const [, verb, rest] = /(?:^|\n)(say|run|ask|twice|choose|slow) (.*)$/.exec(prompt) ?? [];
+		const [, verb, rest] = /(?:^|\n)(say|run|ask|twice|choose|slow|together) (.*)$/.exec(prompt) ?? [];
 		let answer = `Did: ${prompt}`;
 		if (verb === "say") answer = rest;
 		if (verb === "run") {
 			await tool("Bash", { command: rest, description: `Run ${rest}` }, async () => [`ran ${rest}`, false]);
 			answer = `Ran ${rest}`;
+		}
+		if (verb === "together") {
+			const made = [1, 2, 3].map((n) => ({ id: `toolu_${randomUUID()}`, n }));
+			for (const { id, n } of made)
+				said({
+					type: "tool_use",
+					id,
+					name: "Bash",
+					input: { command: `${rest} ${n}`, description: `${rest} ${n}` },
+				});
+			for (const { id, n } of made) {
+				await sleep(700);
+				const content = [{ type: "tool_result", tool_use_id: id, content: `ran ${rest} ${n}`, is_error: false }];
+				write({ type: "user", message: { role: "user", content } });
+			}
+			answer = `Ran all of ${rest}`;
 		}
 		if (verb === "ask" || verb === "twice") {
 			const isDone = await tool(
