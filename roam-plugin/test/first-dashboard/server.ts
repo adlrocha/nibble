@@ -53,7 +53,7 @@ export default defineFacet((host) => {
 					name: "Left behind",
 					input: { sessionId: "s" },
 					by: { kind: "plugin", plugin: nibble.name },
-					key: "s",
+					fixed: true,
 				},
 				ctx,
 			);

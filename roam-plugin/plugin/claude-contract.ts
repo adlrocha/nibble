@@ -207,7 +207,6 @@ export const ClaudeNewChats = nibblePlugin.remote("claude-new-chats", {
 });
 
 const OLD_SESSION = { version: 1, input: obj({ sessionId: str({ min: 1 }) }), state: {}, ticks: {} } as const;
-/** The old dashboards' entries, the first one's and the last one's, declared only so that an update takes them away. */
+/** The old dashboards' entries, the first one's and the last one's, which Pi keeps: some are fixed. It lists nothing that allows nothing. */
 export const FirstClaudeSession = nibblePlugin.thing("claude-session", OLD_SESSION);
 export const OldClaudeSession = nibblePlugin.thing("claude-session-v2", OLD_SESSION);
-export const OldClaudeSessionId = str<IdOf<typeof FirstClaudeSession> | IdOf<typeof OldClaudeSession>>();
