@@ -48,10 +48,12 @@ if ! command -v pi-roam >/dev/null 2>&1; then
     elif ! command -v "$NPM" >/dev/null 2>&1; then
         warn "npm not found: Pi Roam was not installed; the rest of nibble's install continues"
     else
-        # The version the plugins are checked against.
+        # The version every plugin is checked against; tests/pi_roam_install_test.sh keeps them on the same one.
         VERSION="$(sed -n 's/.*"@earendil-works\/pi-roam": "\([0-9][0-9.]*\)".*/\1/p' "$REPO_DIR/roam-plugin/package.json" 2>/dev/null | head -1 || true)"
-        step "Installing Pi Roam (@earendil-works/pi-roam@${VERSION:-latest})"
-        if "$NPM" install -g "@earendil-works/pi-roam@${VERSION:-latest}"; then
+        step "Installing Pi Roam (@earendil-works/pi-roam@$VERSION)"
+        if [ -z "$VERSION" ]; then
+            warn "roam-plugin/package.json names no Pi Roam version; Pi Roam was not installed"
+        elif "$NPM" install -g "@earendil-works/pi-roam@$VERSION"; then
             ok "pi-roam CLI installed"
         else
             warn "Could not install Pi Roam with npm; the rest of nibble's install continues"
