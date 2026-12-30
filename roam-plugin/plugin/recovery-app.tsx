@@ -66,7 +66,7 @@ function SessionBrowser({ held }: { readonly held: Held<typeof NibbleCatalog, re
 		[agent, sessions],
 	);
 	const selected = sessions.find((session) => session.sessionId === selectedId);
-	const warnings = selectedId === undefined ? undefined : leftOut[selectedId];
+	const warnings = (selectedId === undefined ? undefined : leftOut[selectedId]) ?? [];
 
 	useEffect(() => {
 		setPreviewValue(undefined);
@@ -94,10 +94,11 @@ function SessionBrowser({ held }: { readonly held: Held<typeof NibbleCatalog, re
 		if (answer.kind !== "done") return;
 		const { session: chat, warnings: missing } = answer.value;
 		setSessions((now) => now.map((one) => (one.sessionId === sessionId ? { ...one, chat } : one)));
-		// What was left out is said before the chat takes this view's place.
-		if (missing.length > 0) setLeftOut((now) => ({ ...now, [sessionId]: missing }));
-		// Somebody who went on to another session stays there; this one's button opens the chat.
-		else if (reading.current === sessionId) open(chat);
+		// Also none: an earlier recovery, whose chat was deleted, may have left something out.
+		setLeftOut((now) => ({ ...now, [sessionId]: missing }));
+		// What was left out is said before the chat takes this view's place. Somebody who went on to another session stays
+		// there; this one's button opens the chat.
+		if (missing.length === 0 && reading.current === sessionId) open(chat);
 	};
 	// Search results come best first, so only the plain history is told apart by day.
 	const isByDay = query.trim() === "";
@@ -207,7 +208,7 @@ function SessionBrowser({ held }: { readonly held: Held<typeof NibbleCatalog, re
 										.join(" · ")}
 								</Text>
 								<ErrorLine text={recoveryAction.error} />
-								{warnings !== undefined && (
+								{warnings.length > 0 && (
 									<div className={styles.recovered}>
 										<Text>{t("recovered")}</Text>
 										{warnings.map((warning) => (
