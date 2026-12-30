@@ -132,4 +132,13 @@ grep -q '^failed=1$' <<<"$out" || fail "the later step isn't told of the failed 
 grep -q '^went on$' <<<"$out" || fail "the install did not go on: $out"
 pass "a failing plugin sync is reported and the install goes on"
 
+# The installer takes one version for all of nibble's plugins, so all must be checked against that one.
+versions="$(git -C "$ROOT" ls-files 'roam-plugin/package.json' 'pi-roam/*package.json' | while read -r file; do
+    node -p 'require(process.argv[1]).devDependencies["@earendil-works/pi-roam"]' "$ROOT/$file"
+done)"
+[ "$(wc -l <<<"$versions")" -ge 3 ] || fail "not every plugin was looked at: $versions"
+[ "$(sort -u <<<"$versions" | wc -l)" = 1 ] || fail "the plugins are checked against different versions of Pi Roam: $versions"
+grep -Eqx '[0-9]+(\.[0-9]+){2}' <<<"$(sort -u <<<"$versions")" || fail "not one exact version of Pi Roam: $versions"
+pass "every plugin is checked against the Pi Roam that the installer takes"
+
 echo "PASS ($PASSED)"
