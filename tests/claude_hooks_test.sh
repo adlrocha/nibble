@@ -178,6 +178,33 @@ else
     fail "AGENT_TASK_ID is used when set: $(cat "$NIBBLE_CALLS")"
 fi
 
+# The hook that asks in Pi Roam: silent without its folder or for `claude -p`,
+# else it leaves the question there and prints the answer it finds.
+ASK=$(jq -r '[.hooks.PermissionRequest[].hooks[].command | select(test("roam-ask"))][0]' "$SETTINGS")
+ask() { payload Bash | env XDG_RUNTIME_DIR="$WORK/run" CLAUDE_CODE_ENTRYPOINT="$1" timeout 10 bash -c "$ASK"; }
+mkdir -p "$WORK/run"
+if out=$(ask cli) && [ -z "$out" ]; then pass "no folder: Pi Roam is not asked"; else
+    fail "no folder: got '$out'"; fi
+ASKS="$WORK/run/nibble-claude-asks"
+mkdir -m 700 "$ASKS"
+if out=$(ask sdk-cli) && [ -z "$out" ] && [ -z "$(ls "$ASKS")" ]; then pass "a script's claude never waits"; else
+    fail "a script's claude: got '$out'"; fi
+ask cli > "$WORK/answer" &
+asker=$!
+for _ in $(seq 50); do asked=$(find "$ASKS" -name '*.json'); [ -n "$asked" ] && break; sleep 0.1; done
+if [ "$(jq -r .tool_name "$asked")" = Bash ] && [ "$(stat -c %a "$asked")" = 600 ]; then
+    pass "the question waits in the folder, for the user alone"
+else
+    fail "question: '$asked'"
+fi
+printf '{"ok":true}' > "${asked%.json}.answer"
+wait "$asker"
+if [ "$(cat "$WORK/answer")" = '{"ok":true}' ] && [ -z "$(ls "$ASKS")" ]; then
+    pass "the answer is Claude's, and nothing stays behind"
+else
+    fail "answer '$(cat "$WORK/answer")', left '$(ls "$ASKS")'"
+fi
+
 if [ "$failures" -gt 0 ]; then
     echo "$failures claude hook test(s) failed"
     exit 1

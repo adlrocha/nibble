@@ -1,152 +1,207 @@
-// Native Claude Code sessions in Pi Roam. The CLI owns every runtime fact; the thing's input carries only the stable
-// conversation id used to reconcile roster rows with Pi entries.
+// Claude Code as a model of Pi's. A session whose model is one of these is an ordinary Pi session, with Pi's own list,
+// archive, unread marks and search; Claude Code runs its turns itself, in a native session of its own.
 import {
 	admin,
-	anyOf,
 	arr,
-	defineSummary,
+	bool,
 	type IdOf,
 	int,
-	marked,
+	type JsonObject,
 	method,
+	nul,
 	obj,
-	opt,
+	oneOf,
+	participant,
 	Server,
 	type Static,
 	str,
-	unread,
+	union,
+	viewer,
+	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { ReadAt } from "@earendil-works/pi-roam/v1/sessions";
+import { THINKING_LEVELS, type ThinkingLevel } from "@earendil-works/pi-roam/v1/harness";
+import { type ModelId, type ModelInfo, ModelProvider, type ProviderTypeId } from "@earendil-works/pi-roam/v1/providers";
 import { messages } from "./claude-messages.ts";
 import { nibblePlugin } from "./plugin.ts";
 
-export const ClaudeConversationView = nibblePlugin.view("claude-conversation");
-export const ClaudeTerminalView = nibblePlugin.view("claude-terminal");
+/**
+ * How new sessions are allowed to act: `own`, as Claude Code's own settings say. The mode that never asks is left out on
+ * purpose; whoever wants it sets it in Claude Code.
+ */
+export const PERMISSION_MODES = ["own", "manual", "acceptEdits", "auto", "plan"] as const;
+export const PermissionMode = oneOf(...PERMISSION_MODES);
+export type PermissionMode = Static<typeof PermissionMode>;
 
-/** A native background session as the dashboard presents it. Unknown future states remain displayable. */
-export const ClaudeRecord = obj({
-	id: str(),
-	sessionId: str(),
-	cwd: str(),
-	name: str(),
-	state: str(),
-	startedAt: int({ min: 0 }),
-	status: opt(str()),
-	waitingFor: opt(str()),
-	revision: int({ min: 0 }),
-	activityAt: int({ min: 0 }),
-	answeredAt: int({ min: 0 }),
+export const ClaudeSettings = obj({
+	permissions: PermissionMode,
+	/** Whether sessions started in a terminal show up as chats. */
+	mirrors: bool(),
 });
-export type ClaudeRecord = Static<typeof ClaudeRecord>;
+export type ClaudeSettings = Static<typeof ClaudeSettings>;
+export const FIRST_SETTINGS: ClaudeSettings = { permissions: "own", mirrors: true };
 
-/** One presentation record from Claude's version-tolerant JSONL reader. */
-export const ClaudeMessage = obj({
-	id: str(),
-	role: str(),
-	text: str(),
-	timestamp: opt(str()),
-	tool: opt(str()),
-});
-export type ClaudeMessage = Static<typeof ClaudeMessage>;
-
-export const ClaudeArchivedRecord = obj({
-	sessionId: str(),
-	name: str(),
-	cwd: str(),
-	startedAt: int({ min: 0 }),
-	state: str(),
-});
-export type ClaudeArchivedRecord = Static<typeof ClaudeArchivedRecord>;
-
-export const ClaudeTranscriptPage = obj({
-	messages: arr(ClaudeMessage),
-	branch: str(),
-	nextBeforeId: opt(str()),
-});
-
-const ClaudeSummary = defineSummary({
+export const ClaudeProvider = nibblePlugin.thing("claude-provider", {
+	implements: ModelProvider,
 	version: 1,
-	schema: obj({ answeredAt: int({ min: 0 }) }),
-	fields: ["answeredAt"],
-});
-
-/** A native Claude conversation. Only owners may read transcripts or control the host's Claude installation. */
-export const ClaudeSessionKind = nibblePlugin.thing("claude-session-v2", {
-	version: 1,
-	input: obj({ sessionId: str({ min: 1 }) }),
-	summary: ClaudeSummary,
-	state: { record: ClaudeRecord },
-	methods: {
-		transcript: method(obj({ beforeId: opt(str()) }), ClaudeTranscriptPage),
-		resume: method(obj({ prompt: str({ min: 1, max: 50_000 }) })),
-		stop: method(),
-		archive: method(),
-		attach: method(obj({}), obj({ url: str() })),
-	},
+	state: { settings: ClaudeSettings },
+	methods: { setSettings: method(ClaudeSettings) },
 	ticks: {
-		read: {
-			label: messages.message("tickRead"),
-			gives: ["record", "transcript"],
-			atLeast: admin,
-		},
-		write: {
-			label: messages.message("tickWrite"),
-			for: "people",
-			gives: ["read", "resume", "stop", "archive", "attach"],
-			atLeast: admin,
-		},
+		look: { label: messages.message("tickLook"), for: "people", gives: ["settings"], atLeast: viewer },
+		change: { label: messages.message("tickChange"), for: "people", gives: ["look", "setSettings"], atLeast: admin },
 	},
+	input: obj({}),
 });
-export type ClaudeSessionId = IdOf<typeof ClaudeSessionKind>;
-export const ClaudeSessionId = str<ClaudeSessionId>();
+export type ClaudeProviderId = IdOf<typeof ClaudeProvider>;
+export const ClaudeProviderId = str<ClaudeProviderId>();
 
-/** Claude sessions with an unread response, an input-needed turn, or a manual unread mark. */
-export const ClaudeUnreadSessions = nibblePlugin.selection("claude-unread-sessions", {
-	kinds: [ClaudeSessionKind],
-	depth: "below",
-	where: anyOf(
-		marked({ name: "nibble.unread.manually-unread" }, true),
-		unread(ReadAt, ClaudeSummary.field("answeredAt")),
-	),
-	sort: [{ by: "touchedAt", dir: "desc" }],
+export const CLAUDE_TYPE = "nibble-claude-code" as ProviderTypeId;
+export const CLAUDE_API = "nibble-claude-code";
+export const CLAUDE_NAME = "Claude Code";
+/** What a request carries from the server: the settings, and the device Claude Code is on. */
+export const SETTINGS_ENV = "NIBBLE_CLAUDE_SETTINGS";
+export type CarriedSettings = ClaudeSettings & { readonly device: string };
+
+const EFFORTS: ThinkingLevel[] = ["low", "medium", "high", "xhigh", "max"];
+const FREE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+/** Claude Code makes room in its context itself; Pi must never try to. */
+const CONTEXT_WINDOW = 1_000_000;
+
+/** The models by Claude Code's own aliases, which always name the newest; `default`: the one it is set to. */
+const MODELS = [
+	{ id: "default", name: CLAUDE_NAME },
+	{ id: "fable", name: `${CLAUDE_NAME}: Fable` },
+	{ id: "opus", name: `${CLAUDE_NAME}: Opus` },
+	{ id: "sonnet", name: `${CLAUDE_NAME}: Sonnet` },
+	{ id: "haiku", name: `${CLAUDE_NAME}: Haiku` },
+] as const;
+export const DEFAULT_MODEL = "default" as ModelId;
+
+const levelsOf = (id: string): ThinkingLevel[] => (id === "default" || id === "haiku" ? ["off"] : EFFORTS);
+
+export const CLAUDE_MODELS: readonly ModelInfo[] = MODELS.map(({ id, name }) => ({
+	model: id as ModelId,
+	name,
+	reasoning: levelsOf(id).length > 1,
+	thinkingLevels: levelsOf(id),
+	contextWindow: CONTEXT_WINDOW,
+	cost: FREE,
+}));
+
+/** A model as pi-ai defines one; `undefined`: not one of these. */
+export function definitionOf(model: string): JsonObject | undefined {
+	const found = MODELS.find(({ id }) => id === model);
+	if (found === undefined) return undefined;
+	const levels = levelsOf(found.id);
+	return {
+		id: found.id,
+		name: found.name,
+		api: CLAUDE_API,
+		provider: CLAUDE_TYPE,
+		baseUrl: "process://claude",
+		reasoning: levels.length > 1,
+		thinkingLevelMap: Object.fromEntries(
+			THINKING_LEVELS.map((level) => [level, levels.includes(level) ? level : null]),
+		),
+		input: ["text"],
+		cost: { ...FREE },
+		contextWindow: CONTEXT_WINDOW,
+		maxTokens: 64_000,
+	};
+}
+
+/** The tool whose calls are Claude's own steps: Pi shows them and asks for them, Claude makes them. */
+export const STEP_TOOL = "claude__step";
+
+/** The longest text of an ask that is shown. */
+export const DETAIL_MAX = 60_000;
+
+const AskedQuestion = obj({
+	question: str({ max: 4_000 }),
+	header: str({ max: 200 }),
+	many: bool(),
+	options: arr(obj({ label: str({ max: 1_000 }), about: str({ max: 4_000 }) })),
 });
+export type AskedQuestion = Static<typeof AskedQuestion>;
 
-const ClaudeStartArgs = obj({
-	folder: str({ min: 1, max: 4096 }),
-	prompt: str({ min: 1, max: 50_000 }),
-	name: opt(str({ max: 200 })),
-});
-const ClaudeResumeArgs = obj({ sessionId: str(), prompt: str({ min: 1, max: 50_000 }) });
-const ClaudeStopArgs = obj({ sessionId: str() });
-const ClaudeRestoreArgs = obj({ sessionId: str() });
-
-/** The one host-lifetime reconciler shared by every owner and thing. Only trusted server code reaches it directly. */
-export const ClaudeDirectory = nibblePlugin.local("claude-directory", {
+/** Claude asks before it goes on: for permission, about its plan, or a question of its own. */
+export const ClaudeAsks = nibblePlugin.request("claude-asks", {
 	version: 1,
-	params: {},
-	members: {
-		records: arr(ClaudeRecord),
-		archived: arr(ClaudeArchivedRecord),
-		start: method(ClaudeStartArgs, ClaudeSessionId),
-		resume: method(ClaudeResumeArgs),
-		stop: method(ClaudeStopArgs),
-		archive: method(ClaudeStopArgs),
-		restore: method(ClaudeRestoreArgs, ClaudeSessionId),
-	},
+	input: obj({
+		kind: oneOf("permission", "plan", "questions"),
+		title: str({ max: 400 }),
+		detail: str({ max: DETAIL_MAX }),
+		questions: arr(AskedQuestion),
+	}),
+	answer: obj({
+		allow: bool(),
+		/** What a person adds: why not, or what to change. */
+		note: str({ max: 20_000 }),
+		/** One for each question. */
+		answers: arr(str({ max: 20_000 })),
+	}),
+	answeredBy: { atLeast: participant },
+	raisedBy: "agents",
+	workerRaise: true,
+	notice: false,
+	title: messages.message("asksTitle"),
+	describe: ({ title }) => title,
+	waiting: "Waiting for a person to answer Claude",
 });
+export type ClaudeAsked = Static<typeof ClaudeAsks.input>;
+export type ClaudeAnswered = Static<typeof ClaudeAsks.answer>;
 
-/** Starts native sessions in Pi. Kept separate from the things because discovery alone creates their entries. */
-export const ClaudeController = nibblePlugin.remote("claude-controller", {
+/** A native session and the chat that shows it. */
+export const ClaudeLink = obj({
+	sessionId: str({ max: 100 }),
+	workspace: WorkspaceId,
+	/** How much of its transcript the chat has, in bytes. */
+	through: int({ min: 0 }),
+	/** Whether it is the chat's own; false for a fork's or a subagent's, and one the chat has left. */
+	isMain: bool(),
+	/** Deleted in Pi: never shown again. */
+	isGone: bool(),
+});
+export type ClaudeLink = Static<typeof ClaudeLink>;
+
+/** A chat's worker reads which native session it was given, and tells which ones it works with. */
+export const ClaudeLinks = nibblePlugin.remote("claude-links", {
 	version: 1,
 	params: {},
 	hostAddress: () => Server(),
 	admission: obj({}),
-	state: { records: arr(ClaudeRecord), archived: arr(ClaudeArchivedRecord) },
 	methods: {
-		start: method(ClaudeStartArgs, ClaudeSessionId),
-		resume: method(ClaudeResumeArgs),
-		stop: method(ClaudeStopArgs),
-		archive: method(ClaudeStopArgs),
-		restore: method(ClaudeRestoreArgs, ClaudeSessionId),
+		/**
+		 * Something is about to be typed into the chat's native session. Answers with the message the server put into the
+		 * chat because it was typed in the terminal: that one must never be typed again.
+		 */
+		hold: method(obj({}), obj({ typed: union([str(), nul()]) })),
+		mine: method(obj({}), union([ClaudeLink, nul()])),
+		keep: method(obj({ sessionId: str({ min: 1, max: 100 }), through: int({ min: 0 }), isMain: bool() })),
 	},
 });
+
+/** A chat the server brought in, and since when: what came before then was read in the terminal. */
+export const NewChat = obj({ workspace: WorkspaceId, at: int({ min: 0 }) });
+export type NewChat = Static<typeof NewChat>;
+
+/**
+ * Chats that still need their first read mark. Pi never shows a chat without one as unread, and only a person's own page
+ * may set it.
+ */
+export const ClaudeNewChats = nibblePlugin.remote("claude-new-chats", {
+	version: 1,
+	params: {},
+	hostAddress: () => Server(),
+	admission: obj({}),
+	state: { chats: arr(NewChat) },
+	methods: { marked: method(obj({ workspace: WorkspaceId })) },
+});
+
+/** The old dashboard's entries, declared only so that an update can take them away. */
+export const OldClaudeSession = nibblePlugin.thing("claude-session-v2", {
+	version: 1,
+	input: obj({ sessionId: str({ min: 1 }) }),
+	state: {},
+	ticks: {},
+});
+export const OldClaudeSessionId = str<IdOf<typeof OldClaudeSession>>();

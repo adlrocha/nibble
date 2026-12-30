@@ -355,7 +355,7 @@ if [ -f "$CLAUDE_SETTINGS" ] && command -v jq >/dev/null 2>&1; then
         # Only nibble's entries, as scripts/setup-claude-hooks.sh tells them
         # apart (AGENT_TASK_ID or `nibble rc `); the user's own hooks stay.
         jq '
-          def nibbles: (.command? // "") | tostring | test("AGENT_TASK_ID|nibble rc ");
+          def nibbles: (.command? // "") | tostring | test("AGENT_TASK_ID|nibble rc |nibble roam-ask");
           def keep: if type == "object" and (.hooks | type) == "array"
                     then (.hooks |= map(select(nibbles | not))) | select(.hooks != [])
                     else . end;

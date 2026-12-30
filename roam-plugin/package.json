@@ -2,7 +2,7 @@
 	"name": "nibble-roam-plugin",
 	"version": "0.1.0",
 	"private": true,
-	"description": "Nibble history and a native Claude Code dashboard for Pi Roam.",
+	"description": "Nibble history and Claude Code sessions as Pi Roam chats.",
 	"license": "Apache-2.0",
 	"type": "module",
 	"engines": {
@@ -23,9 +23,5 @@
 		"check": "tsc -p . && biome check --error-on-warnings .",
 		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\"",
 		"test:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 --test-force-exit \"test/*.test.tsx\""
-	},
-	"dependencies": {
-		"@xterm/addon-fit": "^0.11.0",
-		"@xterm/xterm": "^6.0.0"
 	}
 }

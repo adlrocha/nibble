@@ -1,73 +1,77 @@
-# Native Claude Code in Pi Roam
+# Claude Code in Pi Roam
 
-The `nibble-sessions` Pi Roam plugin lists the Claude Code background sessions
-on this machine in Coding's left rail. Claude Code owns its processes,
-conversations, authentication and permission decisions. Pi Roam supplies the
-dashboard; nibble continues to index and back up the same transcripts.
+The `nibble-sessions` plugin makes Claude Code one of Pi Roam's models. A chat
+on that model is an ordinary Pi chat: rename, pin, search, archive, delete and
+unread work as in every other chat. Claude Code does the work itself, in a
+native background session on this machine (`claude --bg`), with its own
+sign-in, settings, tools and `CLAUDE.md`.
 
-## Start and continue a session
+## Use
 
-Choose **New Claude session** below Search, enter an absolute project folder
-and the first prompt. A name is optional. Starting runs `claude --bg` in that
-folder, without changing permission settings or reading any credentials.
+- **Start.** Choose **New**, pick a folder, pick **Claude Code** (or its Fable,
+  Opus, Sonnet or Haiku) as the model, and write. The folder must be one Claude
+  Code trusts: open `claude` there once first.
+- **Go on.** Write in the chat. A message sent while Claude works reaches it in
+  the same turn. **Stop** interrupts the turn and leaves the session as it is.
+- **Answer.** When Claude asks for permission, about its plan, or a question of
+  its own, the chat shows a card, and the Inbox lists it. The terminal's own
+  dialog stays open too, and the first answer counts.
+- **Sessions from a terminal.** Background sessions and open terminals show up
+  as chats, with the recent part of their history. What was there before counts
+  as read; later answers show as unread. A turn typed in the terminal appears
+  in the chat.
+- **Archive** leaves the native session alone. **Delete** stops a background
+  session and takes it off Claude's list. Its transcript stays on disk, and a
+  session open in a terminal is never closed.
 
-A row shows the native session's state. Open it for the conversation view:
+The model provider's page in Pi's settings has the permission mode of new
+sessions, and whether sessions from a terminal are shown. The mode that never
+asks is not offered there.
 
-- The transcript is a read-only, version-tolerant view of Claude's JSONL.
-- **Send and resume** is available for completed, failed and stopped sessions.
-  It runs `claude --bg --resume <session-id>` with the composed prompt.
-- **Stop session** runs `claude stop <id>`. The conversation stays on disk.
-- **Open terminal** attaches the official `claude attach <id>` interface.
+## Limits
 
-Claude Code 2.1.357 has no supported captured-output command that sends a
-follow-up into an already-running native background session. For that reason,
-active replies and permission prompts belong in the attached terminal. The
-plugin refuses to resume an active or unknown session rather than risk making
-a copy or a second writer.
+- Text only: pictures and files attached in Pi do not reach Claude.
+- A session open in a terminal can be answered from Pi only when it runs in
+  zellij. In any other terminal, answer there.
+- Model and permission mode are fixed when a session starts. Picking another
+  model in a chat restarts its session, with the same conversation.
+- A question too long to show whole is left to the terminal, so nobody allows
+  what they can't read.
+- Only sessions on This device are shown.
 
-## Discovery and history
+## How it works
 
-Discovery runs `claude agents --json --all`. It does not read Claude's private
-job state. Removing a native session outside Pi removes its Pi wrapper on a
-later poll; Pi never runs `claude rm` or deletes the transcript.
+| Part | File |
+| --- | --- |
+| The model and its settings | `claude-server.ts`, `claude-contract.ts` |
+| A turn: type, follow the transcript, stream | `claude-engine.ts`, `claude-turn.ts` |
+| A step of Claude's, and what it asks | `claude-step.ts`, `claude-steps.ts` |
+| Chats of sessions from a terminal | `claude-mirror.ts`, `claude-history.ts` |
+| The official CLI | `claude-cli.ts` |
+| Claude's transcript (JSONL) | `claude-log.ts` |
 
-The JSONL reader follows the newest main conversation branch, tolerates
-partial writes and unknown records, and is used only for presentation. It does
-not decide whether a session is active.
+Everything goes through the official CLI (`claude --bg`, `attach`, `stop`,
+`rm`, `agents --json`) and its transcripts. The plugin never reads Claude's
+credentials or its private job files.
 
-Existing nibble session search, memory, usage and backups keep working. The
-one-way copier that stores Pi Roam conversations under
-`~/.nibble/sessions/roam` is unchanged.
+Questions reach Pi through a second `PermissionRequest` hook, which
+`scripts/setup-claude-hooks.sh` installs. It writes what Claude asks into
+`$XDG_RUNTIME_DIR/nibble-claude-asks` (the user's alone) and waits for the
+answer. It does nothing when that folder is missing (no Pi Roam, a sandbox) or
+for `claude -p`, so scripts never wait for a person. Without the hook, chats
+work but questions show only in the terminal.
 
-## Installation and requirements
+Conversations that only Claude answered are not copied to
+`~/.nibble/sessions/roam`: nibble reads Claude's own transcripts already.
 
-`install.sh` installs `@earendil-works/pi-roam` at the version pinned in
-`roam-plugin/package.json` when `pi-roam` is absent. Node 26.15.1+ and npm are
-required for that case. An existing Pi Roam installation is left alone. The
-plugin and its production dependencies are installed into Pi Roam's family
-plugin folder and the server is applied or started. Set `NIBBLE_SKIP_PI_ROAM=1` to skip both steps.
+## Who may use it
 
-The attached terminal needs This device's pi-env daemon. Without it, use
-`claude agents` and `claude attach <id>` in a normal terminal. No systemd unit
-or network listener is added for the dashboard.
+Every owner of this Pi can direct Claude Code on this machine, with the
+machine user's Claude sign-in. Stay the only owner: Anthropic's terms do not
+allow sharing an account, and the owner decides what Claude may run here.
 
-## Read, unread and archive
+## Tests
 
-Claude sessions use the same automatic read-at and manual unread marks as Pi
-chats. The Claude Unread section includes new final answers and input-needed
-turns; opening a session advances its read mark and clears its manual mark.
-The rail no longer shows Stopped, Ready or Needs input as text.
-
-Archive removes only the Pi dashboard wrapper and stores an archived record.
-It never stops Claude, deletes a transcript, or touches a worktree. Restore
-recreates one keyed wrapper for the same Claude UUID after archive removal has
-settled.
-
-Legacy fixed wrappers from the initial dashboard implementation remain in Pi's
-local data, but their old kind is no longer registered or displayed. Native
-Claude history is the source of truth. New keyed wrappers deliberately start
-with fresh read/unread state rather than carrying marks across thing IDs.
-
-This release controls native sessions on This device. It does not migrate
-nibble's existing zellij or sandbox runtimes, start remote sessions, or drive
-other agent vendors.
+`npm run check && npm test && npm run test:page` in `roam-plugin/`. They use a
+throwaway Pi and a stand-in `claude` (`test/fake-claude.mjs`), so they never
+touch real sessions or spend tokens.

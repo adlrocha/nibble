@@ -1,4 +1,4 @@
-// The small persistent mapping between Claude UUIDs and Pi thing ids. Runtime state and transcripts are not duplicated.
+// Which Pi session stands for which native Claude session. Neither state nor transcript is copied here.
 import {
 	arr,
 	bool,
@@ -15,98 +15,115 @@ import {
 	query,
 	str,
 	union,
+	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { ClaudeArchivedRecord, ClaudeSessionId } from "./claude-contract.ts";
+import { ClaudeLink, NewChat, OldClaudeSessionId } from "./claude-contract.ts";
 import { nibblePlugin } from "./plugin.ts";
 
-export const StoredClaudeSession = obj({ thing: ClaudeSessionId, sessionId: str() });
+/** More native sessions than anyone keeps. */
+const ALL = 10_000;
+const OldEntry = obj({ thing: OldClaudeSessionId, sessionId: str() });
+
 export const ClaudeStore = nibblePlugin.local("claude-store-v2", {
-	version: 2,
+	version: 3,
 	params: {},
 	members: {
-		sessions: queries(StoredClaudeSession, {
-			ofThing: obj({ thing: ClaudeSessionId }),
-			ofSession: obj({ sessionId: str() }),
+		links: queries(ClaudeLink, {
+			ofWorkspace: obj({ workspace: WorkspaceId }),
 			all: obj({}),
 		}),
-		find: method(obj({ sessionId: str() }), union([StoredClaudeSession, nul()])),
-		findThing: method(obj({ thing: ClaudeSessionId }), union([StoredClaudeSession, nul()])),
-		put: method(StoredClaudeSession),
-		remove: method(obj({ thing: ClaudeSessionId })),
-		list: method(obj({}), arr(StoredClaudeSession)),
-		archived: queries(ClaudeArchivedRecord, { all: obj({}) }),
-		archive: method(ClaudeArchivedRecord),
-		restore: method(obj({ sessionId: str() })),
-		isArchived: method(obj({ sessionId: str() }), bool()),
+		/** The native session that is a chat's own. */
+		of: method(obj({ workspace: WorkspaceId }), union([ClaudeLink, nul()])),
+		list: method(obj({}), arr(ClaudeLink)),
+		put: method(ClaudeLink),
+		/** Chats without their first read mark. */
+		fresh: arr(NewChat),
+		bring: method(NewChat),
+		marked: method(obj({ workspace: WorkspaceId })),
+		old: queries(OldEntry, { all: obj({}) }),
+		forgetOld: method(OldEntry),
+		/** Native sessions the old dashboard had archived. */
+		oldArchived: queries(obj({ sessionId: str() }), { all: obj({}) }),
 	},
 });
 
-const Sessions = nibblePlugin.table("claude-sessions-v2", {
+const Links = nibblePlugin.table("claude-links", {
 	version: 1,
-	columns: { thing: ClaudeSessionId, sessionId: str() },
+	columns: { sessionId: str(), workspace: WorkspaceId, through: int(), isMain: bool(), isGone: bool() },
+	key: ["sessionId"],
+	indexes: { by_workspace: ["workspace"] },
+});
+const NewChats = nibblePlugin.table("claude-new-chats", {
+	version: 1,
+	columns: { workspace: WorkspaceId, at: int() },
+	key: ["workspace"],
+});
+const OldSessions = nibblePlugin.table("claude-sessions-v2", {
+	version: 1,
+	columns: { thing: OldClaudeSessionId, sessionId: str() },
 	key: ["thing"],
 	indexes: { by_session: ["sessionId"] },
 });
-
-const Archived = nibblePlugin.table("claude-archive-v2", {
+const OldArchive = nibblePlugin.table("claude-archive-v2", {
 	version: 1,
-	columns: {
-		sessionId: str(),
-		name: str(),
-		cwd: str(),
-		startedAt: int(),
-		state: str(),
-	},
+	columns: { sessionId: str(), name: str(), cwd: str(), startedAt: int(), state: str() },
 	key: ["sessionId"],
 });
 
 export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(ClaudeStore, (_params, self) => {
-		const sessions = self.table(Sessions);
-		const archived = self.table(Archived);
+		const links = self.table(Links);
+		const old = self.table(OldSessions);
+		const newChats = self.table(NewChats);
+		const archive = self.table(OldArchive);
 		const implementation: Implementation<typeof ClaudeStore, Ctx<PiRoamPrincipal>> = {
-			sessions: self.queries(
-				sessions,
-				{ map: ({ thing, sessionId }) => ({ thing, sessionId }), reads: ["thing", "sessionId"] },
+			links: self.queries(
+				links,
+				{ map: (row) => ({ ...row }), reads: ["sessionId", "workspace", "through", "isMain", "isGone"] },
 				{
-					ofThing: ({ thing }: { thing: ClaudeSessionId }) => query(Sessions).where((row) => eq(row.thing, thing)),
-					ofSession: ({ sessionId }: { sessionId: string }) =>
-						query(Sessions).where((row) => eq(row.sessionId, sessionId)),
-					all: (_args: Record<string, never>) => query(Sessions),
+					ofWorkspace: ({ workspace }: { workspace: WorkspaceId }) =>
+						query(Links).where((row) => eq(row.workspace, workspace)),
+					all: (_args: Record<string, never>) => query(Links),
 				},
 			),
-			find: async ({ sessionId }, ctx) =>
-				(await implementation.sessions.ofSession.page({ sessionId }, 1, ctx)).items[0] ?? null,
-			findThing: async ({ thing }, ctx) =>
-				(await implementation.sessions.ofThing.page({ thing }, 1, ctx)).items[0] ?? null,
-			put: (row, ctx) =>
+			of: async ({ workspace }, ctx) =>
+				(await implementation.links.ofWorkspace.page({ workspace }, ALL, ctx)).items.find(({ isMain }) => isMain) ??
+				null,
+			list: async (_args, ctx) => (await implementation.links.all.page({}, ALL, ctx)).items,
+			fresh: self.query(newChats, query(NewChats), ALL),
+			bring: (chat, ctx) =>
 				self.tx(async (tx) => {
-					tx.put(sessions, row);
+					tx.put(newChats, chat);
 					return null;
 				}, ctx),
-			remove: ({ thing }, ctx) =>
+			marked: ({ workspace }, ctx) =>
 				self.tx(async (tx) => {
-					tx.delete(sessions, { thing });
+					tx.delete(newChats, { workspace });
 					return null;
 				}, ctx),
-			list: async (_args, ctx) => (await implementation.sessions.all.page({}, 10_000, ctx)).items,
-			archived: self.queries(
-				archived,
-				{ map: (row) => row, reads: ["sessionId", "name", "cwd", "startedAt", "state"] },
-				{ all: (_args: Record<string, never>) => query(Archived) },
+			put: async (link, ctx) => {
+				const before = link.isMain ? await implementation.of({ workspace: link.workspace }, ctx) : null;
+				return self.tx(async (tx) => {
+					if (before !== null && before.sessionId !== link.sessionId) tx.put(links, { ...before, isMain: false });
+					tx.put(links, link);
+					return null;
+				}, ctx);
+			},
+			old: self.queries(
+				old,
+				{ map: (row) => ({ ...row }), reads: ["thing", "sessionId"] },
+				{ all: (_args: Record<string, never>) => query(OldSessions) },
 			),
-			archive: (record, ctx) =>
+			forgetOld: ({ thing }, ctx) =>
 				self.tx(async (tx) => {
-					tx.put(archived, record);
+					tx.delete(old, { thing });
 					return null;
 				}, ctx),
-			restore: ({ sessionId }, ctx) =>
-				self.tx(async (tx) => {
-					tx.delete(archived, { sessionId });
-					return null;
-				}, ctx),
-			isArchived: async ({ sessionId }, ctx) =>
-				(await implementation.archived.all.page({}, 10_000, ctx)).items.some((row) => row.sessionId === sessionId),
+			oldArchived: self.queries(
+				archive,
+				{ map: ({ sessionId }) => ({ sessionId }), reads: ["sessionId"] },
+				{ all: (_args: Record<string, never>) => query(OldArchive) },
+			),
 		};
 		return implementation;
 	});

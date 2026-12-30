@@ -129,8 +129,12 @@ export class Transcript {
 	/** Opens the file of conversation `id` in `dir`, picking up where an earlier worker stopped. */
 	static async open(dir: string, id: string): Promise<Transcript> {
 		const transcript = new Transcript(dir, id);
-		await mkdir(dir, { recursive: true, mode: 0o700 });
-		const name = (await readdir(dir)).find((file) => file.endsWith(`_${id}.jsonl`));
+		const files = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+			// Made with the first line: a conversation that is never copied leaves no folder.
+			if (error.code === "ENOENT") return [];
+			throw error;
+		});
+		const name = files.find((file) => file.endsWith(`_${id}.jsonl`));
 		if (name === undefined) return transcript;
 		const path = join(dir, name);
 		const bytes = await readFile(path);
@@ -207,6 +211,7 @@ export class Transcript {
 		}
 		if (path !== undefined && text.length > 0) {
 			const added = `${text.join("\n")}\n`;
+			await mkdir(this.#dir, { recursive: true, mode: 0o700 });
 			await appendFile(path, added, { mode: 0o600 });
 			this.#stamp = await stampOf(path);
 		}

@@ -15,12 +15,15 @@ import {
 	WorkerRuntime,
 } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { CLAUDE_API } from "./claude-contract.ts";
+import { serveClaudeEngine } from "./claude-engine.ts";
 import { nibblePlugin } from "./plugin.ts";
 import { serveSessionImporter } from "./recovery-worker.ts";
 import { sessionsRoot, Transcript } from "./transcript.ts";
 
-export default defineFacet((host) => {
+export default defineFacet((host, facet) => {
 	serveSessionImporter(host);
+	serveClaudeEngine(host, facet);
 	contribute(host, nibblePlugin.id("copier"), (self) => {
 		const runtime = self.registry(WorkerRuntime);
 		const harness = self.registry(SessionHarness);
@@ -44,6 +47,8 @@ export default defineFacet((host) => {
 	});
 });
 
+type Conversation = NonNullable<Awaited<ReturnType<OpenHarness["durable"]["conversation"]>>>;
+
 const PAGE = 32;
 const RETRY_MS = 5000;
 
@@ -51,6 +56,8 @@ class Copier {
 	readonly #session: string;
 	readonly #busy: (count: number) => void;
 	readonly #files = new Map<ConversationId, Transcript>();
+	/** Conversations nobody but Claude Code has answered in, and how far that was looked. */
+	readonly #claudes = new Map<ConversationId, number>();
 	#harness: OpenHarness | undefined;
 	#observation: { detach(): void } | undefined;
 	#wake = Promise.withResolvers<void>();
@@ -136,12 +143,30 @@ class Copier {
 		// A fork's inherited messages are in the conversation it came from.
 		const inherited = record.parent?.at ?? 0;
 		if (Math.max(file.through, inherited) >= newest) return;
+		if (file.through === 0 && !(await this.#isPis(conversation, inherited, context))) return;
 		const cwd = (await harness.location(conversationKey(record.id), context))?.folder ?? "";
 		for (;;) {
 			const minEntryId = (Math.max(file.through, inherited) + 1) as EntryId;
 			const page = await conversation.entries({ minEntryId, order: "ascending" }, PAGE, undefined, context);
 			if (page.items.length === 0) return;
 			await file.append(page.items, cwd);
+		}
+	}
+
+	/**
+	 * Whether a model of Pi's has answered in it. What only Claude Code answered is in Claude's own transcript, which
+	 * nibble reads already: a copy would list the session twice.
+	 */
+	async #isPis(conversation: Conversation, inherited: number, context: Context): Promise<boolean> {
+		for (;;) {
+			const from = this.#claudes.get(conversation.id) ?? inherited;
+			const query = { minEntryId: (from + 1) as EntryId, order: "ascending" } as const;
+			const { items } = await conversation.entries(query, PAGE, undefined, context);
+			const last = items.at(-1);
+			if (last === undefined) return false;
+			const answers = items.flatMap(({ model }) => (model ?? []).filter((message) => message.role === "assistant"));
+			if (answers.some(({ api }) => api !== CLAUDE_API)) return true;
+			this.#claudes.set(conversation.id, last.id);
 		}
 	}
 
