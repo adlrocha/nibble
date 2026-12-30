@@ -2,13 +2,13 @@
 
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { BACKGROUND_CONTEXT } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, epochNow } from "@earendil-works/pi-roam/v1";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { CodingRailRows, type RailRow } from "@earendil-works/pi-roam/v1/web/coding";
 import { useState } from "react";
-import { InboxApp } from "../app.tsx";
-import { Inbox, LinkKind, LinkView } from "../contract.ts";
+import { InboxApp, LinkCard } from "../app.tsx";
+import { Inbox, type LinkId, LinkKind, LinkView } from "../contract.ts";
 import { linkInboxPlugin } from "../plugin.ts";
 import type { AppMode } from "../route.ts";
 
@@ -62,6 +62,27 @@ it("settles a search without retriggering it", async () => {
 	await page.loaded();
 	const searches = page.calls.log.filter((call) => call.contract === Inbox.name && call.method === "search");
 	assert.equal(searches.length, 1);
+});
+
+it("doesn't say it is summarizing once the summary failed", async () => {
+	const page = await componentPage({ as: "owner" });
+	const error = "Content saved, but the summary failed: no model";
+	page.render(
+		<LinkCard
+			onOpen={() => {}}
+			row={{
+				link: "link" as LinkId,
+				url: "https://example.com/post",
+				createdAt: epochNow(),
+				archived: 0,
+				fetch: { status: "fetched", title: "A post", error },
+				summaries: [],
+				thread: [],
+			}}
+		/>,
+	);
+	await page.screen.findByText(error);
+	assert.equal(page.screen.queryByText(/summariz/i, { ignore: "[class*=cardError]" }), null);
 });
 
 it("archives from the rail without deleting the link or its detail", async () => {

@@ -22,6 +22,7 @@ export PATH="$HOME/bin:/usr/bin:/bin"
 mkdir -p "$WORK/repo/pi-roam/plugins/link-inbox/test"
 echo '{"name":"adlrocha.link-inbox"}' >"$WORK/repo/pi-roam/plugins/link-inbox/plugin.json"
 echo 'export {}' >"$WORK/repo/pi-roam/plugins/link-inbox/server.ts"
+printf '{\n\t"devDependencies": {\n\t\t"@earendil-works/pi-roam": "1.12.0"\n\t}\n}\n' >"$WORK/repo/pi-roam/plugins/link-inbox/package.json"
 echo 'node_modules' >"$WORK/repo/pi-roam/plugins/link-inbox/test/keep.ts"
 mkdir -p "$WORK/repo/pi-roam/plugins/link-inbox/node_modules/x"
 echo 'junk' >"$WORK/repo/pi-roam/plugins/link-inbox/node_modules/x/junk.ts"
@@ -64,7 +65,7 @@ pass "CLI-present runs never invoke npm, even without the skip flag"
 
 rm "$HOME/bin/pi-roam"
 "$ROOT/scripts/install-pi-roam.sh" "$WORK/repo" >/dev/null
-grep -q 'install -g @earendil-works/pi-roam' "$WORK/npm.log" || fail "npm install not attempted without a CLI"
+grep -Eq 'install -g @earendil-works/pi-roam@1\.12\.0$' "$WORK/npm.log" || fail "npm install not attempted without a CLI"
 pass "CLI installed with npm when missing"
 
 # `apply` runs only when status finds a running Pi. The run without a CLI added no call.

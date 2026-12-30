@@ -168,7 +168,7 @@ function Capture() {
 }
 
 /** One link in the list: title or URL, source state, the preferred summary's first lines, and its actions. */
-function LinkCard({ row, onOpen }: { readonly row: LinkRow; readonly onOpen: () => void }) {
+export function LinkCard({ row, onOpen }: { readonly row: LinkRow; readonly onOpen: () => void }) {
 	const { t } = useMessages(messages);
 	const preferred = row.summaries.find((summary) => summary.preferred === 1) ?? row.summaries[0];
 	const busy = row.fetch.status === "fetching" || row.fetch.status === "pending";
@@ -190,7 +190,9 @@ function LinkCard({ row, onOpen }: { readonly row: LinkRow; readonly onOpen: () 
 				{preferred !== undefined ? (
 					<span className={styles.cardSummary}>{firstLines(preferred.markdown)}</span>
 				) : (
-					!busy && row.fetch.status === "fetched" && <span className={styles.cardStatus}>{t("summarizing")}</span>
+					!busy &&
+					row.fetch.status === "fetched" &&
+					row.fetch.error === undefined && <span className={styles.cardStatus}>{t("summarizing")}</span>
 				)}
 			</button>
 			<CardActions row={row} />
