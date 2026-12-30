@@ -121,7 +121,12 @@ export function serveClaudeEngine(
 		const runtime = self.registry(WorkerRuntime);
 		const busy = self.writable(0);
 		self.contribute(WorkerBusy, busy);
-		const engine = new Engine(self.registry(SessionHarness), runtime);
+		let steps = 0;
+		// Pi closes the worker of a chat at rest, which a chat is from the moment of its Stop: Claude must have it first.
+		const engine = new Engine(self.registry(SessionHarness), runtime, () => tellBusy());
+		const tellBusy = () => {
+			if (!engine.isEnding) busy.set(steps + engine.stopping);
+		};
 		self.open(
 			async () => null,
 			() => engine.end(),
@@ -136,7 +141,8 @@ export function serveClaudeEngine(
 						(conversation) => engine.turnOf(conversation),
 						(conversation) => engine.interrupt(conversation, true),
 						(count) => {
-							if (!engine.isEnding) busy.set(count);
+							steps = count;
+							tellBusy();
 						},
 						engine,
 					),
@@ -194,13 +200,25 @@ class Engine {
 	/** This code goes (a reload, the worker's end) while Claude goes on. */
 	#isEnding = false;
 
-	constructor(harness: RegistryValue<OpenHarness | undefined>, runtime: RegistryValue<WorkerRuntime>) {
+	readonly #onStops: () => void;
+
+	constructor(
+		harness: RegistryValue<OpenHarness | undefined>,
+		runtime: RegistryValue<WorkerRuntime>,
+		onStops: () => void,
+	) {
 		this.#harness = harness;
 		this.#runtime = runtime;
+		this.#onStops = onStops;
 	}
 
 	get isEnding(): boolean {
 		return this.#isEnding;
+	}
+
+	/** How many Stops are on their way to Claude. */
+	get stopping(): number {
+		return this.#stops.size;
 	}
 
 	end(): void {
@@ -229,8 +247,12 @@ class Engine {
 		if (before !== undefined) return before;
 		const stop = this.#stop(conversation, isOfStep)
 			.catch((error: unknown) => reportError("nibble: Claude Code could not be stopped", error, BACKGROUND_CONTEXT))
-			.finally(() => this.#stops.delete(conversation));
+			.finally(() => {
+				this.#stops.delete(conversation);
+				this.#onStops();
+			});
 		this.#stops.set(conversation, stop);
+		this.#onStops();
 		return stop;
 	}
 

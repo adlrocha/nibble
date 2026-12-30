@@ -31,6 +31,15 @@ it("interrupts Claude on Stop and takes the next message in the same session", a
 	assert.equal(natives().length, 1);
 });
 
+it("stops Claude also where its terminal opens slowly and nobody has the chat open", async () => {
+	const session = await chat();
+	await send(session, "slow work");
+	await eventually("it said so", () => transcript().includes("Working on it"));
+	writeFileSync(join(home, "fake", "slow-attach"), "");
+	await stop(session);
+	await eventually("Claude was interrupted", () => natives()[0]?.state === "done", 12_000);
+});
+
 it("stops a message that is still being given to a session Claude has to start again", async () => {
 	const session = await chat();
 	await send(session, "say one");
