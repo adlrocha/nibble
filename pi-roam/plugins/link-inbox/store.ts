@@ -26,6 +26,7 @@ import { ModelChoiceOrNull } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	FetchState,
 	InboxSettings,
+	InboxSettingsId,
 	LinkId,
 	LinkRow,
 	SUMMARIES_MAX,
@@ -62,7 +63,7 @@ const Runs = linkInboxPlugin.table("runs", {
 /** The inbox settings' one row (the seeded settings thing). */
 const Settings = linkInboxPlugin.table("settings", {
 	version: 1,
-	columns: { settings: LinkId, value: json(InboxSettings, { version: 1 }) },
+	columns: { settings: InboxSettingsId, value: json(InboxSettings, { version: 1 }) },
 	key: ["settings"],
 });
 
@@ -74,13 +75,13 @@ export const LinksStore = linkInboxPlugin.local("store", {
 		/** All links, newest first; one link's row (`one`). */
 		links: queries(LinkRow, { all: obj({}), one: obj({ link: LinkId }) }),
 		/** The settings row of the seeded settings thing. */
-		settingsOf: queries(obj({ value: InboxSettings }), { one: obj({ settings: LinkId }) }),
+		settingsOf: queries(obj({ value: InboxSettings }), { one: obj({ settings: InboxSettingsId }) }),
 		/** Starts a link's row at its make. */
 		start: method(obj({ link: LinkId, url: str(), note: opt(str()), createdAt: EpochMs, fetch: FetchState }), nul()),
 		/** Reads one link's row (`undefined` while it has none). */
 		read: method(obj({ link: LinkId }), union([LinkRow, nul()])),
 		/** Reads the settings (`undefined` before their seed commits). */
-		readSettings: method(obj({ settings: LinkId }), union([obj({ value: InboxSettings }), nul()])),
+		readSettings: method(obj({ settings: InboxSettingsId }), union([obj({ value: InboxSettings }), nul()])),
 		/** Writes only the parts given, on the row as it is now: two different writes never undo each other. */
 		update: method(
 			obj({
@@ -124,11 +125,11 @@ export const LinksStore = linkInboxPlugin.local("store", {
 			nul(),
 		),
 		/** Writes the settings' model only. */
-		setModel: method(obj({ settings: LinkId, model: ModelChoiceOrNull }), nul()),
+		setModel: method(obj({ settings: InboxSettingsId, model: ModelChoiceOrNull }), nul()),
 		/** Writes the settings' prompt and version only. */
-		setPrompt: method(obj({ settings: LinkId, prompt: str(), promptVersion: int() }), nul()),
+		setPrompt: method(obj({ settings: InboxSettingsId, prompt: str(), promptVersion: int() }), nul()),
 		/** Seeds the settings row. */
-		startSettings: method(obj({ settings: LinkId, value: InboxSettings }), nul()),
+		startSettings: method(obj({ settings: InboxSettingsId, value: InboxSettings }), nul()),
 		/** Removes a link's row. Safe to repeat. */
 		clear: method(obj({ link: LinkId }), nul()),
 	},
@@ -165,7 +166,10 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			settingsOf: self.queries(
 				settings,
 				{ map: ({ value }) => ({ value }), reads: ["value"] },
-				{ one: ({ settings: id }: { settings: LinkId }) => query(Settings).where((row) => eq(row.settings, id)) },
+				{
+					one: ({ settings: id }: { settings: InboxSettingsId }) =>
+						query(Settings).where((row) => eq(row.settings, id)),
+				},
 			),
 			start: ({ link, url, note, createdAt, fetch }, ctx) =>
 				self.tx(async (tx) => {
@@ -194,7 +198,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					const id = key ?? summary.id;
 					if (row.summaries.some((each) => each.id === id)) return null;
 					const next = [{ ...summary, id }, ...row.summaries].slice(0, SUMMARIES_MAX);
-					tx.update(rows, { link }, { summaries: next });
+					tx.update(rows, { link }, { summaries: next, fetch: { ...row.fetch, error: undefined } });
 					if (run !== undefined) tx.put(runs, { link, run, doneAt: epochNow() });
 					return null;
 				}, ctx),

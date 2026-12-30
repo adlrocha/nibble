@@ -18,7 +18,6 @@ import {
 	str,
 	viewer,
 } from "@earendil-works/pi-roam/v1";
-import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { ModelChoiceOrNull } from "@earendil-works/pi-roam/v1/sessions";
 import { messages } from "./messages.ts";
 import { linkInboxPlugin } from "./plugin.ts";
@@ -178,11 +177,6 @@ export const InboxSettingsKind = linkInboxPlugin.thing("settings", {
 /** The settings thing's id. */
 export type InboxSettingsId = IdOf<typeof InboxSettingsKind>;
 export const InboxSettingsId = str<InboxSettingsId>();
-
-/** The model a choice resolves to, for display on summaries and turns. */
-export function modelLabel(choice: ModelChoice | null | undefined): string | undefined {
-	return choice === null || choice === undefined ? undefined : `${choice.provider}/${choice.model}`;
-}
 
 /** The default summary instructions, used while the settings' prompt is empty. */
 export const DEFAULT_PROMPT = `Summarize the saved link's content for its owner, who saved it to read later.

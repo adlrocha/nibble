@@ -25,7 +25,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { admitOwner, makeThing, OneThing, Things, thingAs, thingServer } from "@earendil-works/pi-roam/v1/server";
-import { Inbox, InboxSettingsKind, type LinkId, LinkKind, type LinkRow, THREAD_TURNS_MAX } from "./contract.ts";
+import { Inbox, type InboxSettingsId, InboxSettingsKind, type LinkId, LinkKind, type LinkRow } from "./contract.ts";
 import { assertPublicUrl, fetchLink } from "./fetch.ts";
 import * as model from "./model.ts";
 import { linkInboxPlugin } from "./plugin.ts";
@@ -115,11 +115,6 @@ export default defineFacet((host) => {
 							linkInboxPlugin.id("no-source"),
 							"Fetch this link's content before asking about it.",
 						);
-					if (current.thread.length >= THREAD_TURNS_MAX)
-						throw new PluginError(
-							linkInboxPlugin.id("thread-full"),
-							"This thread is full; start a new link to keep digging.",
-						);
 					const turn = { id: uuidv7(), question, status: "answering", askedAt: epochNow() };
 					if (!(await store.appendTurn({ link: thing, turn }, ctx)))
 						throw new PluginError(
@@ -189,7 +184,7 @@ export default defineFacet((host) => {
 	thingServer(host, InboxSettingsKind, {
 		implement: ({ thing, self }) => {
 			const store = self.get(LinksStore, {});
-			const row = self.liveQuery(store.settingsOf.one, { settings: thing as never }, { first: 1 });
+			const row = self.liveQuery(store.settingsOf.one, { settings: thing }, { first: 1 });
 			return {
 				settings: () =>
 					self.derive([row], ([{ rows }]) => {
@@ -198,13 +193,13 @@ export default defineFacet((host) => {
 						return rows[0].value;
 					}),
 				setModel: async ({ model }, ctx) => {
-					await store.setModel({ settings: thing as never, model }, ctx);
+					await store.setModel({ settings: thing, model }, ctx);
 					return null;
 				},
 				setPrompt: async ({ prompt }, ctx) => {
-					const current = (await store.readSettings({ settings: thing as never }, ctx))?.value;
+					const current = (await store.readSettings({ settings: thing }, ctx))?.value;
 					await store.setPrompt(
-						{ settings: thing as never, prompt, promptVersion: (current?.promptVersion ?? 0) + 1 },
+						{ settings: thing, prompt, promptVersion: (current?.promptVersion ?? 0) + 1 },
 						ctx,
 					);
 					return null;
@@ -212,7 +207,7 @@ export default defineFacet((host) => {
 			};
 		},
 		making: async ({ thing, input }, ctx) => {
-			await (await ctx.get(LinksStore, {})).startSettings({ settings: thing as never, value: input.settings }, ctx);
+			await (await ctx.get(LinksStore, {})).startSettings({ settings: thing, value: input.settings }, ctx);
 		},
 	});
 });
@@ -353,7 +348,7 @@ async function readSettings(ctx: Ctx<PiRoamPrincipal>) {
 		if (id === undefined) return undefined;
 		const store = await ctx.get(LinksStore, {});
 		try {
-			return (await store.readSettings({ settings: id as never }, ctx))?.value;
+			return (await store.readSettings({ settings: id as InboxSettingsId }, ctx))?.value;
 		} finally {
 			store.release();
 		}

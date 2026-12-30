@@ -134,7 +134,7 @@ function FetchPanel({
 						onClick={() => void action.run((ctx) => write.fetch({}, ctx))}
 						data-link-inbox-retry
 					>
-						{row.source === undefined ? t("retry") : t("fetchFullThread").replace("Fetch full thread", "Refetch")}
+						{row.source === undefined ? t("retry") : t("refetch")}
 					</Button>
 					{row.fetch.threadAvailable !== undefined && (
 						<Button

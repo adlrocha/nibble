@@ -1,8 +1,8 @@
 // Running one model request for a saved link, on the server: the model comes from the inbox settings, else the Pi's
-// Session defaults, else the first offered model. The definition comes from `SessionModels.definition`; auth is
-// taken per request from the provider thing's `authorize`, held through the interface's contract (`ctx.get` keys by
-// the interface's kind). The request runs through pi-ai's `completeSimple`. Credentials never reach a summary, a
-// thread, an error text or a log.
+// Session defaults, else the first offered model. Its definition comes from the owner's models.json or pi-ai's
+// catalog. Auth comes from that file first, then the provider thing's `authorize`, held through the interface's
+// contract. The request runs through pi-ai's `streamSimple`. Credentials never reach a summary, a thread, an error
+// text or a log.
 
 import { execFile as execFileCallback } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
@@ -25,7 +25,7 @@ import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { type ModelProvider, type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { loadProvider, type Things, type thingAs } from "@earendil-works/pi-roam/v1/server";
 import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
-import { DEFAULT_PROMPT, type InboxSettings, type LinkRow } from "./contract.ts";
+import { ANSWER_MAX, DEFAULT_PROMPT, type InboxSettings, type LinkRow, SUMMARY_MAX } from "./contract.ts";
 import { linkInboxPlugin } from "./plugin.ts";
 
 /** Holds a model provider through its interface, from an object factory (`thingAs`). */
@@ -266,19 +266,22 @@ function linkContext(row: LinkRow): string {
 	return parts.join("\n").slice(0, 180_000);
 }
 
-/** The text content of a finished assistant message, or its error. */
-function textOf(message: {
-	content: readonly { type: string; text?: string }[];
-	stopReason?: string;
-	errorMessage?: string;
-}): string {
+/** The text content of a finished assistant message, capped to the row field that will store it. */
+export function textOf(
+	message: {
+		content: readonly { type: string; text?: string }[];
+		stopReason?: string;
+		errorMessage?: string;
+	},
+	maxCharacters: number,
+): string {
 	const text = message.content
 		.filter((part) => part.type === "text" && part.text !== undefined)
 		.map((part) => part.text ?? "")
 		.join("\n")
 		.trim();
 	if (text.length === 0) throw new Error(message.errorMessage ?? "The model answered with no text.");
-	return text;
+	return text.slice(0, maxCharacters);
 }
 
 /** One completion with `resolved`, authorized per request through the provider thing (as the caller). */
@@ -286,6 +289,7 @@ async function complete(
 	resolved: ResolvedModel,
 	messages: { role: "user" | "assistant"; content: string }[],
 	systemPrompt: string,
+	maxCharacters: number,
 	access: ProviderAccess,
 	ctx: Ctx<PiRoamPrincipal>,
 ): Promise<string> {
@@ -314,7 +318,7 @@ async function complete(
 		reasoning: (choice.thinking ?? "medium") as never,
 	});
 	for await (const event of stream) {
-		if (event.type === "done") return textOf(event.message as never);
+		if (event.type === "done") return textOf(event.message as never, maxCharacters);
 		if (event.type === "error") throw new Error(event.error.errorMessage ?? "The model request failed.");
 	}
 	throw new Error("The model request ended with no answer.");
@@ -339,6 +343,7 @@ export async function summarize(
 		resolved,
 		[{ role: "user", content: linkContext(row) }],
 		`You summarize links saved in a personal read-later inbox.\n\n${prompt}`,
+		SUMMARY_MAX,
 		access,
 		ctx,
 	);
@@ -376,5 +381,5 @@ export async function answer(
 	}
 	const prompt =
 		earlier.length === 0 ? system : `${system}\n\n--- Earlier questions on this link ---\n${earlier.join("\n\n")}`;
-	return complete(resolved, [{ role: "user", content: question }], prompt, access, ctx);
+	return complete(resolved, [{ role: "user", content: question }], prompt, ANSWER_MAX, access, ctx);
 }

@@ -7,7 +7,7 @@
 	"scripts": {
 		"check": "tsc -p tsconfig.json",
 		"test": "npm run test:unit && npm run test:server",
-		"test:unit": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/fetch.test.ts\"",
+		"test:unit": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/fetch.test.ts\" \"test/model.test.ts\"",
 		"test:server": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/server.test.ts\"",
 		"test:page": "node --import @earendil-works/pi-roam/v1/testing/register --test --test-force-exit --test-timeout=120000 \"test/*.test.tsx\""
 	},

@@ -72,7 +72,7 @@ function summarize() {
 		name: "summarize",
 		description:
 			`Writes a new summary of a saved link (${LINK_FROM}) beside the earlier ones, so they can be compared. ` +
-			"Uses the inbox settings' model, or the given one. Answers `{ summary }` (the new summary's id).",
+			"Uses the inbox settings' model. Answers `{ summary }` (the new summary's id).",
 		parameters: obj({ link: LinkId }),
 		structuredOutputSchema: obj({ summary: str() }),
 		execute: async ({ link }, _api, context) =>

@@ -153,6 +153,20 @@ describe("editing", () => {
 		assert.equal((await store.read({ link }, context))?.summaries.length, 1);
 	});
 
+	it("a successful summary clears an earlier summary failure", async () => {
+		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
+		const { LinksStore } = await import("../store.ts");
+		const store = await k.host.get(LinksStore, {}, context);
+		const current = await store.read({ link }, context);
+		assert.ok(current);
+		await store.update({ link, fetch: { ...current.fetch, error: "The summary failed." } }, context);
+		const summary = { id: "fresh-summary", markdown: "A summary.", promptVersion: 1, createdAt: 1 as never };
+		await store.appendSummary({ link, summary }, context);
+		const next = await store.read({ link }, context);
+		assert.equal(next?.fetch.error, undefined);
+		assert.equal(next?.summaries.length, 1);
+	});
+
 	it("a pipeline run's summary and run record commit together, so its replay stops", async () => {
 		const link = await k.thingIn(k.pi, "A link", { url: "https://nonexistent.invalid/a" });
 		const { LinksStore } = await import("../store.ts");

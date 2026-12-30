@@ -88,12 +88,15 @@ function looksLikePdf(url: URL): boolean {
 	return url.pathname.toLowerCase().endsWith(".pdf");
 }
 
+/** A response body's byte limit, decided from its content type when the format is not known by the URL. */
+type BodyLimit = number | ((contentType: string) => number);
+
 /** A fetched byte body with its final content type, bounded and timed out. */
 async function getBytes(
 	url: string,
 	accept: string,
-	maxBytes: number,
-): Promise<{ readonly bytes: Uint8Array; readonly contentType: string; readonly finalUrl: string }> {
+	maxBytes: BodyLimit,
+): Promise<{ readonly bytes: Uint8Array; readonly contentType: string }> {
 	const controller = new AbortController();
 	const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 	try {
@@ -116,7 +119,7 @@ async function getBytes(
 		if (answered === undefined) throw new FetchFailure("Too many redirects.");
 		if (answered.status < 200 || answered.status >= 300)
 			throw new FetchFailure(`The site answered ${answered.status}.`);
-		return { bytes: answered.bytes, contentType: answered.headers["content-type"] ?? "", finalUrl: current };
+		return { bytes: answered.bytes, contentType: answered.headers["content-type"] ?? "" };
 	} catch (error) {
 		if (controller.signal.aborted) throw new FetchFailure("The site took too long to answer.");
 		if (error instanceof FetchFailure) throw error;
@@ -138,7 +141,7 @@ type Requested = {
  * address only after checking it is public, so a rebinding DNS server can't give validation a public
  * address and the connection a private one. The Host header and TLS SNI keep the hostname.
  */
-function requestBytes(url: string, accept: string, maxBytes: number, signal: AbortSignal): Promise<Requested> {
+function requestBytes(url: string, accept: string, maxBytes: BodyLimit, signal: AbortSignal): Promise<Requested> {
 	return new Promise((resolve, reject) => {
 		const parsed = parseHttpUrl(url);
 		const request = (parsed.protocol === "https:" ? httpsRequest : httpRequest)(
@@ -151,10 +154,11 @@ function requestBytes(url: string, accept: string, maxBytes: number, signal: Abo
 			},
 			(response) => {
 				const chunks: Uint8Array[] = [];
+				const limit = typeof maxBytes === "function" ? maxBytes(response.headers["content-type"] ?? "") : maxBytes;
 				let size = 0;
 				response.on("data", (chunk: Buffer) => {
 					size += chunk.byteLength;
-					if (size > maxBytes) {
+					if (size > limit) {
 						response.destroy(new FetchFailure("The content is too large to keep."));
 						return;
 					}
@@ -348,7 +352,7 @@ async function fetchWeb(url: string): Promise<Fetched> {
 	const { bytes, contentType } = await getBytes(
 		url,
 		"text/html,application/xhtml+xml,application/pdf,text/plain",
-		HTML_MAX_BYTES,
+		(contentType) => (contentType.includes("application/pdf") ? PDF_MAX_BYTES : HTML_MAX_BYTES),
 	);
 	if (contentType.includes("application/pdf") || looksLikePdf(parseHttpUrl(url))) return pdfText(bytes, url);
 	if (contentType.startsWith("text/plain")) {
