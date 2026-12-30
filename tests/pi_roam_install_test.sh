@@ -134,7 +134,7 @@ pass "a failing plugin sync is reported and the install goes on"
 
 # The installer takes one version for all of nibble's plugins, so all must be checked against that one.
 versions="$(git -C "$ROOT" ls-files 'roam-plugin/package.json' 'pi-roam/*package.json' | while read -r file; do
-    node -p 'require(process.argv[1]).devDependencies["@earendil-works/pi-roam"]' "$ROOT/$file"
+    jq -r '.devDependencies["@earendil-works/pi-roam"]' "$ROOT/$file"
 done)"
 [ "$(wc -l <<<"$versions")" -ge 3 ] || fail "not every plugin was looked at: $versions"
 [ "$(sort -u <<<"$versions" | wc -l)" = 1 ] || fail "the plugins are checked against different versions of Pi Roam: $versions"
