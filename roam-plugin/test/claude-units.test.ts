@@ -6,7 +6,7 @@ import { parseRoster, pasted, scriptArgs, startedId } from "../plugin/claude-cli
 import { DETAIL_MAX } from "../plugin/claude-contract.ts";
 import { finishedIn, historyOf } from "../plugin/claude-history.ts";
 import { type ClaudeEvent, eventsOf } from "../plugin/claude-log.ts";
-import { turnIn } from "../plugin/claude-mirror.ts";
+import { historyPause, turnIn } from "../plugin/claude-mirror.ts";
 import { beforeIn, isSame, PROMPT_MAX, toldOf, untypedIn } from "../plugin/claude-prompt.ts";
 import { askedOf, decisionOf } from "../plugin/claude-steps.ts";
 
@@ -147,4 +147,15 @@ it("follows turns, not the commands Claude Code runs for itself", () => {
 	assert.equal(turnIn(logged(prompt("/model"), prompt("go"), text), false)?.text, "go");
 	assert.equal(turnIn(logged(prompt("/model")), false), undefined);
 	assert.equal(turnIn(logged(prompt("go")), true)?.text, "go");
+});
+
+it("tries a history that doesn't go in for about half an hour, then lets the chat go on", () => {
+	const pauses = [];
+	for (let tries = 1; ; tries++) {
+		const pause = historyPause(tries);
+		if (pause === undefined) break;
+		pauses.push(pause);
+	}
+	const minutes = pauses.reduce((sum, one) => sum + one, 0) / 60_000;
+	assert.ok(pauses[0]! <= 1_000 && minutes > 20 && minutes < 60, String(minutes));
 });

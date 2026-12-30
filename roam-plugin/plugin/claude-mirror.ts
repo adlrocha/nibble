@@ -30,8 +30,11 @@ const NEW_MS = 15_000;
 /** How long a chat may take to be seen at work after its worker typed something. */
 const HOLD_MS = 20_000;
 
-/** The longest pause before a history that didn't go in is tried again. */
-const HISTORY_PAUSE_MS = 10 * 60 * 1000;
+/** How often a history that doesn't go in is tried, over about half an hour. */
+const HISTORY_TRIES = 12;
+/** The pause after the `tries`th failure; `undefined`: enough, and the chat goes on without what it lacks. */
+export const historyPause = (tries: number): number | undefined =>
+	tries < HISTORY_TRIES ? 1_000 * 2 ** (tries - 1) : undefined;
 
 type Call = Ctx<PiRoamPrincipal>;
 /** What each look needs, held once for all of them. */
@@ -57,8 +60,8 @@ export class ClaudeMirror {
 	readonly #held = new Map<WorkspaceId, number>();
 	readonly #typed = new Map<WorkspaceId, string>();
 	readonly #failed = new Set<string>();
-	/** Histories that didn't go in: when to try again, and the pause after that. */
-	readonly #pauses = new Map<string, { readonly until: number; readonly next: number }>();
+	/** Histories that didn't go in: how often, and until when they rest. */
+	readonly #pauses = new Map<string, { readonly tries: number; readonly until: number }>();
 
 	constructor(cli: ClaudeCli) {
 		this.#cli = cli;
@@ -163,16 +166,23 @@ export class ClaudeMirror {
 	/** Puts a new chat's history in, or what is missing of it. The chat stays the same: somebody may use it already. */
 	async #fill(link: ClaudeLink, store: Reference<typeof ClaudeStore>, ctx: Call): Promise<void> {
 		const { sessionId, workspace, through } = link;
-		const pause = this.#pauses.get(sessionId) ?? { until: 0, next: 1_000 };
-		if (Date.now() < pause.until) return;
-		this.#pauses.set(sessionId, {
-			until: Date.now() + pause.next,
-			next: Math.min(pause.next * 2, HISTORY_PAUSE_MS),
-		});
-		const events = await new ClaudeLog(sessionId).read();
-		const entries = historyOf(events.filter(({ to }) => to <= through));
-		// Done as well where somebody wrote in the chat first: older entries can't go in after that.
-		if (entries.length > 0) await this.#import(workspace, entries, ctx);
+		const before = this.#pauses.get(sessionId);
+		if (before !== undefined && Date.now() < before.until) return;
+		try {
+			const events = await new ClaudeLog(sessionId).read();
+			const entries = historyOf(events.filter(({ to }) => to <= through));
+			// Done as well where somebody wrote in the chat first: older entries can't go in after that.
+			if (entries.length > 0) await this.#import(workspace, entries, ctx);
+		} catch (error) {
+			const tries = (before?.tries ?? 0) + 1;
+			const pause = historyPause(tries);
+			if (pause !== undefined) {
+				this.#pauses.set(sessionId, { tries, until: Date.now() + pause });
+				throw error;
+			}
+			if (ctx.abortSignal?.aborted === true) throw error;
+			reportError(`nibble: Claude session ${sessionId} is shown without its whole history`, error, ctx);
+		}
 		this.#pauses.delete(sessionId);
 		// The chat may have gone on meanwhile, and its link with it.
 		const now = await store.of({ workspace }, ctx);

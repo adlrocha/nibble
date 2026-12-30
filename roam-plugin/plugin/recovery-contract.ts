@@ -69,7 +69,7 @@ export const NibbleCatalog = nibblePlugin.remote("catalog", {
 	},
 });
 
-const ImportedEntry = obj({
+export const ImportedEntry = obj({
 	sourceId: str(),
 	kind: oneOf("pi.user", "pi.assistant", "pi.tool-result", "pi.compaction", "nibble.sessions.context"),
 	model: opt(arr(unknown())),

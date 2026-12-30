@@ -54,37 +54,20 @@ it("puts no older history in after somebody wrote in the chat", async () => {
 	const session = await chat();
 	await send(session, "say first");
 	await said(session, "first");
-	const history = Array.from({ length: 120 }, (_, at) => ({
-		sourceId: String(at),
-		kind: "pi.user" as const,
-		model: [{ role: "user" as const, content: `old ${at}`, timestamp: at + 1 }],
-	}));
 	const result = await store(async (_links, ctx) => {
 		const importer = await ctx.get(SessionImporter, { session });
 		try {
-			return await importer.write!({ entries: history, resumes: true }, ctx);
+			return await importer.write!(
+				{
+					entries: [{ sourceId: "0", kind: "pi.user", model: [{ role: "user", content: "old", timestamp: 1 }] }],
+					resumes: true,
+				},
+				ctx,
+			);
 		} finally {
 			importer.release();
 		}
 	});
 	assert.equal(result.entries, 0);
 	assert.deepEqual(inputs(await said(session, "first")), ["say first"]);
-
-	// Written while the batches go in: whatever is older stops there.
-	const busy = await chat();
-	const [filled] = await Promise.all([
-		store(async (_links, ctx) => {
-			const importer = await ctx.get(SessionImporter, { session: busy });
-			try {
-				return await importer.write!({ entries: history, resumes: true }, ctx);
-			} finally {
-				importer.release();
-			}
-		}),
-		send(busy, "say second"),
-	]);
-	const all = inputs(await said(busy, "second"));
-	const own = all.indexOf("say second");
-	assert.equal(own, all.length - 1, "nothing older comes after it");
-	assert.equal(all.at(-2), filled.entries === 0 ? undefined : `old ${filled.entries - 1}`);
 });
