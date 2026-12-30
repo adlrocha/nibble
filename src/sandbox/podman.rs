@@ -685,7 +685,7 @@ impl PodmanSandbox {
     }
 }
 
-/// Hides the copies of Pi Roam's sessions (`roam-plugin/`) from a sandbox: they
+/// Hides the copies of Pi Roam's sessions (`pi-roam/nibble-sessions/`) from a sandbox: they
 /// are of every repo on the host, and `~/.nibble` is mounted into all sandboxes.
 /// The folder is made first, so that Podman doesn't make it as another user and
 /// copies that start later are hidden too.

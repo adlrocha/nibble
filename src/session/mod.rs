@@ -637,7 +637,7 @@ struct PiSessionHeader {
 
 /// Agents whose transcripts use pi's session layout and JSONL schema, with
 /// the directory each keeps them in: pi, omp (oh-my-pi, a fork of pi), and
-/// Pi Roam, whose sessions nibble's plugin (`roam-plugin/`) copies there.
+/// Pi Roam, whose sessions nibble's plugin (`pi-roam/nibble-sessions/`) copies there.
 pub fn pi_format_roots(home: &Path) -> [(&'static str, PathBuf); 3] {
     [
         ("pi", home.join(".pi/agent/sessions")),

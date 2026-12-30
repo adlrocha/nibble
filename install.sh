@@ -502,7 +502,9 @@ install_roam_plugin() {
         warn "Skipping Pi Roam and its nibble plugins (NIBBLE_SKIP_PI_ROAM=1)"
         return 0
     }
-    local roam version node_ok
+    local roam version installed node_ok
+    # The version nibble's plugins are tested with.
+    version="$(jq -r '.devDependencies["@earendil-works/pi-roam"]' "$REPO_DIR/pi-roam/nibble-sessions/package.json")"
     roam="$(command -v pi-roam 2>/dev/null || true)"
     if [ -z "$roam" ]; then
         if ! command -v node &>/dev/null || ! command -v npm &>/dev/null; then
@@ -514,13 +516,23 @@ install_roam_plugin() {
             warn "Pi Roam needs Node 26.15.1+; upgrade Node, then rerun nibble's installer"
             return 0
         fi
-        version="$(node -p 'require(process.argv[1]).devDependencies["@earendil-works/pi-roam"]' "$REPO_DIR/roam-plugin/package.json")"
         if npm install -g --prefix "$HOME/.local" "@earendil-works/pi-roam@$version"; then
             roam="$HOME/.local/bin/pi-roam"
             ok "pi roam: @earendil-works/pi-roam@$version → ~/.local/"
         else
             warn "Could not install Pi Roam; run: npm install -g --prefix ~/.local @earendil-works/pi-roam@$version"
             return 0
+        fi
+    else
+        installed="$("$roam" --version 2>/dev/null || true)"
+        # Not `sort -V`, which macOS may lack.
+        if [ -n "$installed" ] && awk -v a="$installed" -v b="$version" 'BEGIN {
+            split(a, x, /[.-]/); split(b, y, /[.-]/)
+            for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 < y[i] + 0)
+            exit 1
+        }'; then
+            warn "Pi Roam $installed is older than the $version nibble's plugins need; upgrade it, then run: pi-roam restart"
+            warn "  npm install -g --prefix ~/.local @earendil-works/pi-roam@$version"
         fi
     fi
     # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. uninstall.sh has the same rule.
@@ -558,8 +570,8 @@ install_roam_plugin() {
         warn "Could not clear Pi Roam's staging folders; the previous install was left alone"
         return 0
     fi
-    if ! cp -r "$REPO_DIR/roam-plugin/plugin" "$staged" \
-        || ! cp "$REPO_DIR/roam-plugin/package.json" "$REPO_DIR/roam-plugin/package-lock.json" "$staged/" \
+    if ! cp -r "$REPO_DIR/pi-roam/nibble-sessions/plugin" "$staged" \
+        || ! cp "$REPO_DIR/pi-roam/nibble-sessions/package.json" "$REPO_DIR/pi-roam/nibble-sessions/package-lock.json" "$staged/" \
         || ! npm install --omit=dev --legacy-peer-deps --ignore-scripts --no-audit --no-fund --prefix "$staged"; then
         rm -rf "$staged" || warn "Could not clear $staged"
         warn "Could not stage the Pi Roam plugin and its dependencies; the previous install was left alone"
@@ -587,10 +599,11 @@ install_roam_plugin() {
     rm -rf "$previous" || warn "Pi Roam was upgraded, but its old copy remains at $previous"
     rm -rf "$replaced" || warn "Pi Roam was upgraded, but its pre-upgrade copy remains at $replaced"
     ok "pi roam plugin: nibble-sessions → $config_dir/plugins/"
-    # Additional nibble plugins keep their development package outside the installed plugin folder.
+    # The other plugins need no staging, and keep their development package outside the installed folder.
     for plugin_src in "$REPO_DIR"/pi-roam/*/plugin; do
         [ -f "$plugin_src/plugin.json" ] || continue
         plugin_name="$(basename "$(dirname "$plugin_src")")"
+        [ "$plugin_name" != nibble-sessions ] || continue
         plugin="$config_dir/plugins/$plugin_name"
         if rm -rf "$plugin" && cp -r "$plugin_src" "$plugin"; then
             ok "pi roam plugin: $plugin_name → $config_dir/plugins/"

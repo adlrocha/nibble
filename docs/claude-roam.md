@@ -92,6 +92,6 @@ Claude may run here.
 ## Tests
 
 `cargo build --bin nibble` in the repository, then
-`npm run check && npm test && npm run test:page` in `roam-plugin/`. They use a
+`npm run check && npm test && npm run test:page` in `pi-roam/nibble-sessions/`. They use a
 throwaway Pi and a stand-in `claude` (`test/fake-claude.mjs`), so they never
 touch real sessions or spend tokens.

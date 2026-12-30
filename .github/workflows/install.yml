@@ -62,7 +62,7 @@ jobs:
           node-version: '26.15.1'
 
       - name: Pi Roam plugin checks and tests
-        working-directory: roam-plugin
+        working-directory: pi-roam/nibble-sessions
         run: |
           cargo build --manifest-path "$GITHUB_WORKSPACE/Cargo.toml" --bin nibble
           npm ci --ignore-scripts
@@ -113,7 +113,7 @@ jobs:
               install.sh uninstall.sh scripts \
               src/main.rs src/cli src/sandbox src/sandbox_instructions \
               Cargo.toml Cargo.lock build.rs .cargo rust-toolchain rust-toolchain.toml \
-              roam-plugin/package.json roam-plugin/package-lock.json \
+              pi-roam/nibble-sessions/package.json pi-roam/nibble-sessions/package-lock.json 'pi-roam/*/plugin/plugin.json' \
               .github/workflows/install.yml && installer=false
           fi
           echo "installer=$installer" | tee -a "$GITHUB_OUTPUT"
@@ -126,14 +126,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '26.15.1'
+
       # The one-command install (`curl … | bash`), fetching this commit: it
       # clones into ~/.local/share/nibble/src and runs that checkout's
       # install.sh, so the whole installer runs too.
       - name: Run install.sh through a pipe
         run: |
           git branch --force ci-head HEAD
-          NIBBLE_SKIP_PI_ROAM=1 NIBBLE_REPO_URL="file://$GITHUB_WORKSPACE" NIBBLE_REF=ci-head bash -s <install.sh
+          NIBBLE_REPO_URL="file://$GITHUB_WORKSPACE" NIBBLE_REF=ci-head bash -s <install.sh
           test -d ~/.local/share/nibble/src/.git
+
+      - name: Pi Roam runs with every nibble plugin on
+        run: |
+          plugins=$(~/.local/bin/pi-roam plugin list)
+          echo "$plugins"
+          for manifest in pi-roam/*/plugin/plugin.json; do
+            name=$(jq -r .name "$manifest")
+            grep -E "^yours +$name +on " <<<"$plugins"
+          done
+          ~/.local/bin/pi-roam stop
 
       - name: Smoke-test the installed binary
         env:

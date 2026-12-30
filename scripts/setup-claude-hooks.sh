@@ -82,7 +82,7 @@ POSTTOOLFAIL_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE
 PERMISSIONREQ_CMD="$HOOK_PRELUDE"'if [ -n "$TID" ]; then export NIBBLE_AGENT_TYPE=claude; MSG="Permission required"; if command -v jq >/dev/null 2>&1; then TOOL=$(printf "%s" "$INPUT" | jq -r ".tool_name // empty"); [ -n "$TOOL" ] && MSG="Permission required: $TOOL"; fi; case "$TOOL" in AskUserQuestion|ExitPlanMode) ;; *) nibble report status "$TID" blocked --message "$MSG" --by "$BY" || true ;; esac; fi'
 
 # PermissionRequest (second hook) — asks in Pi Roam too. The Claude plugin
-# (roam-plugin) makes the folder; without it (no Pi Roam, a sandbox) the hook
+# (pi-roam/nibble-sessions) makes the folder; without it (no Pi Roam, a sandbox) the hook
 # does nothing. It leaves what Claude asks in the folder and waits for an
 # answer. Claude's own dialog stays open meanwhile, and the first answer
 # counts. Only sessions a person sits at or Pi shows ask (entrypoint `cli`):

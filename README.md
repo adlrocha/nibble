@@ -101,7 +101,7 @@ What it aims for:
 - Linux (tested on Arch Linux; macOS works for non-sandbox mode)
 - `npm`, for nibble's Pi Roam plugin; also Node 26.15.1+ on a machine that does not have Pi Roam yet
 
-Podman is installed automatically by `install.sh` if not present. Pi Roam is installed at the version tested by `roam-plugin/package.json` when it is absent; an existing installation is left alone.
+Podman is installed automatically by `install.sh` if not present. Pi Roam is installed at the version tested by `pi-roam/nibble-sessions/package.json` when it is absent; an existing installation is left alone, with a warning when it is older.
 
 ### Install
 
@@ -676,7 +676,7 @@ tests/install_test.sh    # install.sh / uninstall.sh end-to-end (no real install
 tests/claude_hooks_test.sh  # Claude Code hooks report the right status (needs jq)
 tests/browser_test.sh    # browser CDP script and PAGE_TEXT_JS fixture (needs node)
 pytest -q tests/skills_sync_test.py  # skill sync and PR tests
-(cargo build --bin nibble && cd roam-plugin && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Pi Roam sessions and Claude Code chats (Node 26.15.1+)
+(cargo build --bin nibble && cd pi-roam/nibble-sessions && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Pi Roam sessions and Claude Code chats (Node 26.15.1+)
 (cd pi-roam/chat-unread && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Chat unread plugin
 (cd pi-roam/link-inbox && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Link inbox plugin
 (cd pi-roam/quick-archive && npm ci --ignore-scripts && npm run check && npm test && npm run test:page)  # Quick archive plugin

@@ -248,6 +248,7 @@ cat >"$WORK/roam-bin/pi-roam" <<'STUB'
 echo "$1" >>"$ROAM_LOG"
 if [ "$1" = apply ] && [ "${ROAM_APPLY:-}" = fail ]; then exit 1; fi
 if [ "$1" = status ] && [ "${ROAM_STATUS:-}" = fail ]; then exit 1; fi
+if [ "$1" = --version ]; then echo "${ROAM_VERSION:-}"; fi
 exit 0
 STUB
 cat >"$WORK/roam-bin/uname" <<'STUB'
@@ -275,6 +276,7 @@ RHOME="$WORK/roam-home"
 : >"$WORK/roam.log"
 out=$(roam install_roam_plugin "$RHOME") || fail "roam install: $out"
 [ -f "$RHOME/.config/pi/plugins/nibble-sessions/plugin.json" ] || fail "the Pi Roam sessions plugin was not installed: $out"
+[ -f "$RHOME/.config/pi/plugins/nibble-sessions/package-lock.json" ] || fail "the plugin loop replaced the staged sessions plugin: $out"
 [ -f "$RHOME/.config/pi/plugins/chat-unread/plugin.json" ] || fail "the Pi Roam unread plugin was not installed: $out"
 [ ! -e "$RHOME/.config/pi/plugins/chat-unread/node_modules" ] || fail "the unread plugin's development dependencies were installed"
 [ "$(readlink "$RHOME/.config/pi/skills")" = "$RHOME/.nibble/skills" ] || fail "Pi Roam's skills link: $out"
@@ -326,6 +328,28 @@ mkdir -p "$WORK/roam-ro/.config" && touch "$WORK/roam-ro/.config/pi"
 out=$(roam install_roam_plugin "$WORK/roam-ro") || fail "an unwritable config folder aborted the install: $out"
 { grep -q '^warn: Could not install the Pi Roam plugin' <<<"$out" && grep -q '^finished$' <<<"$out"; } || fail "unwritable config: $out"
 pass "a Pi Roam config folder that can't be written is reported and the install goes on"
+
+# An older Pi Roam is named with its upgrade; the tested version and a newer one are not.
+tested="$(node -p 'require(process.argv[1]).devDependencies["@earendil-works/pi-roam"]' "$ROOT/pi-roam/nibble-sessions/package.json")"
+out=$(ROAM_VERSION=1.9.0 roam install_roam_plugin "$WORK/roam-old") || fail "an older Pi Roam: $out"
+grep -qF "warn: Pi Roam 1.9.0 is older than the $tested nibble's plugins need" <<<"$out" || fail "an older Pi Roam was not reported: $out"
+# macOS's sort may not know -V.
+mkdir -p "$WORK/roam-mac-bin"
+cat >"$WORK/roam-mac-bin/sort" <<'STUB'
+#!/bin/sh
+echo "sort: invalid option $*" >&2
+exit 2
+STUB
+chmod +x "$WORK/roam-mac-bin/sort"
+out=$(UNAME=Darwin ROAM_VERSION=1.9.0 ROAM_PATH="$WORK/roam-mac-bin:$WORK/roam-bin:$PATH" \
+    roam install_roam_plugin "$WORK/roam-old-mac") || fail "an older Pi Roam on macOS: $out"
+grep -qF "warn: Pi Roam 1.9.0 is older than" <<<"$out" || fail "an older Pi Roam was not reported on macOS: $out"
+grep -qF "@earendil-works/pi-roam@$tested" <<<"$out" || fail "an older Pi Roam's upgrade was not named: $out"
+for current in "$tested" 99.0.0; do
+    out=$(ROAM_VERSION="$current" roam install_roam_plugin "$WORK/roam-current") || fail "Pi Roam $current: $out"
+    ! grep -q 'is older than' <<<"$out" || fail "Pi Roam $current was called old: $out"
+done
+pass "an older Pi Roam is reported with the command that upgrades it"
 
 # A stopped Pi starts after the plugin lands, and an explicit opt-out leaves it alone.
 RHOME="$WORK/roam-start"
@@ -383,7 +407,7 @@ out=$(ROAM_NPM=fail roam install_roam_plugin "$RHOME") || fail "a dependency fai
 mkdir -p "$WORK/roam-no-npm"
 ln -s "$WORK/roam-bin/pi-roam" "$WORK/roam-no-npm/pi-roam"
 ln -s "$WORK/roam-bin/uname" "$WORK/roam-no-npm/uname"
-for tool in bash cp rm mkdir mv node; do ln -s "$(command -v "$tool")" "$WORK/roam-no-npm/$tool"; done
+for tool in bash cp rm mkdir mv node jq; do ln -s "$(command -v "$tool")" "$WORK/roam-no-npm/$tool"; done
 out=$(ROAM_PATH="$WORK/roam-no-npm" roam install_roam_plugin "$RHOME") || fail "missing npm aborted the install: $out"
 [ "$(cat "$RHOME/.config/pi/plugins/nibble-sessions/keep-me")" = working ] || fail "missing npm replaced the working plugin"
 pass "failed or missing npm leaves the previous Pi Roam plugin working"
