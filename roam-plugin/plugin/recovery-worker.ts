@@ -43,8 +43,11 @@ export function serveSessionImporter(host: FacetHost<PiRoamPrincipal>): void {
 							return kind === same?.kind && isDeepStrictEqual(model ?? [], same.model ?? []);
 						});
 						const done = existing.items.length;
-						if (done > 0 && !(resumes === true && isStart))
+						const wentOn = { entries: 0, warnings: ["The session went on before all of its history was in."] };
+						if (!isStart && resumes === true) return wentOn;
+						if (done > 0 && resumes !== true)
 							throw invalid("args", "nibble: native recovery requires an empty Pi Roam session");
+						let last = existing.items.at(-1)?.id;
 						const ids = new Map<string, EntryId>(existing.items.map(({ id }, at) => [entries[at]!.sourceId, id]));
 						const warnings: string[] = [];
 						let count = 0;
@@ -52,7 +55,9 @@ export function serveSessionImporter(host: FacetHost<PiRoamPrincipal>): void {
 						// these values; a direct session caller can affect only its own transcript and can read no host path.
 						for (let start = done; start < entries.length; start += BATCH) {
 							const batch = entries.slice(start, start + BATCH);
-							await open.durable.commit(async (tx) => {
+							const isIn = await open.durable.commit(async (tx) => {
+								// Somebody wrote in the session meanwhile: what is older can't go in after that.
+								if ((await tx.latestEntryId(ROOT_CONVERSATION_ID)) !== last) return false;
 								for (const imported of batch) {
 									let head: EntryId | "self" | undefined;
 									if (imported.kind === "pi.compaction") {
@@ -89,9 +94,14 @@ export function serveSessionImporter(host: FacetHost<PiRoamPrincipal>): void {
 									};
 									const appended = await tx.appendEntry(ROOT_CONVERSATION_ID, draft);
 									ids.set(imported.sourceId, appended.id);
+									last = appended.id;
 									count += 1;
 								}
+								return true;
 							}, ctx);
+							if (isIn) continue;
+							if (resumes === true) return { ...wentOn, entries: count };
+							throw invalid("args", "nibble: somebody wrote in the session while its history went in");
 						}
 						return { entries: count, warnings };
 					} finally {

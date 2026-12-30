@@ -7,7 +7,7 @@ import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { historyOf } from "../plugin/claude-history.ts";
 import { ClaudeLog } from "../plugin/claude-log.ts";
 import { SessionImporter } from "../plugin/recovery-contract.ts";
-import { answers, chat, chats, eventually, home, inputs, native, natives, said, store } from "./claude-pi.ts";
+import { answers, chat, chats, eventually, home, inputs, native, natives, said, send, store } from "./claude-pi.ts";
 
 const linked = () => store(async (links, ctx) => (await links.list({}, ctx)).map((link) => ({ ...link })));
 
@@ -48,4 +48,43 @@ it("puts the rest of a chat's history in where that stopped halfway", async () =
 	assert.deepEqual(inputs(view), ["run ls"]);
 	assert.equal(answers(view).filter((one) => one === "Ran ls").length, 1);
 	assert.equal((await linked())[0]!.workspace, workspace, "it is still the same chat");
+});
+
+it("puts no older history in after somebody wrote in the chat", async () => {
+	const session = await chat();
+	await send(session, "say first");
+	await said(session, "first");
+	const history = Array.from({ length: 120 }, (_, at) => ({
+		sourceId: String(at),
+		kind: "pi.user" as const,
+		model: [{ role: "user" as const, content: `old ${at}`, timestamp: at + 1 }],
+	}));
+	const result = await store(async (_links, ctx) => {
+		const importer = await ctx.get(SessionImporter, { session });
+		try {
+			return await importer.write!({ entries: history, resumes: true }, ctx);
+		} finally {
+			importer.release();
+		}
+	});
+	assert.equal(result.entries, 0);
+	assert.deepEqual(inputs(await said(session, "first")), ["say first"]);
+
+	// Written while the batches go in: whatever is older stops there.
+	const busy = await chat();
+	const [filled] = await Promise.all([
+		store(async (_links, ctx) => {
+			const importer = await ctx.get(SessionImporter, { session: busy });
+			try {
+				return await importer.write!({ entries: history, resumes: true }, ctx);
+			} finally {
+				importer.release();
+			}
+		}),
+		send(busy, "say second"),
+	]);
+	const all = inputs(await said(busy, "second"));
+	const own = all.indexOf("say second");
+	assert.equal(own, all.length - 1, "nothing older comes after it");
+	assert.equal(all.at(-2), filled.entries === 0 ? undefined : `old ${filled.entries - 1}`);
 });
