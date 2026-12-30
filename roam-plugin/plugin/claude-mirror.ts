@@ -71,6 +71,7 @@ export class ClaudeMirror {
 	/** One look at all of Claude's sessions; one that fails doesn't hold up the others. */
 	async look(services: Services, provider: ProviderId, mirrors: boolean, ctx: Call): Promise<void> {
 		const { things, store } = services;
+		// The roster first: a session started from Pi since has its link by now, and isn't taken for a new one.
 		const roster = await this.#cli.list();
 		const links = await store.list({}, ctx);
 		const present = new Set(

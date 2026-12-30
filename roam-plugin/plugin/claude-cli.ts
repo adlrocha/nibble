@@ -15,6 +15,9 @@ const ATTACH_MS = 15_000;
 const SETTLE_MS = 400;
 /** Linux takes no single argument over 128 KiB. */
 export const ARGUMENT_MAX = 120_000;
+/** No terminal somebody works in wraps earlier than this. */
+const ROW = 40;
+const CLEARING_MAX = 60;
 const PASTE_READY = "\u001b[?2004h";
 
 /** A row of `claude agents --json --all`. */
@@ -93,8 +96,14 @@ export function pasted(text: string): string {
 	return `\u001b[200~${plain}\u001b[201~`;
 }
 
-/** Takes `draft` out of Claude's input again: each line's words, then its break. */
-const clearing = (draft: string): string => "\u0015".repeat(Math.min(2 * draft.split("\n").length + 1, 400));
+/**
+ * Takes `draft` out of Claude's input again: Ctrl-U clears one row as the terminal wraps it, then its break. Claude shows
+ * a long paste as one placeholder, which one key clears, and takes hundreds of keys at once for no key at all.
+ */
+export const clearing = (draft: string): string => {
+	const keys = draft.split("\n").reduce((sum, row) => sum + 2 * (1 + Math.ceil(row.length / ROW)), 1);
+	return "\u0015".repeat(Math.min(keys, CLEARING_MAX));
+};
 
 /** Whether a message was sent, and what is left of it in Claude's input otherwise. */
 export type Said = { readonly isSent: boolean; readonly draft: string };

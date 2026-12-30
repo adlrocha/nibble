@@ -275,6 +275,12 @@ class Engine {
 			signal?.throwIfAborted();
 			await this.#stops.get(conversation);
 			const turn = await this.#open(conversation, model, messages, options?.reasoning, settings);
+			if (signal?.aborted === true) {
+				// Stopped while Claude was given the message: that Stop may have found nothing to stop yet.
+				await this.#stops.get(conversation);
+				turn.isRunning = true;
+				await this.interrupt(conversation);
+			}
 			await this.#follow(conversation, turn, out, signal);
 		} finally {
 			signal?.removeEventListener("abort", abort);
