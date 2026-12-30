@@ -1,7 +1,7 @@
 name: Install
 
-# Runs the tests on every pull request, and install.sh end to end where a change
-# can break it, and always on main. macOS is not covered: GitHub often had no
+# Runs the tests on every pull request, and install.sh end to end where one
+# changes the files listed in the changes job, and always on main. macOS is not covered: GitHub often had no
 # Mac to run it on, which held up every merge.
 
 on:
@@ -53,7 +53,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # The tests job saves it.
+          # The tests job saves it, on main.
           save-if: false
           shared-key: debug
 
@@ -92,8 +92,12 @@ jobs:
         run: |
           installer=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            changed=$(git diff --name-only HEAD^1 HEAD)
-            grep -qE '^(install\.sh|uninstall\.sh|scripts/|src/sandbox|Cargo\.(toml|lock)$|build\.rs$|\.cargo/|rust-toolchain|roam-plugin/package(-lock)?\.json$|\.github/workflows/install\.yml$)' <<<"$changed" || installer=false
+            git diff --quiet HEAD^1 HEAD -- \
+              install.sh uninstall.sh scripts \
+              src/main.rs src/cli src/sandbox src/sandbox_instructions \
+              Cargo.toml Cargo.lock build.rs .cargo rust-toolchain rust-toolchain.toml \
+              roam-plugin/package.json roam-plugin/package-lock.json \
+              .github/workflows/install.yml && installer=false
           fi
           echo "installer=$installer" | tee -a "$GITHUB_OUTPUT"
 
