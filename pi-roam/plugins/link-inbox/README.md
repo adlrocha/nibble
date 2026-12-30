@@ -16,7 +16,7 @@ Replaces emailing links to yourself.
 - **Fetching**: X/Twitter posts through the public FxTwitter API (text, author, quoted post, community note); web
   pages as readable text; PDFs with `pdftotext` (must be installed). A protected post FxTwitter cannot read falls
   back to your logged-in nibble Chromium (`~/.local/bin/browser`, read-only), installed with `./install.sh --browser`.
-  Fetch full thread appears when FxTwitter reports a reply chain and reads it through that browser.
+  Fetch full thread appears on every X post read that way, and reads its replies through that browser.
 - **Summaries**: automatic after each save. Every summary records its model and prompt version; Re-summarize adds
   another beside it so you can compare models or prompt changes. One summary can be marked the default.
 - **Settings** (the seeded `Link inbox` settings thing): which model summarizes and answers (none: your Session

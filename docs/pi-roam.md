@@ -9,7 +9,7 @@ The installer:
 1. installs the `pi-roam` CLI with npm if it is missing (Node 26.15.1+ is required),
 2. warns if `pdftotext` (poppler) is missing — PDF links need it,
 3. syncs each `pi-roam/plugins/<name>/` into `${XDG_CONFIG_HOME:-~/.config}/pi/plugins/<name>/` on Linux
-   (`~/.config/pi/plugins/<name>/` on macOS), using sources only: no `node_modules`, no test tooling, no
+   (`~/.config/pi/plugins/<name>/` on macOS), using sources only: no `node_modules`, no
    build output; files deleted upstream are deleted here too,
 4. checks `pi-roam status` and runs `pi-roam apply` when a Pi is running, so the plugins load without a
    restart; an apply failure is reported rather than mistaken for no running Pi.
@@ -34,7 +34,7 @@ link so you can dig deeper.
   note), web pages as readable text, PDFs with `pdftotext`. If FxTwitter cannot read a protected post,
   the fetch falls back to your logged-in nibble Chromium. This needs the browser integration installed
   with `./install.sh --browser` (which provides `~/.local/bin/browser`) and X signed in. **Fetch full thread**
-  appears when FxTwitter says a post has a reply chain and reads it through that browser.
+  appears on every X post read through FxTwitter, and reads its replies through that browser.
 - Settings (Global → Link inbox settings): which model summarizes and answers (none: your Session
   defaults' model), and the summary prompt.
 - Agent tools (`adlrocha__link_inbox__link`): read, save, summarize, ask and archive on links a session's

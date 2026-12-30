@@ -192,7 +192,7 @@ export function piConfigHome(
 	return platform === "darwin" ? join(home, ".config") : (env.XDG_CONFIG_HOME ?? join(home, ".config"));
 }
 
-/** Every `models.json` of this machine's Pis (usually one), merged deterministically by provider entry key. */
+/** Every `models.json` of this machine's Pis (usually one), by provider entry key; a key that two of them have is refused. */
 export async function fileProviders(): Promise<Readonly<Record<string, FileProvider>>> {
 	const dir = join(piConfigHome(), "pi", "server");
 	const out: Record<string, FileProvider> = {};

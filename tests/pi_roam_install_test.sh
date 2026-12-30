@@ -119,4 +119,16 @@ ROAM_LINE="$(grep -n '^install_roam_plugin$' "$ROOT/install.sh" | head -1 | cut 
 [ "$CLI_LINE" -lt "$ROAM_LINE" ] || fail "install_roam_plugin runs before the CLI install"
 pass "the CLI install precedes nibble-sessions and skills setup"
 
+# A failing sync doesn't take the rest of nibble's install with it.
+mkdir -p "$WORK/broken/scripts"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/broken/scripts/install-pi-roam.sh"
+chmod +x "$WORK/broken/scripts/install-pi-roam.sh"
+out="$(REPO_DIR="$WORK/broken" RUN_PI_ROAM=true bash -euo pipefail -c "
+    step() { echo \"step: \$*\"; }; ok() { echo \"ok: \$*\"; }; warn() { echo \"warn: \$*\"; }
+    $(sed -n '/^if \[ "$RUN_PI_ROAM" = true \]; then$/,/^fi$/p' "$ROOT/install.sh")
+    echo went on")" || fail "a failing plugin sync stopped the install"
+grep -q '^warn: The Pi Roam plugins were not installed' <<<"$out" || fail "a failing plugin sync was not reported: $out"
+grep -q '^went on$' <<<"$out" || fail "the install did not go on: $out"
+pass "a failing plugin sync is reported and the install goes on"
+
 echo "PASS ($PASSED)"

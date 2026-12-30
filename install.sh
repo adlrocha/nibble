@@ -498,7 +498,8 @@ fi
 [ "${NIBBLE_SKIP_PI_ROAM:-0}" != 1 ] || RUN_PI_ROAM=false
 if [ "$RUN_PI_ROAM" = true ]; then
     step "Setting up Pi Roam and its plugins"
-    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR"
+    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR" \
+        || warn "The Pi Roam plugins were not installed; run scripts/install-pi-roam.sh to try again"
 else
     # install_roam_plugin installs a missing Pi Roam as well.
     NIBBLE_SKIP_PI_ROAM=1

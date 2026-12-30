@@ -38,7 +38,7 @@ NODE_MINOR="${NODE_MINOR:-0}"
 NODE_PATCH="${NODE_PATCH:-0}"
 if [ "$NODE_MAJOR" -lt 26 ] || { [ "$NODE_MAJOR" -eq 26 ] && [ "$NODE_MINOR" -lt 15 ]; } || \
     { [ "$NODE_MAJOR" -eq 26 ] && [ "$NODE_MINOR" -eq 15 ] && [ "$NODE_PATCH" -lt 1 ]; }; then
-    warn "Node $NODE_VERSION found; Pi Roam plugins need Node 26.15.1 or newer (nibble installs Node via mise)."
+    warn "Node $NODE_VERSION found; Pi Roam plugins need Node 26.15.1 or newer."
 fi
 
 # ── 1. The CLI ───────────────────────────────────────────────────────────────

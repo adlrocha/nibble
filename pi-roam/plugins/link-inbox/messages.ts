@@ -58,7 +58,6 @@ export const messages = linkInboxPlugin.messages({
 		promptLabel: "Summary prompt",
 		saveSettings: "Save settings",
 		noModel: "No model is set: pick one here, or set a model in your Session defaults.",
-		sourceTooLarge: "The source text is too large.",
 		missingContent: "Fetch this link's content before summarizing or asking.",
 	},
 });
