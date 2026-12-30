@@ -119,7 +119,7 @@ impl Setup {
             env: BTreeMap::from(
                 [
                     ("PATH", "/bin"),
-                    (KEY_NAME, "key"),
+                    (OPENCODE_KEY_NAME, "key"),
                     ("AWS_SECRET_ACCESS_KEY", "other"),
                 ]
                 .map(|(name, value)| (name.to_string(), value.to_string())),
@@ -328,7 +328,7 @@ fn a_commit_made_meanwhile_fails_the_check() {
 
 #[test]
 fn the_review_sees_the_commit_and_only_its_own_credentials() {
-    let config = format!("[check]\nreview_model = \"p/first\"\n{STEPS}")
+    let config = format!("[check]\nreview_model = \"opencode-go/first\"\n{STEPS}")
         .replace("echo linted", "echo scribble > a.txt");
     let setup = Setup::new(&config, &[Ok("lgtm")]);
     fs::write(setup.home.path().join("body.md"), "Why").unwrap();
@@ -353,7 +353,7 @@ fn the_review_sees_the_commit_and_only_its_own_credentials() {
     let Env::Only(seen) = &call.env else {
         panic!("the reviewer inherits nothing")
     };
-    assert_eq!(seen["REVIEW_MODEL"], "p/first");
+    assert_eq!(seen["REVIEW_MODEL"], "opencode-go/first");
     assert_eq!(seen["GH_TOKEN"], "gh_token");
     assert!(!seen.contains_key("AWS_SECRET_ACCESS_KEY"));
     assert!(seen["HOME"].contains("nibble-check-home-"), "{seen:?}");
@@ -387,7 +387,7 @@ fn a_branch_that_changes_the_steps_says_so() {
 #[test]
 fn the_fallback_model_is_tried_once() {
     let config = format!(
-        "[check]\nreview_model = \"p/first\"\nreview_fallback_model = \"p/second\"\n{STEPS}"
+        "[check]\nreview_model = \"opencode-go/first\"\nreview_fallback_model = \"opencode-go/second\"\n{STEPS}"
     );
     let setup = Setup::new(&config, &[Err("overloaded"), Ok("lgtm")]);
     assert_eq!(setup.run().unwrap().0, DONE);
@@ -399,7 +399,7 @@ fn the_fallback_model_is_tried_once() {
             Env::Inherit(_) => panic!("the reviewer inherits nothing"),
         })
         .collect();
-    assert_eq!(models, ["p/first", "p/second"]);
+    assert_eq!(models, ["opencode-go/first", "opencode-go/second"]);
 
     let setup = Setup::new(&config, &[Err("overloaded"), Err("down")]);
     let (code, _, report) = setup.run().unwrap();
@@ -411,8 +411,54 @@ fn the_fallback_model_is_tried_once() {
 }
 
 #[test]
+fn this_machine_can_name_its_own_models_and_each_gets_only_its_key() {
+    let config = format!("[check]\nreview_model = \"opencode-go/first\"\n{STEPS}");
+    let mut setup = Setup::new(&config, &[Err("overloaded"), Ok("lgtm")]);
+    for (name, value) in [
+        (MODELS_NAME, "deepseek/none, zai/glm, kimi-coding/k3"),
+        ("ZAI_API_KEY", "zai key"),
+        ("KIMI_API_KEY", "kimi key"),
+    ] {
+        setup.env.insert(name.to_string(), value.to_string());
+    }
+    assert_eq!(setup.run().unwrap().0, DONE);
+    // The first model has no key here, so the next one is asked.
+    let expected = [
+        ("zai/glm", "ZAI_API_KEY", "zai key"),
+        ("kimi-coding/k3", "KIMI_API_KEY", "kimi key"),
+    ];
+    let calls = setup.reviewed();
+    assert_eq!(calls.len(), expected.len());
+    for (call, (model, name, key)) in calls.iter().zip(expected) {
+        let Env::Only(seen) = &call.env else {
+            panic!("the reviewer inherits nothing")
+        };
+        assert_eq!(seen["REVIEW_MODEL"], model);
+        assert_eq!(seen["API_KEY_ENV"], name);
+        let keys: Vec<_> = seen
+            .iter()
+            .filter(|(name, _)| name.ends_with("_API_KEY"))
+            .collect();
+        assert_eq!(keys, [(&name.to_string(), &key.to_string())]);
+    }
+}
+
+#[test]
+fn keys_are_read_under_the_names_pi_uses() {
+    for (model, name) in [
+        ("opencode-go/m", "OPENCODE_API_KEY"),
+        ("google/m", "GEMINI_API_KEY"),
+        ("moonshotai-cn/m", "MOONSHOT_API_KEY"),
+        ("vercel-ai-gateway/zai/m", "AI_GATEWAY_API_KEY"),
+        ("qwen-token-plan/m", "QWEN_TOKEN_PLAN_API_KEY"),
+    ] {
+        assert_eq!(key_name(model), name);
+    }
+}
+
+#[test]
 fn finished_lanes_survive_into_the_next_attempt_and_the_next_run() {
-    let config = format!("[check]\nreview_fallback_model = \"p/second\"\n{STEPS}");
+    let config = format!("[check]\nreview_fallback_model = \"opencode-go/second\"\n{STEPS}");
     let setup = Setup::new(&config, &[Err("overloaded"), Err("down"), Ok("lgtm")]);
     setup.run().unwrap();
     let kept = setup.work().join(".git/nibble/check-lanes/lane.json");
@@ -439,7 +485,7 @@ fn finished_lanes_survive_into_the_next_attempt_and_the_next_run() {
 fn a_review_that_cannot_run_fails_the_check_and_says_why() {
     let old = Setup::new(STEPS, &[Err("review_runner: unknown option '--local'")]);
     let mut keyless = Setup::new(STEPS, &[]);
-    keyless.env.remove(KEY_NAME);
+    keyless.env.remove(OPENCODE_KEY_NAME);
     let unknown = Setup::new(STEPS, &[Ok("maybe")]);
     for (setup, message) in [
         (old, "nibble sdlc install"),
