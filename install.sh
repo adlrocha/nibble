@@ -172,11 +172,13 @@ cd "$REPO_DIR"
 # ── Parse flags ───────────────────────────────────────────────────────────────
 RUN_BROWSER=false
 REBUILD_IMAGE=false
+RUN_PI_ROAM=true
 RECOVER_ZIP=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --browser)    RUN_BROWSER=true; shift ;;
+        --no-pi-roam) RUN_PI_ROAM=false; shift ;;
         --ref)        die "--ref only applies to the one-command install; in a checkout, check out the ref and re-run" ;;
         --rebuild)    REBUILD_IMAGE=true; shift ;;
         --recover)
@@ -197,6 +199,7 @@ echo -e "${BOLD}=== Nibble — Install / Upgrade ===${NC}"
 echo ""
 echo "  Flags: --browser        set up Chromium CDP integration for agents"
 echo "         --rebuild        force rebuild the sandbox container image"
+echo "         --no-pi-roam     skip installing Pi Roam and its plugins"
 echo "         --recover        restore from a backup zip after install"
 echo "         --ref REF        branch or tag to install (one-command install only)"
 echo ""
@@ -488,6 +491,18 @@ done
 if [ ! -d "$HOME/.pi" ]; then
     warn "$HOME/.pi/ not found — extensions staged in $HOME/.nibble/extensions/ only"
     warn "  (will be installed automatically when you spawn a Pi sandbox)"
+fi
+
+# ── 4b-roam-cli. Pi Roam and its plugins (default; --no-pi-roam skips) ───────
+# Install the CLI before install_roam_plugin: that step returns early when the CLI is absent.
+[ "${NIBBLE_SKIP_PI_ROAM:-0}" != 1 ] || RUN_PI_ROAM=false
+if [ "$RUN_PI_ROAM" = true ]; then
+    step "Setting up Pi Roam and its plugins"
+    "$REPO_DIR/scripts/install-pi-roam.sh" "$REPO_DIR"
+else
+    # install_roam_plugin installs a missing Pi Roam as well.
+    NIBBLE_SKIP_PI_ROAM=1
+    ok "Pi Roam install skipped (--no-pi-roam)"
 fi
 
 # ── 4b-roam. Pi Roam plugin ───────────────────────────────────────────────────

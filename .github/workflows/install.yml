@@ -60,6 +60,12 @@ jobs:
           npm test
           npm run test:page
 
+      - name: Link inbox plugin checks and tests
+        run: tests/pi_roam_link_inbox_test.sh
+
+      - name: Pi Roam installer tests
+        run: tests/pi_roam_install_test.sh
+
       # The one-command install (`curl … | bash`), fetching this commit: it
       # clones into ~/.local/share/nibble/src and runs that checkout's
       # install.sh, so the whole installer runs too.
