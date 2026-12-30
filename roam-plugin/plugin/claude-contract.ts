@@ -11,7 +11,6 @@ import {
 	nul,
 	obj,
 	oneOf,
-	participant,
 	Server,
 	type Static,
 	str,
@@ -115,11 +114,15 @@ export const STEP_TOOL = "claude__step";
 /** The longest text of an ask that is shown. */
 export const DETAIL_MAX = 60_000;
 
+export const QUESTION_MAX = 4_000;
+export const HEADER_MAX = 200;
+export const LABEL_MAX = 1_000;
+
 const AskedQuestion = obj({
-	question: str({ max: 4_000 }),
-	header: str({ max: 200 }),
+	question: str({ max: QUESTION_MAX }),
+	header: str({ max: HEADER_MAX }),
 	many: bool(),
-	options: arr(obj({ label: str({ max: 1_000 }), about: str({ max: 4_000 }) })),
+	options: arr(obj({ label: str({ max: LABEL_MAX }), about: str({ max: QUESTION_MAX }) })),
 });
 export type AskedQuestion = Static<typeof AskedQuestion>;
 
@@ -139,7 +142,8 @@ export const ClaudeAsks = nibblePlugin.request("claude-asks", {
 		/** One for each question. */
 		answers: arr(str({ max: 20_000 })),
 	}),
-	answeredBy: { atLeast: participant },
+	// Its answer runs commands as this machine's user: not for everybody who may write in a chat.
+	answeredBy: { atLeast: admin },
 	raisedBy: "agents",
 	workerRaise: true,
 	notice: false,

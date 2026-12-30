@@ -43,7 +43,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
 import { ClaudeAnswer, type ClaudeCall } from "./claude-answer.ts";
-import { type ClaudeChoice, ClaudeCli } from "./claude-cli.ts";
+import { ARGUMENT_MAX, type ClaudeChoice, ClaudeCli } from "./claude-cli.ts";
 import {
 	type CarriedSettings,
 	CLAUDE_API,
@@ -56,7 +56,7 @@ import {
 	SETTINGS_ENV,
 	STEP_TOOL,
 } from "./claude-contract.ts";
-import { beforeIn, isSame, newsIn, toldOf, wordsIn } from "./claude-prompt.ts";
+import { beforeIn, isSame, newsIn, toldOf, untypedIn, wordsIn } from "./claude-prompt.ts";
 import { claudeStepTool } from "./claude-step.ts";
 import { ClaudeTurn, sessionIdOf, sleep } from "./claude-turn.ts";
 import { nibblePlugin } from "./plugin.ts";
@@ -115,7 +115,7 @@ export function serveClaudeEngine(
 					claudeStepTool(
 						runtime,
 						(conversation) => engine.turnOf(conversation),
-						(conversation) => engine.interrupt(conversation),
+						(conversation) => engine.interrupt(conversation, true),
 						(count) => {
 							if (!engine.isEnding) busy.set(count);
 						},
@@ -167,6 +167,8 @@ class Engine {
 	readonly #runtime: RegistryValue<WorkerRuntime>;
 	readonly #cli = new ClaudeCli();
 	readonly #turns = new Map<ConversationId, ClaudeTurn>();
+	/** Stops under way: the next message waits for them. */
+	readonly #stops = new Map<ConversationId, Promise<void>>();
 	/** This code goes (a reload, the worker's end) while Claude goes on. */
 	#isEnding = false;
 
@@ -196,23 +198,35 @@ class Engine {
 		return first;
 	}
 
-	async interrupt(conversation: ConversationId): Promise<void> {
-		const turn = this.#turns.get(conversation);
-		if (this.#isEnding || turn?.isRunning !== true) return;
-		try {
-			await turn.interrupt();
-			// The chat ends here: what Claude still writes of this turn isn't news.
-			const until = Date.now() + STOPPED_MS;
-			for (let isOver = false; !isOver && Date.now() < until; ) {
-				await turn.pump();
-				for (let event = turn.next(); event !== undefined && !isOver; event = turn.next())
-					isOver = event.kind === "end";
-				if (!isOver) await sleep(POLL_MS);
-			}
-			await this.#keep(conversation, { through: turn.through });
-		} catch (error) {
-			reportError("nibble: Claude Code could not be stopped", error, BACKGROUND_CONTEXT);
+	/**
+	 * Stops Claude where a turn of the conversation is under way. `isOfStep`: a step of it was, also one from before a
+	 * restart, which this code hasn't followed yet.
+	 */
+	interrupt(conversation: ConversationId, isOfStep = false): Promise<void> {
+		const before = this.#stops.get(conversation);
+		if (before !== undefined) return before;
+		const stop = this.#stop(conversation, isOfStep)
+			.catch((error: unknown) => reportError("nibble: Claude Code could not be stopped", error, BACKGROUND_CONTEXT))
+			.finally(() => this.#stops.delete(conversation));
+		this.#stops.set(conversation, stop);
+		return stop;
+	}
+
+	async #stop(conversation: ConversationId, isOfStep: boolean): Promise<void> {
+		if (this.#isEnding) return;
+		const known = this.#turns.get(conversation);
+		const turn = known ?? (isOfStep ? await this.turnOf(conversation) : undefined);
+		if (turn === undefined || (known !== undefined && !turn.isRunning)) return;
+		const wasWorking = await turn.interrupt();
+		// The chat ends here: what Claude still writes of this turn isn't news.
+		const until = Date.now() + (wasWorking ? STOPPED_MS : 0);
+		for (let isOver = false; !isOver; ) {
+			await turn.pump();
+			while (!isOver && turn.peek() !== undefined) isOver = turn.next()?.kind === "end";
+			if (Date.now() >= until) break;
+			if (!isOver) await sleep(POLL_MS);
 		}
+		await this.#keep(conversation, { through: turn.through });
 	}
 
 	provider() {
@@ -259,6 +273,7 @@ class Engine {
 		signal?.addEventListener("abort", abort, { once: true });
 		try {
 			signal?.throwIfAborted();
+			await this.#stops.get(conversation);
 			const turn = await this.#open(conversation, model, messages, options?.reasoning, settings);
 			await this.#follow(conversation, turn, out, signal);
 		} finally {
@@ -285,7 +300,6 @@ class Engine {
 			turn.isRunning = true;
 			return turn;
 		}
-		const text = news.map(toldOf).join("\n\n");
 		const told = Math.max(...news.map(({ timestamp }) => timestamp));
 		const picked = { model: model.id, effort: reasoning ?? "" };
 		const choice: ClaudeChoice = {
@@ -297,20 +311,23 @@ class Engine {
 		const { typed } = await this.#links((links, ctx) => links.hold({}, ctx));
 		if (turn === undefined) {
 			const cwd = await this.#folder(conversation, settings.device);
-			const prompt = `${beforeIn(messages, news)}${text}`;
+			const text = news.map(toldOf).join("\n\n");
+			const prompt = `${beforeIn(messages, news, ARGUMENT_MAX - Buffer.byteLength(text))}${text}`;
 			const session = await sessionIdOf(this.#cli, await this.#cli.start(cwd, prompt, choice));
 			await this.#keep(conversation, { session, through: 0, told, ...picked });
 			return this.#started(conversation, session, prompt);
 		}
 		turn.isRunning = true;
 		await turn.pump();
-		const isTyped = (one: string) => turn.hasUnread(one) || (typed !== null && isSame(one, typed));
-		if (news.every((one) => isTyped(toldOf(one)) || isTyped(wordsIn(one)))) {
-			// Typed in the terminal.
-			turn.awaited.push(...news.map(wordsIn));
+		const unread = turn.unread();
+		if (typed !== null && !unread.some((one) => isSame(one, typed))) unread.push(typed);
+		const untyped = untypedIn(news, unread);
+		turn.awaited.push(...news.filter((one) => !untyped.includes(one)).map(wordsIn));
+		if (untyped.length === 0) {
 			await this.#keep(conversation, { told });
 			return turn;
 		}
+		const text = untyped.map(toldOf).join("\n\n");
 		// One Pi took over from a terminal keeps what it runs on until somebody picks something else.
 		const isOther =
 			kept.model === ""
@@ -319,7 +336,8 @@ class Engine {
 		const session = await turn.send(text, choice, isOther, () => this.#folder(conversation, settings.device));
 		await this.#keep(conversation, {
 			told,
-			...picked,
+			// Kept as it was, the choice is taken at the next message Claude is idle for.
+			...(turn.isChoiceLeft ? {} : picked),
 			...(session === turn.sessionId ? {} : { session, through: 0 }),
 		});
 		return session === turn.sessionId ? turn : this.#started(conversation, session, text);

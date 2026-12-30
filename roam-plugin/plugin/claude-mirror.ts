@@ -62,7 +62,10 @@ export class ClaudeMirror {
 	/** A chat's worker is about to type; the message that is in the chat because somebody typed it in the terminal. */
 	hold(workspace: WorkspaceId): string | null {
 		this.#held.set(workspace, Date.now());
-		return this.#typed.get(workspace) ?? null;
+		const typed = this.#typed.get(workspace) ?? null;
+		// For one delivery: the same words written in Pi later are a message of their own.
+		this.#typed.delete(workspace);
+		return typed;
 	}
 
 	/** One look at all of Claude's sessions; one that fails doesn't hold up the others. */
@@ -77,6 +80,15 @@ export class ClaudeMirror {
 		);
 		const bySession = new Map(links.map((link) => [link.sessionId, link]));
 		const old = new Set((await store.oldArchived.all.page({}, 10_000, ctx)).items.map(({ sessionId }) => sessionId));
+		const listed = new Set(roster.map(({ sessionId }) => sessionId));
+		for (const link of links)
+			if (
+				!link.isGone &&
+				!listed.has(link.sessionId) &&
+				!["true", "false"].some((is) => present.has(`${link.workspace}:${is}`))
+			)
+				// Its chat was deleted and Claude doesn't list it: if somebody takes it up again, it is theirs.
+				await store.put({ ...link, isGone: true }, ctx);
 		for (const native of roster) {
 			const link = bySession.get(native.sessionId);
 			try {
@@ -84,7 +96,8 @@ export class ClaudeMirror {
 					if (mirrors && !old.has(native.sessionId)) await this.#bring(native, provider, services, ctx);
 				} else if (present.has(`${link.workspace}:false`)) {
 					if (link.isMain && !link.isGone) await this.#follow(native, link, services, ctx);
-				} else if (!present.has(`${link.workspace}:true`)) await this.#remove(native, link, store, ctx);
+				} else if (!link.isGone && !present.has(`${link.workspace}:true`))
+					await this.#remove(native, link, store, ctx);
 				this.#failed.delete(native.sessionId);
 			} catch (error) {
 				if (ctx.abortSignal?.aborted === true) throw error;
@@ -187,18 +200,18 @@ export class ClaudeMirror {
 		this.#held.set(workspace, Date.now());
 	}
 
-	/** Its chat was deleted. */
+	/** Its chat was deleted: it is let go of once, and stays alone if somebody takes it up again in a terminal. */
 	async #remove(
 		native: NativeSession,
 		link: ClaudeLink,
 		store: Reference<typeof ClaudeStore>,
 		ctx: Call,
 	): Promise<void> {
-		if (!link.isGone) await store.put({ ...link, isGone: true }, ctx);
 		// One open in a terminal is somebody's window: it stays.
-		if (native.id === undefined) return;
-		if (native.pid !== undefined) await this.#cli.stop(native.id);
-		await this.#cli.remove(native.id);
+		if (native.id !== undefined && native.pid !== undefined) await this.#cli.stop(native.id);
+		await store.put({ ...link, isGone: true }, ctx);
+		// Refused where its worktree has work that isn't committed: then it stays on Claude's list.
+		if (native.id !== undefined) await this.#cli.remove(native.id);
 	}
 }
 

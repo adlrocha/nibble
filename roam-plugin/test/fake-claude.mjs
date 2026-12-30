@@ -8,6 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+class Interrupted extends Error {}
 const root = process.env.FAKE_CLAUDE;
 const sessions = join(root, "sessions");
 mkdirSync(sessions, { recursive: true });
@@ -109,7 +110,14 @@ async function serve(id) {
 		set({ status: "waiting", waitingFor: "permission prompt", state: "blocked" });
 		writeFileSync(`${asked}.json`, JSON.stringify({ session_id: sessionId, tool_name, tool_input }));
 		const inTerminal = join(root, "terminal-says-yes");
-		while (!existsSync(`${asked}.answer`) && !existsSync(inTerminal)) await sleep(20);
+		while (!existsSync(`${asked}.answer`) && !existsSync(inTerminal) && !stopped()) await sleep(20);
+		if (stopped()) {
+			rmSync(join(sessions, `${id}.stop`));
+			rmSync(`${asked}.json`);
+			write({ type: "user", message: { role: "user", content: "[Request interrupted by user for tool use]" } });
+			set({ status: "idle", waitingFor: undefined, state: "done" });
+			throw new Interrupted();
+		}
 		const decision = existsSync(`${asked}.answer`)
 			? JSON.parse(readFileSync(`${asked}.answer`, "utf8")).hookSpecificOutput.decision
 			: { behavior: "allow" };
@@ -138,13 +146,24 @@ async function serve(id) {
 			answer = `Ran ${rest}`;
 		}
 		if (verb === "ask" || verb === "twice") {
-			await tool(verb === "ask" ? "Bash" : "Agent", { command: rest, description: rest, prompt: rest }, async () => {
-				let decision;
-				for (const command of verb === "ask" ? [rest] : [`${rest} 1`, `${rest} 2`])
-					decision = await asks("Bash", { command, description: rest });
-				answer = decision.behavior === "allow" ? `Allowed ${rest}` : `Denied: ${decision.message}`;
-				return [answer, decision.behavior !== "allow"];
-			});
+			const isDone = await tool(
+				verb === "ask" ? "Bash" : "Agent",
+				{ command: rest, description: rest, prompt: rest },
+				async () => {
+					let decision;
+					for (const command of verb === "ask" ? [rest] : [`${rest} 1`, `${rest} 2`])
+						decision = await asks("Bash", { command, description: rest });
+					answer = decision.behavior === "allow" ? `Allowed ${rest}` : `Denied: ${decision.message}`;
+					return [answer, decision.behavior !== "allow"];
+				},
+			).then(
+				() => true,
+				(error) => {
+					if (!(error instanceof Interrupted)) throw error;
+					return false;
+				},
+			);
+			if (!isDone) continue;
 		}
 		if (verb === "choose") {
 			const options = rest.split(" or ").map((label) => ({ label, description: `Take ${label}` }));

@@ -13,6 +13,8 @@ const TIMEOUT_MS = 30_000;
 const ATTACH_MS = 15_000;
 /** Claude takes a paste in before Enter sends it. */
 const SETTLE_MS = 400;
+/** Linux takes no single argument over 128 KiB. */
+export const ARGUMENT_MAX = 120_000;
 const PASTE_READY = "\u001b[?2004h";
 
 /** A row of `claude agents --json --all`. */
@@ -91,6 +93,12 @@ export function pasted(text: string): string {
 	return `\u001b[200~${plain}\u001b[201~`;
 }
 
+/** Takes `draft` out of Claude's input again: each line's words, then its break. */
+const clearing = (draft: string): string => "\u0015".repeat(Math.min(2 * draft.split("\n").length + 1, 400));
+
+/** Whether a message was sent, and what is left of it in Claude's input otherwise. */
+export type Said = { readonly isSent: boolean; readonly draft: string };
+
 const quoted = (word: string): string => `'${word.replaceAll("'", `'\\''`)}'`;
 
 /** Claude Code's commands. */
@@ -99,6 +107,13 @@ export class ClaudeCli {
 
 	constructor(binary = process.env.NIBBLE_CLAUDE_BIN ?? "claude") {
 		this.#binary = binary;
+	}
+
+	/** A start's or resume's arguments, its message last. */
+	#withPrompt(args: readonly string[], prompt: string, cwd: string): Promise<string> {
+		if (Buffer.byteLength(prompt) > ARGUMENT_MAX)
+			throw new Error("This message is too long to start Claude Code with. Put it in a file and name the file.");
+		return this.#run([...args, "--", prompt], cwd);
 	}
 
 	async #run(args: readonly string[], cwd?: string): Promise<string> {
@@ -111,12 +126,12 @@ export class ClaudeCli {
 
 	/** Starts a background session; its short id. */
 	async start(cwd: string, prompt: string, choice: ClaudeChoice): Promise<string> {
-		return startedId(await this.#run(["--bg", ...choiceArgs(choice), "--", prompt], cwd));
+		return startedId(await this.#withPrompt(["--bg", ...choiceArgs(choice)], prompt, cwd));
 	}
 
 	/** Goes on with a session that has no process; its short id, another one where Claude had to start a copy. */
 	async resume(sessionId: string, cwd: string, prompt: string, choice: ClaudeChoice): Promise<string> {
-		return startedId(await this.#run(["--bg", "--resume", sessionId, ...choiceArgs(choice), "--", prompt], cwd));
+		return startedId(await this.#withPrompt(["--bg", "--resume", sessionId, ...choiceArgs(choice)], prompt, cwd));
 	}
 
 	async stop(id: string): Promise<void> {
@@ -129,16 +144,26 @@ export class ClaudeCli {
 	}
 
 	/**
-	 * Writes `text` to a session that runs, and sends it. `false`: a dialog opened meanwhile, so nothing was sent; Enter
-	 * would have answered it.
+	 * Writes `text` to a session that runs, and sends it. It stops before Enter where a dialog opened meanwhile, which
+	 * Enter would answer, or where `isWanted` says no. What it wrote then stays in Claude's input: `draft` names it, and
+	 * is taken out before anything else is written.
 	 */
-	async say(session: NativeSession, text: string): Promise<boolean> {
+	async say(session: NativeSession, text: string, draft: string, isWanted: () => boolean): Promise<Said> {
 		const isFree = async () =>
+			isWanted() &&
 			(await this.list()).some(
 				(one) => one.sessionId === session.sessionId && one.pid !== undefined && !one.isAsking,
 			);
-		if (!(await isFree())) return false;
-		return this.#type(session, [pasted(text), "\r"], isFree);
+		if (!(await isFree())) return { isSent: false, draft };
+		const clear = draft === "" ? [] : [clearing(draft)];
+		const typed = await this.#type(session, [...clear, pasted(text), "\r"], isFree);
+		if (typed > clear.length + 1) return { isSent: true, draft: "" };
+		return { isSent: false, draft: typed > clear.length ? text : typed > 0 ? "" : draft };
+	}
+
+	/** Takes an unsent `draft` out of a session's input. */
+	async clear(session: NativeSession, draft: string): Promise<void> {
+		await this.#type(session, [clearing(draft)]);
 	}
 
 	/** Ends what a session does now, as Escape does in its terminal. The session stays. */
@@ -146,12 +171,12 @@ export class ClaudeCli {
 		await this.#type(session, ["\u001b"]);
 	}
 
-	/** Types `keys` one after the other, while `goesOn` between them; whether all were typed. */
+	/** Types `keys` one after the other, while `goesOn` before each; how many were typed. */
 	async #type(
 		session: NativeSession,
 		keys: readonly string[],
 		goesOn: () => Promise<boolean> = async () => true,
-	): Promise<boolean> {
+	): Promise<number> {
 		if (session.id !== undefined) return typeAttached(this.#binary, session.id, keys, goesOn);
 		const pane = session.pid === undefined ? undefined : await paneOf(session.pid);
 		if (pane === undefined)
@@ -159,14 +184,12 @@ export class ClaudeCli {
 				"This Claude session is open in a terminal outside zellij, where nothing can be typed from here. Run /bg in it, then send again.",
 			);
 		for (const [at, key] of keys.entries()) {
-			if (at > 0) {
-				await delay(SETTLE_MS);
-				if (!(await goesOn())) return false;
-			}
+			if (at > 0) await delay(SETTLE_MS);
+			if (!(await goesOn())) return at;
 			const bytes = [...Buffer.from(key)].map(String);
 			await run("zellij", ["--session", pane.session, "action", "write", "--pane-id", pane.id, ...bytes]);
 		}
-		return true;
+		return keys.length;
 	}
 }
 
@@ -180,7 +203,10 @@ async function run(binary: string, args: readonly string[], cwd?: string): Promi
 	}
 }
 
-/** The zellij pane a process runs in, as its environment says. */
+/**
+ * The zellij pane a process runs in, as its environment says. A terminal window opened from a pane has the same
+ * environment, so the process must also be on the terminal of what zellij runs in that pane.
+ */
 async function paneOf(pid: number): Promise<{ readonly session: string; readonly id: string } | undefined> {
 	const environment = await readFile(`/proc/${pid}/environ`, "utf8").catch(() => "");
 	const values = new Map(
@@ -188,7 +214,24 @@ async function paneOf(pid: number): Promise<{ readonly session: string; readonly
 	);
 	const session = values.get("ZELLIJ_SESSION_NAME");
 	const id = values.get("ZELLIJ_PANE_ID");
-	return session && id && /^\d+$/.test(id) ? { session, id: `terminal_${id}` } : undefined;
+	if (!session || !id || !/^\d+$/.test(id)) return undefined;
+	const own = await processOf(pid);
+	for (let at = own; at !== undefined && at.parent > 1; ) {
+		const parent = await processOf(at.parent);
+		if (parent?.name === "zellij")
+			return at.terminal === own?.terminal ? { session, id: `terminal_${id}` } : undefined;
+		at = parent;
+	}
+	return undefined;
+}
+
+/** A process's name, parent and terminal: "pid (name) state parent group session terminal …". */
+async function processOf(pid: number) {
+	const [, name, rest] =
+		/^\d+ \((.*)\) (.*)$/s.exec(await readFile(`/proc/${pid}/stat`, "utf8").catch(() => "")) ?? [];
+	if (name === undefined || rest === undefined) return undefined;
+	const [, parent, , , terminal] = rest.split(" ");
+	return { name, parent: Number(parent), terminal };
 }
 
 /** Types into `claude attach` on a terminal of its own (`script`), then lets go of it; the session goes on. */
@@ -197,7 +240,7 @@ async function typeAttached(
 	id: string,
 	keys: readonly string[],
 	goesOn: () => Promise<boolean>,
-): Promise<boolean> {
+): Promise<number> {
 	const command = `stty rows 40 cols 120; exec ${quoted(binary)} attach ${quoted(id)}`;
 	const child = spawn("script", ["-qec", command, "/dev/null"], {
 		stdio: ["pipe", "pipe", "ignore"],
@@ -225,12 +268,12 @@ async function typeAttached(
 		}
 		await delay(SETTLE_MS);
 		for (const [at, key] of keys.entries()) {
-			if (at > 0 && !(await goesOn())) return false;
+			if (!(await goesOn())) return at;
 			child.stdin.write(key);
 			await delay(SETTLE_MS);
 		}
 		if (ended) throw new Error(`Claude Code closed session ${id} while the message was typed.`);
-		return true;
+		return keys.length;
 	} finally {
 		child.kill("SIGTERM");
 		await Promise.race([gone.catch(() => {}), delay(2000)]);

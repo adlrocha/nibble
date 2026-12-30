@@ -25,6 +25,8 @@ export class ClaudeTurn {
 	outbox: string[] = [];
 	/** Whether a turn is followed. */
 	isRunning = false;
+	/** Whether the model and effort of the last `send` had to wait: a session at work, or in a terminal, keeps its own. */
+	isChoiceLeft = false;
 	/** When something last happened. */
 	movedAt = Date.now();
 	/** Up to where the transcript is in the chat. */
@@ -34,6 +36,9 @@ export class ClaudeTurn {
 	#queue: LoggedEvent[] = [];
 	#session: NativeSession | undefined;
 	#lookedAt = 0;
+	/** What was written into Claude's input and not sent. */
+	#draft = "";
+	#typing: Promise<void> = Promise.resolve();
 
 	constructor(cli: ClaudeCli, sessionId: string, through: number) {
 		this.cli = cli;
@@ -63,9 +68,9 @@ export class ClaudeTurn {
 		return first?.event;
 	}
 
-	/** Whether the transcript has `text` as a message that isn't in the chat yet: it was typed in the terminal. */
-	hasUnread(text: string): boolean {
-		return this.#queue.some(({ event }) => event.kind === "prompt" && isSame(event.text, text));
+	/** The transcript's messages that aren't in the chat yet: they were typed in the terminal. */
+	unread(): string[] {
+		return this.#queue.flatMap(({ event }) => (event.kind === "prompt" ? [event.text] : []));
 	}
 
 	/** Leaves out all before the last message `text`: Claude went on in a copy, whose transcript starts with the old one. */
@@ -85,15 +90,22 @@ export class ClaudeTurn {
 		return this.#session;
 	}
 
-	/** Types what waits, unless a dialog is open. */
-	async flush(): Promise<void> {
+	/** Types what waits, unless a dialog is open or the turn is stopped. */
+	flush(): Promise<void> {
+		this.#typing = this.#flush();
+		return this.#typing;
+	}
+
+	async #flush(): Promise<void> {
 		const [first] = this.outbox;
 		if (first === undefined) return;
 		const session = await this.session(true);
 		if (session?.pid === undefined)
 			throw new Error("The Claude Code session ended before it took your message. Send it again.");
 		if (session.isAsking) return;
-		if (await this.cli.say(session, first)) {
+		const { isSent, draft } = await this.cli.say(session, first, this.#draft, () => this.isRunning);
+		this.#draft = draft;
+		if (isSent) {
 			this.outbox.shift();
 			this.movedAt = Date.now();
 		}
@@ -107,12 +119,14 @@ export class ClaudeTurn {
 		folder: () => Promise<string>,
 	): Promise<string> {
 		this.awaited.push(text);
+		this.isChoiceLeft = false;
 		const session = await this.session(true);
 		if (session?.pid !== undefined && isOtherChoice && session.id !== undefined && !session.isWorking) {
 			// Another model or effort is taken at a start only.
 			await this.cli.stop(session.id);
 			for (let tries = 0; (await this.session(true))?.pid !== undefined && tries < 50; tries++) await sleep(100);
 		} else if (session?.pid !== undefined) {
+			this.isChoiceLeft = isOtherChoice;
 			this.outbox.push(text);
 			await this.flush();
 			return this.sessionId;
@@ -122,15 +136,27 @@ export class ClaudeTurn {
 		return sessionIdOf(this.cli, await this.cli.resume(this.sessionId, cwd, text, choice));
 	}
 
-	/** Claude's own Stop, where it still works. */
-	async interrupt(): Promise<void> {
-		if (!this.isRunning) return;
+	/** Claude's own Stop, where it still works; whether it did. */
+	async interrupt(): Promise<boolean> {
 		this.isRunning = false;
+		// What is being typed stops before Enter, or was sent and must be stopped.
+		await this.#typing.catch(() => {});
+		const wasSent = this.awaited.length > this.outbox.length;
 		this.awaited = [];
 		this.outbox = [];
 		this.open.clear();
-		const session = await this.session(true);
-		if (session?.pid !== undefined && session.isWorking) await this.cli.interrupt(session);
+		let session = await this.session(true);
+		for (let tries = 0; wasSent && session?.isWorking === false && tries < 10; tries++) {
+			await sleep(200);
+			session = await this.session(true);
+		}
+		if (session?.pid === undefined) return false;
+		if (session.isWorking) await this.cli.interrupt(session);
+		if (this.#draft !== "" && !session.isAsking) {
+			await this.cli.clear(session, this.#draft);
+			this.#draft = "";
+		}
+		return session.isWorking;
 	}
 
 	/** An ask no other step has taken: that of `call`, or one of a subagent's or of a step Pi doesn't show yet. */

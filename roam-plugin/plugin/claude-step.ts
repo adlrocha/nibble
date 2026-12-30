@@ -89,6 +89,8 @@ export function claudeStepTool(
 		execute: async ({ step, tool }, api, context) => {
 			const turn = await turnOf(api.conversationId);
 			if (turn === undefined) return failed("The Claude Code session behind this step is gone.");
+			// After a restart nothing else says that its turn goes on, and Stop must reach it.
+			turn.isRunning = true;
 			const call = turn.open.get(step) ?? { id: step, name: tool, input: undefined };
 			const details: JsonObject = codeOf(tool, call.input);
 			let asked = api.checkpoint as Asked | undefined;

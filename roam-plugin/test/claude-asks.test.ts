@@ -3,7 +3,20 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { it } from "node:test";
-import { asked, chat, eventually, home, natives, pending, reply, restart, said, send } from "./claude-pi.ts";
+import {
+	asked,
+	chat,
+	eventually,
+	home,
+	natives,
+	pending,
+	reply,
+	restart,
+	said,
+	send,
+	stop,
+	transcript,
+} from "./claude-pi.ts";
 
 it("asks a person before a command, and tells Claude the answer", async () => {
 	const session = await chat();
@@ -49,6 +62,19 @@ it("takes an answer that comes after a while", async () => {
 	await new Promise((resolve) => setTimeout(resolve, 5_000));
 	await reply(request, { allow: true, note: "", answers: [] });
 	await said(session, "Allowed touch f");
+});
+
+it("stops Claude after a restart too", async () => {
+	const session = await chat();
+	await send(session, "ask touch f");
+	await asked();
+	await restart();
+	await eventually("the question is back", async () => (await pending()).length > 0);
+	await stop(session);
+	await eventually("Claude was interrupted", () => natives()[0]?.state === "done");
+	assert.ok(!transcript().includes("Allowed"));
+	await send(session, "say again");
+	await said(session, "again");
 });
 
 it("withdraws a question the terminal answered", async () => {

@@ -34,9 +34,13 @@ asks is not offered there.
 - A session open in a terminal can be answered from Pi only when it runs in
   zellij. In any other terminal, answer there.
 - Model and permission mode are fixed when a session starts. Picking another
-  model in a chat restarts its session, with the same conversation.
+  model in a chat restarts its session with the same conversation, at the next
+  message sent while Claude is idle. A session open in a terminal keeps its own.
 - A question too long to show whole is left to the terminal, so nobody allows
   what they can't read.
+- A session whose worktree has work that isn't committed stays on Claude's list
+  when its chat is deleted.
+- Claude joining a long chat with another model gets its newest part only.
 - Only sessions on This device are shown.
 
 ## How it works
@@ -67,7 +71,10 @@ Conversations that only Claude answered are not copied to
 ## Who may use it
 
 Every owner of this Pi can direct Claude Code on this machine, with the
-machine user's Claude sign-in. Stay the only owner: Anthropic's terms do not
+machine user's Claude sign-in. Only owners and admins can answer what Claude
+asks. A person you let write in one of these chats directs Claude too, and
+what Claude does without asking follows the permission mode, so share them
+only with somebody you would let use this machine. Stay the only owner: Anthropic's terms do not
 allow sharing an account, and the owner decides what Claude may run here.
 
 ## Tests

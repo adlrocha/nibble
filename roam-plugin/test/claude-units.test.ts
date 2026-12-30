@@ -7,7 +7,7 @@ import { DETAIL_MAX } from "../plugin/claude-contract.ts";
 import { finishedIn, historyOf } from "../plugin/claude-history.ts";
 import { type ClaudeEvent, eventsOf } from "../plugin/claude-log.ts";
 import { turnIn } from "../plugin/claude-mirror.ts";
-import { isSame, toldOf } from "../plugin/claude-prompt.ts";
+import { beforeIn, isSame, toldOf, untypedIn } from "../plugin/claude-prompt.ts";
 import { askedOf, decisionOf } from "../plugin/claude-steps.ts";
 
 const user = (content: unknown, more: object = {}) => ({ type: "user", uuid: "u", message: { content }, ...more });
@@ -60,6 +60,25 @@ it("never passes another agent's words for the owner's", () => {
 	assert.ok(isSame("a\n b", "a b") && !isSame("a", "a b"));
 });
 
+it("takes each terminal message for one of the chat's, and the same words written again for news", () => {
+	const said = (text: string, timestamp: number) => ({ role: "user" as const, content: text, timestamp });
+	const [first, again, other] = [said("go on", 1), said("go on", 2), said("and this", 3)];
+	assert.deepEqual(untypedIn([first, again, other], ["go on"]), [again, other]);
+	assert.deepEqual(untypedIn([first], []), [first]);
+});
+
+it("tells Claude the newest of a long chat, as much as a start can take", () => {
+	const messages = Array.from({ length: 50 }, (_, at) => ({
+		role: "user" as const,
+		content: `${at} ${"é".repeat(1_000)}`,
+		timestamp: at,
+	}));
+	const before = beforeIn(messages, messages.slice(-1), 10_000);
+	assert.ok(Buffer.byteLength(before) <= 10_000);
+	assert.match(before, /start is left out/);
+	assert.ok(before.includes("User: 48 ") && !before.includes("User: 3 "));
+});
+
 it("shows a person all of what they allow, or leaves it to the terminal", () => {
 	const ask = (tool: string, input: Record<string, unknown>) => ({ id: "1.1", sessionId: "s", tool, input });
 	const bash = ask("Bash", { command: "rm -r x", description: "Tidy up", dangerouslyDisableSandbox: true });
@@ -70,6 +89,8 @@ it("shows a person all of what they allow, or leaves it to the terminal", () => 
 		askedOf(ask("Edit", { file_path: "/a", old_string: "o", new_string: "n", replace_all: true }))?.detail ?? "",
 		/replace_all/,
 	);
+	const long = { questions: [{ question: "Q?", options: [{ label: "A", description: "x".repeat(DETAIL_MAX) }] }] };
+	assert.equal(askedOf(ask("AskUserQuestion", long)), undefined);
 	assert.equal(decisionOf(bash, undefined).behavior, "deny");
 	const plan = { plan: "Do it" };
 	assert.deepEqual(decisionOf(ask("ExitPlanMode", plan), { allow: true, note: "", answers: [] }), {

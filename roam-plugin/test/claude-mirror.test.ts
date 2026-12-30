@@ -43,7 +43,13 @@ it("brings a terminal's session in with its history, follows it, and lets go of 
 	writeFileSync(typed, `${readFileSync(typed, "utf8")}${JSON.stringify("say typed there")}\n`);
 	const view = await said(session, "typed there");
 	assert.equal(inputs(view).filter((one) => one === "say typed there").length, 1);
-	assert.equal(calls().filter(([first]) => first === "attach").length, 0);
+	const attached = () => calls().filter(([first]) => first === "attach").length;
+	assert.equal(attached(), 0);
+
+	// The same words written in Pi are a message of their own.
+	await send(session, "say typed there");
+	await eventually("it reached Claude", () => transcript().split("say typed there").length === 3);
+	assert.equal(attached(), 1);
 
 	// And the chat answers in it.
 	await send(session, "say typed here");
@@ -64,5 +70,10 @@ it("brings a terminal's session in with its history, follows it, and lets go of 
 	);
 	await eventually("it left Claude's list", () => natives().length === 0);
 	assert.ok(transcript().includes("from the terminal"), "its transcript stays");
+
+	// Somebody takes it up again: it is theirs now.
+	native("--bg", "--resume", row!.sessionId, "--", "say back again");
+	await new Promise((resolve) => setTimeout(resolve, 7_000));
+	assert.ok(natives()[0]?.pid !== undefined, "it is left alone");
 	assert.ok(!existsSync(join(home, ".nibble", "sessions", "roam")), "nibble reads Claude's own, and gets no copy");
 });

@@ -33,8 +33,21 @@ export function toldOf(message: User): string {
 export const newsIn = (messages: readonly Message[], told: number): User[] =>
 	messages.filter((one): one is User => one.role === "user" && one.timestamp > told);
 
-/** What was said before Claude joined a conversation: it has no session of its own for it yet. */
-export function beforeIn(messages: readonly Message[], news: readonly User[]): string {
+/**
+ * `news` without what is in Claude's transcript already, `unread` there: it was typed in the terminal. Each of those
+ * stands for one message, so the same words written again in Pi are news.
+ */
+export function untypedIn(news: readonly User[], unread: readonly string[]): User[] {
+	const left = [...unread];
+	return news.filter((message) => {
+		const at = left.findIndex((one) => isSame(one, wordsIn(message)) || isSame(one, toldOf(message)));
+		if (at >= 0) left.splice(at, 1);
+		return at < 0;
+	});
+}
+
+/** What was said before Claude joined a conversation, the newest `room` bytes of it: it has no session for it yet. */
+export function beforeIn(messages: readonly Message[], news: readonly User[], room: number): string {
 	const first = news[0];
 	const said = messages.slice(0, first === undefined ? messages.length : messages.indexOf(first)).flatMap((one) => {
 		if (one.role === "user") return [`User: ${toldOf(one)}`];
@@ -42,7 +55,15 @@ export function beforeIn(messages: readonly Message[], news: readonly User[]): s
 		const text = one.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 		return text === "" ? [] : [`Assistant: ${text}`];
 	});
-	return said.length === 0 ? "" : `What was said before you joined this conversation:\n${said.join("\n")}\n\n`;
+	let left = room - 200;
+	const from = said.findLastIndex((one) => {
+		left -= Buffer.byteLength(one) + 1;
+		return left < 0;
+	});
+	const kept = said.slice(from + 1);
+	if (kept.length === 0) return "";
+	const start = from < 0 ? "" : " (its start is left out)";
+	return `What was said before you joined this conversation${start}:\n${kept.join("\n")}\n\n`;
 }
 
 /** The most of a message an input to a session holds is cut there; longer ones are compared by their start. */

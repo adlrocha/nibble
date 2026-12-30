@@ -1,6 +1,14 @@
 // How Claude's own tool calls read in Pi: a step's title and what it was given, and what a person is asked about it.
 import type { ClaudeAsk, ClaudeDecision } from "./claude-asks.ts";
-import { type AskedQuestion, type ClaudeAnswered, type ClaudeAsked, DETAIL_MAX } from "./claude-contract.ts";
+import {
+	type AskedQuestion,
+	type ClaudeAnswered,
+	type ClaudeAsked,
+	DETAIL_MAX,
+	HEADER_MAX,
+	LABEL_MAX,
+	QUESTION_MAX,
+} from "./claude-contract.ts";
 
 const TITLE_MAX = 300;
 const CODE_MAX = 20_000;
@@ -80,12 +88,12 @@ function questionsIn(input: Input): AskedQuestion[] {
 	return (Array.isArray(input.questions) ? input.questions : []).map((one): AskedQuestion => {
 		const { question, header, multiSelect, options } = inputOf(one);
 		return {
-			question: text(question).slice(0, 4_000),
-			header: text(header).slice(0, 200),
+			question: text(question),
+			header: text(header),
 			many: multiSelect === true,
 			options: (Array.isArray(options) ? options : []).map((option) => {
 				const { label, description } = inputOf(option);
-				return { label: text(label).slice(0, 1_000), about: text(description).slice(0, 4_000) };
+				return { label: text(label), about: text(description) };
 			}),
 		};
 	});
@@ -95,6 +103,13 @@ function questionsIn(input: Input): AskedQuestion[] {
 export function askedOf({ tool, input }: ClaudeAsk): ClaudeAsked | undefined {
 	if (tool === "AskUserQuestion") {
 		const questions = questionsIn(input);
+		const isTooLong = questions.some(
+			({ question, header, options }) =>
+				question.length > QUESTION_MAX ||
+				header.length > HEADER_MAX ||
+				options.some(({ label, about }) => label.length > LABEL_MAX || about.length > QUESTION_MAX),
+		);
+		if (isTooLong) return undefined;
 		return {
 			kind: "questions",
 			title: line(questions[0]?.question ?? "Claude has a question"),
