@@ -38,7 +38,8 @@ async function inApp(use: (app: App) => Promise<void>): Promise<void> {
 		];
 		writeFileSync(
 			join(folder, `2026-01-01T00-00-00-000Z_${id}.jsonl`),
-			records.map((one) => `${JSON.stringify(one)}\n`).join(""),
+			// The second one lost its end in a crash.
+			records.map((one) => `${JSON.stringify(one)}\n`).join("") + (at === 1 ? '{"type":"mess' : ""),
 		);
 	}
 	const nibble = join(home, "nibble");
@@ -88,19 +89,20 @@ it("recovers a session once, and opens its chat from then on", () =>
 		await browser.wait(`location.href === ${JSON.stringify(chat)}`);
 	}));
 
-it("stays with the session somebody went on to while another was recovered", () =>
+it("stays with the session somebody went on to, and says later what the recovered one lacks", () =>
 	inApp(async ({ browser, home, press, address }) => {
-		await press("tidy the shed");
+		await press("paint the fence");
 		await browser.wait(`document.querySelector("article") !== null`);
 		const app = await address();
 		writeFileSync(join(home, "hold"), "");
 		await press("Recover as a chat");
 		while (!existsSync(join(home, "held"))) await new Promise((resolve) => setTimeout(resolve, 20));
-		await press("paint the fence");
+		await press("tidy the shed");
 		rmSync(join(home, "hold"));
 		// The row knows of its chat as soon as the recovery is over.
 		await browser.wait(`document.querySelectorAll("[data-has-chat]").length === 1`);
 		assert.equal(await address(), app, "the app is still there");
-		await press("tidy the shed");
+		await press("paint the fence");
 		await browser.wait(`${button("Open chat")} !== undefined`);
+		await browser.wait(`document.body.innerText.includes("Recovered as a native Pi Roam session.")`);
 	}));
