@@ -190,7 +190,7 @@ export class ClaudeCli {
 		const pane = session.pid === undefined ? undefined : await paneOf(session.pid);
 		if (pane === undefined)
 			throw new Error(
-				"This Claude session is open in a terminal outside zellij, where nothing can be typed from here. Run /bg in it, then send again.",
+				"This Claude session is open in a terminal where nothing can be typed from here: that takes zellij on Linux. Run /bg in it, then send again.",
 			);
 		for (const [at, key] of keys.entries()) {
 			if (at > 0) await delay(SETTLE_MS);
@@ -213,7 +213,7 @@ async function run(binary: string, args: readonly string[], cwd?: string): Promi
 }
 
 /**
- * The zellij pane a process runs in, as its environment says. A terminal window opened from a pane has the same
+ * The zellij pane a process runs in, as its environment says; only Linux tells (`/proc`). A terminal window opened from a pane has the same
  * environment, so the process must also be on the terminal of what zellij runs in that pane.
  */
 async function paneOf(pid: number): Promise<{ readonly session: string; readonly id: string } | undefined> {
@@ -243,6 +243,10 @@ async function processOf(pid: number) {
 	return { name, parent: Number(parent), terminal };
 }
 
+/** What `script` is given to run `command` on a terminal: util-linux and BSD (a Mac) differ. */
+export const scriptArgs = (command: string, platform: string = process.platform): string[] =>
+	platform === "linux" ? ["-qec", command, "/dev/null"] : ["-q", "/dev/null", "sh", "-c", command];
+
 /** Types into `claude attach` on a terminal of its own (`script`), then lets go of it; the session goes on. */
 async function typeAttached(
 	binary: string,
@@ -251,7 +255,7 @@ async function typeAttached(
 	goesOn: () => Promise<boolean>,
 ): Promise<number> {
 	const command = `stty rows 40 cols 120; exec ${quoted(binary)} attach ${quoted(id)}`;
-	const child = spawn("script", ["-qec", command, "/dev/null"], {
+	const child = spawn("script", scriptArgs(command), {
 		stdio: ["pipe", "pipe", "ignore"],
 		env: { ...process.env, TERM: "xterm-256color" },
 	});

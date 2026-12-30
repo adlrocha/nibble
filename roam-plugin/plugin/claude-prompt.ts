@@ -66,13 +66,17 @@ export function beforeIn(messages: readonly Message[], news: readonly User[], ro
 	return `What was said before you joined this conversation${start}:\n${kept.join("\n")}\n\n`;
 }
 
-/** The most of a message an input to a session holds is cut there; longer ones are compared by their start. */
+/** A message typed in the terminal is cut there when it goes into the chat. */
 export const PROMPT_MAX = 20_000;
-const COMPARED = 2_000;
 const plain = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /** Whether two texts are the same message, however a terminal broke its lines. */
 export function isSame(a: string, b: string): boolean {
 	const [one, other] = [plain(a), plain(b)];
-	return one === other || (one.length > COMPARED && one.slice(0, COMPARED) === other.slice(0, COMPARED));
+	// One of them may be the start of the other, as it was cut.
+	return (
+		one === other ||
+		(a.length === PROMPT_MAX && other.startsWith(one)) ||
+		(b.length === PROMPT_MAX && one.startsWith(other))
+	);
 }

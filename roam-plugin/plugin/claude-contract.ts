@@ -24,7 +24,8 @@ import { messages } from "./claude-messages.ts";
 import { nibblePlugin } from "./plugin.ts";
 
 /**
- * How new sessions are allowed to act: `own`, as Claude Code's own settings say. The mode that never asks is left out on
+ * How new sessions are allowed to act, by the names `claude --help` has for `--permission-mode` (2.1.357: `manual` is the
+ * one that asks first; `default` isn't among them). `own`, as Claude Code's own settings say. The mode that never asks is left out on
  * purpose; whoever wants it sets it in Claude Code.
  */
 export const PERMISSION_MODES = ["own", "manual", "acceptEdits", "auto", "plan"] as const;
@@ -35,9 +36,11 @@ export const ClaudeSettings = obj({
 	permissions: PermissionMode,
 	/** Whether sessions started in a terminal show up as chats. */
 	mirrors: bool(),
+	/** Whether it is offered in a Pi with no other models, whose new chats it then becomes the model of. */
+	alone: bool(),
 });
 export type ClaudeSettings = Static<typeof ClaudeSettings>;
-export const FIRST_SETTINGS: ClaudeSettings = { permissions: "own", mirrors: true };
+export const FIRST_SETTINGS: ClaudeSettings = { permissions: "own", mirrors: true, alone: false };
 
 export const ClaudeProvider = nibblePlugin.thing("claude-provider", {
 	implements: ModelProvider,
@@ -164,6 +167,8 @@ export const ClaudeLink = obj({
 	isMain: bool(),
 	/** Deleted in Pi: never shown again. */
 	isGone: bool(),
+	/** The history before `through` isn't all in the chat yet. */
+	isPending: bool(),
 });
 export type ClaudeLink = Static<typeof ClaudeLink>;
 
@@ -201,11 +206,8 @@ export const ClaudeNewChats = nibblePlugin.remote("claude-new-chats", {
 	methods: { marked: method(obj({ workspace: WorkspaceId })) },
 });
 
-/** The old dashboard's entries, declared only so that an update can take them away. */
-export const OldClaudeSession = nibblePlugin.thing("claude-session-v2", {
-	version: 1,
-	input: obj({ sessionId: str({ min: 1 }) }),
-	state: {},
-	ticks: {},
-});
-export const OldClaudeSessionId = str<IdOf<typeof OldClaudeSession>>();
+const OLD_SESSION = { version: 1, input: obj({ sessionId: str({ min: 1 }) }), state: {}, ticks: {} } as const;
+/** The old dashboards' entries, the first one's and the last one's, declared only so that an update takes them away. */
+export const FirstClaudeSession = nibblePlugin.thing("claude-session", OLD_SESSION);
+export const OldClaudeSession = nibblePlugin.thing("claude-session-v2", OLD_SESSION);
+export const OldClaudeSessionId = str<IdOf<typeof FirstClaudeSession> | IdOf<typeof OldClaudeSession>>();

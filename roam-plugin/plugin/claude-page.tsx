@@ -76,6 +76,14 @@ function ProviderSettings({ held, readOnly }: ThingSettingsProps<typeof ClaudePr
 					label={t("mirrors")}
 					onChange={set && ((mirrors: boolean) => set({ mirrors }))}
 				/>
+				<SwitchRow
+					checked={settings.alone}
+					data={{ "data-claude-alone": "" }}
+					description={t("aloneNote")}
+					disabled={action.pending}
+					label={t("alone")}
+					onChange={set && ((alone: boolean) => set({ alone }))}
+				/>
 			</RowList>
 			<ErrorLine text={action.error} />
 		</Stack>
@@ -155,7 +163,13 @@ export function AskForm({
 			)}
 			{canAnswer && (
 				<Stack direction="row" gap="small" wrap="wrap">
-					<Button data-claude-allow="" onClick={() => say(true)} pending={pending}>
+					<Button
+						data-claude-allow=""
+						// What should change can't go along with a yes.
+						disabled={isPlan && note.trim() !== ""}
+						onClick={() => say(true)}
+						pending={pending}
+					>
 						{t(isPlan ? "approvePlan" : "allow")}
 					</Button>
 					<Button data-claude-deny="" hierarchy="secondary" onClick={() => say(false)} pending={pending}>

@@ -278,7 +278,7 @@ class Engine {
 			if (signal?.aborted === true) {
 				// Stopped while Claude was given the message: that Stop may have found nothing to stop yet.
 				await this.#stops.get(conversation);
-				turn.isRunning = true;
+				turn.begin();
 				await this.interrupt(conversation);
 			}
 			await this.#follow(conversation, turn, out, signal);
@@ -303,7 +303,7 @@ class Engine {
 		const news = newsIn(messages, Math.max(kept.told, known ?? 0));
 		if (news.length === 0) {
 			if (turn === undefined) throw new Error("There is nothing here for Claude Code to answer.");
-			turn.isRunning = true;
+			turn.begin();
 			return turn;
 		}
 		const told = Math.max(...news.map(({ timestamp }) => timestamp));
@@ -323,12 +323,12 @@ class Engine {
 			await this.#keep(conversation, { session, through: 0, told, ...picked });
 			return this.#started(conversation, session, prompt);
 		}
-		turn.isRunning = true;
+		turn.begin();
 		await turn.pump();
 		const unread = turn.unread();
 		if (typed !== null && !unread.some((one) => isSame(one, typed))) unread.push(typed);
 		const untyped = untypedIn(news, unread);
-		turn.awaited.push(...news.filter((one) => !untyped.includes(one)).map(wordsIn));
+		turn.expect(...news.filter((one) => !untyped.includes(one)).map(wordsIn));
 		if (untyped.length === 0) {
 			await this.#keep(conversation, { told });
 			return turn;
@@ -339,11 +339,13 @@ class Engine {
 			kept.model === ""
 				? picked.model !== DEFAULT_MODEL
 				: kept.model !== picked.model || kept.effort !== picked.effort;
-		const session = await turn.send(text, choice, isOther, () => this.#folder(conversation, settings.device));
+		const { session, isChoiceLeft } = await turn.send(text, choice, isOther, () =>
+			this.#folder(conversation, settings.device),
+		);
 		await this.#keep(conversation, {
 			told,
 			// Kept as it was, the choice is taken at the next message Claude is idle for.
-			...(turn.isChoiceLeft ? {} : picked),
+			...(isChoiceLeft ? {} : picked),
 			...(session === turn.sessionId ? {} : { session, through: 0 }),
 		});
 		return session === turn.sessionId ? turn : this.#started(conversation, session, text);
@@ -352,8 +354,8 @@ class Engine {
 	/** A session Claude just started, from its first message here on. */
 	async #started(conversation: ConversationId, session: string, text: string): Promise<ClaudeTurn> {
 		const turn = new ClaudeTurn(this.#cli, session, 0);
-		turn.isRunning = true;
-		turn.awaited.push(text);
+		turn.begin();
+		turn.expect(text);
 		this.#turns.set(conversation, turn);
 		for (const until = Date.now() + TAKEN_MS; Date.now() < until; await sleep(POLL_MS)) {
 			await turn.pump();
@@ -371,9 +373,8 @@ class Engine {
 		signal: AbortSignal | undefined,
 	): Promise<void> {
 		// Steps that ended early because they asked for something: they go on.
-		const unfinished = [...turn.open.values()].filter(({ id }) => !turn.results.has(id));
+		const unfinished = turn.unfinished();
 		if (unfinished.length > 0) return out.steps(unfinished);
-		turn.open.clear();
 		for (;;) {
 			signal?.throwIfAborted();
 			if (this.#isEnding) throw new Error("The session's worker ends.");
@@ -388,18 +389,17 @@ class Engine {
 			if (event.kind === "text" || event.kind === "thinking") out.said(event.kind, event.text);
 			else if (event.kind === "usage") out.used(event.tokens);
 			else if (event.kind === "prompt") {
-				const own = turn.awaited.filter((one) => isSame(one, event.text) || event.text.includes(one.trim()));
-				if (own.length > 0) turn.awaited = turn.awaited.filter((one) => !own.includes(one));
-				else if (event.byPerson) out.said("text", event.text.replace(/^/gm, "> "));
+				if (turn.heard(event.text)) continue;
+				if (event.byPerson) out.said("text", event.text.replace(/^/gm, "> "));
 				else out.said("thinking", event.text);
 			} else if (event.kind === "tool") {
 				const calls = await this.#together(turn, event);
-				for (const call of calls) turn.open.set(call.id, call);
+				turn.took(calls);
 				await this.#keep(conversation, { through: turn.through });
 				return out.steps(calls);
-			} else if (event.kind === "end" && turn.awaited.length === 0) break;
+			} else if (event.kind === "end" && turn.waiting === undefined) break;
 		}
-		turn.isRunning = false;
+		turn.end();
 		await this.#keep(conversation, { through: turn.through });
 		out.done();
 	}
@@ -419,18 +419,18 @@ class Engine {
 	/** Whether a turn is over that didn't write its end: a command of Claude's own, or a session that ended. */
 	async #isOver(turn: ClaudeTurn, out: ClaudeAnswer): Promise<boolean> {
 		const quiet = Date.now() - turn.movedAt;
-		if (turn.outbox.length > 0 || quiet < QUIET_MS) return false;
+		if (!turn.isTyped || quiet < QUIET_MS) return false;
 		const session = await turn.session();
 		if (session?.isWorking === true) return false;
-		const [waiting] = turn.awaited;
+		const { waiting } = turn;
 		if (waiting !== undefined && !waiting.startsWith("/")) {
 			if (quiet < TAKEN_MS) return false;
-			turn.awaited = [];
+			turn.forget();
 			throw new Error(
 				"Claude Code didn't take your message. Look at the session in its terminal, then send it again.",
 			);
 		}
-		turn.awaited = [];
+		turn.forget();
 		if (waiting !== undefined) out.said("text", `Claude Code ran ${waiting.split(/\s/, 1)[0]}.`);
 		return true;
 	}

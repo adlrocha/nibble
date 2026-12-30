@@ -2,7 +2,7 @@
 //
 // The provider must never become a new session's model by itself. While no default is set, Pi takes the first model of
 // the provider it lists last, and lists equally near ones by their ids. So this one is kept under a key whose id sorts
-// first, and it offers nothing until this Pi has a model of another provider.
+// first, and it offers nothing until this Pi has a model of another provider, or its owner says to do without one.
 import { setTimeout as delay } from "node:timers/promises";
 import {
 	allow,
@@ -17,6 +17,7 @@ import {
 	obj,
 	type PiRoamPrincipal,
 	reportError,
+	type Static,
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
@@ -51,17 +52,19 @@ import {
 	ClaudeSettings,
 	definitionOf,
 	FIRST_SETTINGS,
+	FirstClaudeSession,
 	OldClaudeSession,
 	SETTINGS_ENV,
 } from "./claude-contract.ts";
 import { ClaudeMirror, mirrorServices } from "./claude-mirror.ts";
-import { ClaudeStore, serveClaudeStore } from "./claude-store.ts";
+import { ClaudeStore, FirstClaudeStore, serveClaudeStore } from "./claude-store.ts";
 import { nibblePlugin } from "./plugin.ts";
 
 const LOOK_MS = 3_000;
 const BY = { kind: "plugin", plugin: nibblePlugin.name } as const;
 
 const Kept = obj({ settings: ClaudeSettings, isOffered: bool() });
+const isOffered = (kept: Static<typeof Kept>): boolean => kept.isOffered || kept.settings.alone;
 const Settings = nibblePlugin.thingValue(ClaudeProvider, "claude-settings", {
 	version: 1,
 	schema: Kept,
@@ -101,7 +104,8 @@ export function serveClaude(
 	serveLinks(host, mirror);
 	serveNewChats(host);
 	serveProvider(host);
-	// The old dashboard's entries go; the native sessions they stood for come back as chats.
+	// The old dashboards' entries go; the native sessions they stood for come back as chats.
+	thingServer(host, FirstClaudeSession, { implement: () => ({}) });
 	thingServer(host, OldClaudeSession, { implement: () => ({}) });
 	facet.contribute(ModelDefinitions, [
 		{ kind: ClaudeProvider.name, definition: async (_thing, model) => definitionOf(model) },
@@ -115,10 +119,11 @@ export function serveClaude(
 			const made = { workspace: pi, name: CLAUDE_NAME, input: {}, by: BY, key: claudeKeyIn(pi) };
 			const { thing } = await makeThing(things, ClaudeProvider, made, ctx);
 			const rows = await ctx.get(Rows, { thing });
-			for (const old of (await store.old.all.page({}, 10_000, ctx)).items) {
-				await things.remove({ thing: old.thing }, ctx);
-				await store.forgetOld(old, ctx);
-			}
+			for (const kept of [await ctx.get(FirstClaudeStore, {}), store])
+				for (const old of (await kept.old.all.page({}, 10_000, ctx)).items) {
+					await things.remove({ thing: old.thing }, ctx);
+					await kept.forgetOld(old, ctx);
+				}
 			const models = await ctx.get(SessionModels, { workspace: pi, agents: "new" });
 			for (;;) {
 				try {
@@ -128,7 +133,8 @@ export function serveClaude(
 						);
 						if (others.some((row) => row.models.length > 0)) await rows.offer(ctx);
 					}
-					if (rows.kept.value.isOffered) await mirror.look(services, thing, rows.kept.value.settings.mirrors, ctx);
+					if (isOffered(rows.kept.value))
+						await mirror.look(services, thing, rows.kept.value.settings.mirrors, ctx);
 				} catch (error) {
 					if (ctx.abortSignal?.aborted === true) return;
 					reportError("nibble: Claude Code's sessions could not be read", error, ctx);
@@ -154,7 +160,8 @@ function serveLinks(host: FacetHost<PiRoamPrincipal>, mirror: ClaudeMirror): voi
 				hold: async () => ({ typed: mirror.hold(mine()) }),
 				mine: (_args, ctx) => store.of({ workspace: mine() }, ctx),
 				keep: async (link, ctx) => {
-					await store.put({ ...link, workspace: mine(), isGone: false }, ctx);
+					// Once Claude goes on in it, no older history can go in before that.
+					await store.put({ ...link, workspace: mine(), isGone: false, isPending: false }, ctx);
 					return null;
 				},
 			};
@@ -185,7 +192,7 @@ function serveProvider(host: FacetHost<PiRoamPrincipal>): void {
 			kept: kept.value,
 			rows: modelRows(
 				self,
-				self.derive([kept.value], ([{ isOffered }]): ModelInfo[] => (isOffered ? [...CLAUDE_MODELS] : [])),
+				self.derive([kept.value], ([now]): ModelInfo[] => (isOffered(now) ? [...CLAUDE_MODELS] : [])),
 			),
 			set: async (settings, ctx) => {
 				await kept.update((now) => ({ ...now, settings }), ctx);

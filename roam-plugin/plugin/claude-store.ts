@@ -47,9 +47,23 @@ export const ClaudeStore = nibblePlugin.local("claude-store-v2", {
 	},
 });
 
+/** What the first dashboard kept, under a name of its own. */
+export const FirstClaudeStore = nibblePlugin.local("claude-store", {
+	version: 2,
+	params: {},
+	members: { old: queries(OldEntry, { all: obj({}) }), forgetOld: method(OldEntry) },
+});
+
 const Links = nibblePlugin.table("claude-links", {
 	version: 1,
-	columns: { sessionId: str(), workspace: WorkspaceId, through: int(), isMain: bool(), isGone: bool() },
+	columns: {
+		sessionId: str(),
+		workspace: WorkspaceId,
+		through: int(),
+		isMain: bool(),
+		isGone: bool(),
+		isPending: bool(),
+	},
 	key: ["sessionId"],
 	indexes: { by_workspace: ["workspace"] },
 });
@@ -64,6 +78,12 @@ const OldSessions = nibblePlugin.table("claude-sessions-v2", {
 	key: ["thing"],
 	indexes: { by_session: ["sessionId"] },
 });
+const FirstSessions = nibblePlugin.table("claude-sessions", {
+	version: 1,
+	columns: { thing: OldClaudeSessionId, sessionId: str() },
+	key: ["thing"],
+	indexes: { by_session: ["sessionId"] },
+});
 const OldArchive = nibblePlugin.table("claude-archive-v2", {
 	version: 1,
 	columns: { sessionId: str(), name: str(), cwd: str(), startedAt: int(), state: str() },
@@ -71,6 +91,21 @@ const OldArchive = nibblePlugin.table("claude-archive-v2", {
 });
 
 export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
+	host.serve(FirstClaudeStore, (_params, self) => {
+		const old = self.table(FirstSessions);
+		return {
+			old: self.queries(
+				old,
+				{ map: (row) => ({ ...row }), reads: ["thing", "sessionId"] },
+				{ all: (_args: Record<string, never>) => query(FirstSessions) },
+			),
+			forgetOld: ({ thing }, ctx) =>
+				self.tx(async (tx) => {
+					tx.delete(old, { thing });
+					return null;
+				}, ctx),
+		};
+	});
 	host.serve(ClaudeStore, (_params, self) => {
 		const links = self.table(Links);
 		const old = self.table(OldSessions);
@@ -79,7 +114,10 @@ export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
 		const implementation: Implementation<typeof ClaudeStore, Ctx<PiRoamPrincipal>> = {
 			links: self.queries(
 				links,
-				{ map: (row) => ({ ...row }), reads: ["sessionId", "workspace", "through", "isMain", "isGone"] },
+				{
+					map: (row) => ({ ...row }),
+					reads: ["sessionId", "workspace", "through", "isMain", "isGone", "isPending"],
+				},
 				{
 					ofWorkspace: ({ workspace }: { workspace: WorkspaceId }) =>
 						query(Links).where((row) => eq(row.workspace, workspace)),
@@ -104,6 +142,9 @@ export function serveClaudeStore(host: FacetHost<PiRoamPrincipal>): void {
 			put: async (link, ctx) => {
 				const before = link.isMain ? await implementation.of({ workspace: link.workspace }, ctx) : null;
 				return self.tx(async (tx) => {
+					// A chat's own link outlives what another conversation tells of the same session.
+					const kept = await tx.get(links, { sessionId: link.sessionId });
+					if (!link.isMain && kept?.isMain === true && !kept.isGone) return null;
 					if (before !== null && before.sessionId !== link.sessionId) tx.put(links, { ...before, isMain: false });
 					tx.put(links, link);
 					return null;

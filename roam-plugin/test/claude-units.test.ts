@@ -2,12 +2,12 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { Message } from "@earendil-works/pi-roam/v1/worker";
-import { parseRoster, pasted, startedId } from "../plugin/claude-cli.ts";
+import { parseRoster, pasted, scriptArgs, startedId } from "../plugin/claude-cli.ts";
 import { DETAIL_MAX } from "../plugin/claude-contract.ts";
 import { finishedIn, historyOf } from "../plugin/claude-history.ts";
 import { type ClaudeEvent, eventsOf } from "../plugin/claude-log.ts";
-import { turnIn } from "../plugin/claude-mirror.ts";
-import { beforeIn, isSame, toldOf, untypedIn } from "../plugin/claude-prompt.ts";
+import { historyPause, turnIn } from "../plugin/claude-mirror.ts";
+import { beforeIn, isSame, PROMPT_MAX, toldOf, untypedIn } from "../plugin/claude-prompt.ts";
 import { askedOf, decisionOf } from "../plugin/claude-steps.ts";
 
 const user = (content: unknown, more: object = {}) => ({ type: "user", uuid: "u", message: { content }, ...more });
@@ -42,6 +42,11 @@ it("reads the roster: which session runs, works or has a dialog open", () => {
 	assert.throws(() => startedId("Workspace not trusted"), /not trusted/);
 });
 
+it("runs a command on a terminal the way each system's script takes it", () => {
+	assert.deepEqual(scriptArgs("x", "linux"), ["-qec", "x", "/dev/null"]);
+	assert.deepEqual(scriptArgs("x", "darwin"), ["-q", "/dev/null", "sh", "-c", "x"]);
+});
+
 it("types nothing a terminal would read as a key", () => {
 	assert.equal(pasted("a\r\nb\u001b[201~\u0003 ✨"), "\u001b[200~a\nb[201~ ✨\u001b[201~");
 });
@@ -58,6 +63,9 @@ it("never passes another agent's words for the owner's", () => {
 	assert.equal(toldOf(message("person")), "!rm x\n/clear");
 	assert.match(toldOf(message("agent")), /^Written by another agent.*\n> !rm x\n> \/clear$/);
 	assert.ok(isSame("a\n b", "a b") && !isSame("a", "a b"));
+	const long = "a".repeat(PROMPT_MAX);
+	assert.ok(!isSame(`${"a".repeat(5_000)}X`, `${"a".repeat(5_000)}Y`), "only a cut message is told by its start");
+	assert.ok(isSame(long, `${long}more`) && !isSame(long, "a"));
 });
 
 it("takes each terminal message for one of the chat's, and the same words written again for news", () => {
@@ -89,6 +97,15 @@ it("shows a person all of what they allow, or leaves it to the terminal", () => 
 		askedOf(ask("Edit", { file_path: "/a", old_string: "o", new_string: "n", replace_all: true }))?.detail ?? "",
 		/replace_all/,
 	);
+	const withMore = askedOf(
+		ask("ExitPlanMode", {
+			plan: "Tidy up",
+			planFilePath: "/p",
+			allowedPrompts: [{ tool: "Bash", prompt: "push to main" }],
+		}),
+	);
+	assert.match(withMore!.detail, /^Tidy up\n[\s\S]*push to main/);
+	assert.equal(askedOf(ask("ExitPlanMode", { plan: "Tidy up", planFilePath: "/p" }))?.detail, "Tidy up");
 	const long = { questions: [{ question: "Q?", options: [{ label: "A", description: "x".repeat(DETAIL_MAX) }] }] };
 	assert.equal(askedOf(ask("AskUserQuestion", long)), undefined);
 	assert.equal(decisionOf(bash, undefined).behavior, "deny");
@@ -130,4 +147,15 @@ it("follows turns, not the commands Claude Code runs for itself", () => {
 	assert.equal(turnIn(logged(prompt("/model"), prompt("go"), text), false)?.text, "go");
 	assert.equal(turnIn(logged(prompt("/model")), false), undefined);
 	assert.equal(turnIn(logged(prompt("go")), true)?.text, "go");
+});
+
+it("tries a history that doesn't go in for about half an hour, then lets the chat go on", () => {
+	const pauses = [];
+	for (let tries = 1; ; tries++) {
+		const pause = historyPause(tries);
+		if (pause === undefined) break;
+		pauses.push(pause);
+	}
+	const minutes = pauses.reduce((sum, one) => sum + one, 0) / 60_000;
+	assert.ok(pauses[0]! <= 1_000 && minutes > 20 && minutes < 60, String(minutes));
 });

@@ -28,14 +28,21 @@ The model provider's page in Pi's settings has the permission mode of new
 sessions, and whether sessions from a terminal are shown. The mode that never
 asks is not offered there.
 
+Pi makes the first model it finds the default of new chats. So that this is not
+Claude Code without your say, it is offered once this Pi has a model of another
+provider. To use Pi with Claude Code alone, turn on **Offer Claude Code without
+another provider** on that page.
+
 ## Limits
 
 - Text only: pictures and files attached in Pi do not reach Claude.
-- A session open in a terminal can be answered from Pi only when it runs in
-  zellij. In any other terminal, answer there.
-- Model and permission mode are fixed when a session starts. Picking another
-  model in a chat restarts its session with the same conversation, at the next
-  message sent while Claude is idle. A session open in a terminal keeps its own.
+- A session open in a terminal takes messages and **Stop** from Pi only when it
+  runs in zellij, on Linux. What Claude asks can be answered from Pi in any
+  terminal.
+- A running session keeps its model and permission mode. Picking another model
+  in a chat restarts its session with the same conversation, at the next message
+  sent while Claude is idle. Whenever a stopped session is started again, it
+  takes the permission mode set then. One open in a terminal keeps its own.
 - A question too long to show whole is left to the terminal, so nobody allows
   what they can't read.
 - A session whose worktree has work that isn't committed stays on Claude's list
@@ -60,8 +67,8 @@ credentials or its private job files.
 
 Questions reach Pi through a second `PermissionRequest` hook, which
 `scripts/setup-claude-hooks.sh` installs. It writes what Claude asks into
-`$XDG_RUNTIME_DIR/nibble-claude-asks` (the user's alone) and waits for the
-answer. It does nothing when that folder is missing (no Pi Roam, a sandbox) or
+`$XDG_RUNTIME_DIR/nibble-claude-asks` (`$TMPDIR` on a Mac; the user's alone) and
+waits for the answer. It does nothing when that folder is missing (no Pi Roam, a sandbox) or
 for `claude -p`, so scripts never wait for a person. Without the hook, chats
 work but questions show only in the terminal.
 
@@ -74,11 +81,13 @@ Every owner of this Pi can direct Claude Code on this machine, with the
 machine user's Claude sign-in. Only owners and admins can answer what Claude
 asks. A person you let write in one of these chats directs Claude too, and
 what Claude does without asking follows the permission mode, so share them
-only with somebody you would let use this machine. Stay the only owner: Anthropic's terms do not
-allow sharing an account, and the owner decides what Claude may run here.
+only with somebody you would let use this machine. Stay the only owner:
+Anthropic's terms do not allow sharing an account, and the owner decides what
+Claude may run here.
 
 ## Tests
 
+`cargo build --bin nibble` in the repository, then
 `npm run check && npm test && npm run test:page` in `roam-plugin/`. They use a
 throwaway Pi and a stand-in `claude` (`test/fake-claude.mjs`), so they never
 touch real sessions or spend tokens.

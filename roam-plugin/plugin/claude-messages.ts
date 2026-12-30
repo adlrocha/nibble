@@ -20,6 +20,8 @@ export const messages = nibblePlugin.messages({
 			})[mode],
 		mirrors: "Show sessions started in a terminal",
 		mirrorsNote: "Background sessions and open terminals show up as chats. Deleting one here keeps its transcript.",
+		alone: "Offer Claude Code without another provider",
+		aloneNote: "New chats then use it until this Pi has models of another provider.",
 		// Pi counts the steps after it.
 		worked: (place: "first" | "later") => (place === "first" ? "Worked" : "worked"),
 		stepRan: "Ran",

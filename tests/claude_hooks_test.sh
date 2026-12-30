@@ -205,6 +205,21 @@ else
     fail "answer '$(cat "$WORK/answer")', left '$(ls "$ASKS")'"
 fi
 
+# A Mac: no runtime folder, and a `date` without milliseconds.
+mkdir -p "$WORK/mac/bin" "$WORK/mac/tmp"
+printf '#!/bin/sh\necho Darwin\n' > "$WORK/mac/bin/uname"
+printf '#!/bin/sh\n[ "$1" = +%%s ] && echo 1767000000 || echo 17670000003N\n' > "$WORK/mac/bin/date"
+chmod +x "$WORK/mac/bin/uname" "$WORK/mac/bin/date"
+mkdir -m 700 "$WORK/mac/tmp/nibble-claude-asks"
+payload Bash | env -u XDG_RUNTIME_DIR TMPDIR="$WORK/mac/tmp/" PATH="$WORK/mac/bin:$PATH" CLAUDE_CODE_ENTRYPOINT=cli \
+    timeout 10 bash -c "$ASK" > "$WORK/answer" &
+asker=$!
+for _ in $(seq 50); do asked=$(find "$WORK/mac/tmp" -name '*.json'); [ -n "$asked" ] && break; sleep 0.1; done
+if [[ "$(basename "$asked")" =~ ^[0-9]+\.[0-9]+\.json$ ]]; then pass "a Mac's question is named as Pi reads it"; else
+    fail "a Mac's question: '$asked'"; fi
+printf '{}' > "${asked%.json}.answer"
+wait "$asker"
+
 if [ "$failures" -gt 0 ]; then
     echo "$failures claude hook test(s) failed"
     exit 1

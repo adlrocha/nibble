@@ -1,0 +1,7 @@
+{
+	"name": "nibble.sessions",
+	"version": "0.0.1",
+	"title": "Nibble sessions",
+	"description": "What the first Claude dashboard left behind in a Pi.",
+	"icon": "smart_toy"
+}
