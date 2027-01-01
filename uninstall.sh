@@ -205,6 +205,32 @@ done
 # The sessions it copied live in ~/.nibble/sessions, which --keep-config keeps.
 step "Removing the Pi Roam plugin"
 
+# Only the unit nibble wrote is ours to stop and remove. Device-owned units and
+# their drop-ins stay, as does lingering, which other user services may need.
+remove_roam_boot_service() {
+    local unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/pi-roam.service"
+    local marker='# Managed by nibble; put device-specific settings in pi-roam.service.d/*.conf.'
+    if [ ! -f "$unit" ] || [ -L "$unit" ] || ! grep -qF "$marker" "$unit"; then
+        return 0
+    fi
+    if command -v systemctl &>/dev/null && systemctl --user show-environment &>/dev/null; then
+        systemctl --user disable --now pi-roam.service &>/dev/null \
+            || warn "Could not stop Pi Roam's boot service; run: systemctl --user disable --now pi-roam.service"
+    else
+        warn "Could not reach Pi Roam's boot service; run: systemctl --user disable --now pi-roam.service"
+    fi
+    if rm -f "$unit"; then
+        ok "Removed $unit"
+    else
+        warn "Could not remove $unit"
+        return 0
+    fi
+    if command -v systemctl &>/dev/null && systemctl --user show-environment &>/dev/null; then
+        systemctl --user daemon-reload &>/dev/null || warn "Could not reload systemd after removing Pi Roam's service"
+    fi
+}
+remove_roam_boot_service
+
 remove_roam_plugin() {
     # Pi Roam reads XDG_CONFIG_HOME everywhere but on macOS. install.sh has the same rule.
     local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/pi" plugin staged previous artifact found

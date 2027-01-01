@@ -101,7 +101,7 @@ What it aims for:
 - Linux (tested on Arch Linux; macOS works for non-sandbox mode)
 - `npm`, for nibble's Pi Roam plugin; also Node 26.15.1+ on a machine that does not have Pi Roam yet
 
-Podman is installed automatically by `install.sh` if not present. Pi Roam is installed at the version tested by `pi-roam/nibble-sessions/package.json` when it is absent; an existing installation is left alone, with a warning when it is older.
+Podman is installed automatically by `install.sh` if not present. Pi Roam is installed at the version tested by `pi-roam/nibble-sessions/package.json` when it is absent; an existing installation is left alone, with a warning when it is older. On Linux with user systemd, the installer creates and enables `pi-roam.service` and enables lingering so Pi Roam starts at boot before login. Nibble refreshes only units carrying its management marker; existing device-owned units are left unchanged, and device-specific networking or runtime settings belong in `pi-roam.service.d/*.conf`. Boot setup failures are reported without aborting the rest of the installation; Tailscale and other proxy setup remain device-specific. Uninstall stops and removes only a nibble-managed unit.
 
 ### Install
 
