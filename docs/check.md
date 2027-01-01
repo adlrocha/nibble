@@ -76,13 +76,22 @@ The whole branch is reviewed again when you pass `--full`, when the base is anot
 
 ### Models on your machine
 
-A review that did not run is not an LGTM, and the check fails. The usual reason is a model whose allowance is used up.
+Local reviews can use your own subscriptions, so that the one GitHub reviews with is left for GitHub. Name the models once in `~/.nibble/config.toml`, and every `nibble check` on this machine uses them instead of the repository's. They are tried in order until one gives a review:
 
-Set `NIBBLE_REVIEW_MODELS` to review with other models than the repository's, such as those of another subscription. They are tried in order until one gives a review:
+```toml
+[check]
+review_models = ["kimi-coding/k3.1-pro", "zai/glm-5.4"]
+```
+
+`NIBBLE_REVIEW_MODELS` replaces that list for one run:
 
 ```bash
-NIBBLE_REVIEW_MODELS=zai/glm-5.4,kimi-coding/k3.1-pro nibble check
+NIBBLE_REVIEW_MODELS=zai/glm-5.4 nibble check
 ```
+
+With neither, the models in the repository's `[check]` table are used.
+
+A review that did not run is not an LGTM, and the check fails. The usual reason is a model whose allowance is used up.
 
 A model is written as `provider/model`, from pi's built-in list (`pi --list-models`). Providers that need more than a key, such as Azure, don't work. Models you added to pi's `models.json` don't work, because the reviewer doesn't read your pi settings. GitHub keeps using the models in the workflow.
 

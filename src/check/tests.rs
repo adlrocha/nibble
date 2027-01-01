@@ -71,6 +71,7 @@ struct Setup {
     fake: Fake,
     home: tempfile::TempDir,
     env: BTreeMap<String, String>,
+    review_models: Vec<String>,
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -124,6 +125,7 @@ impl Setup {
                 ]
                 .map(|(name, value)| (name.to_string(), value.to_string())),
             ),
+            review_models: Vec::new(),
         }
     }
 
@@ -148,6 +150,7 @@ impl Setup {
             cache: self.home.path().join("cache"),
             turns: self.home.path().join("turns"),
             env: &self.env,
+            review_models: self.review_models.clone(),
             dir: self.work(),
         };
         let mut out = Vec::new();
@@ -449,6 +452,41 @@ fn this_machine_can_name_its_own_models_and_each_gets_only_its_key() {
 }
 
 #[test]
+fn the_users_setting_replaces_the_repositorys_models_and_the_variable_replaces_both() {
+    let config = format!("[check]\nreview_model = \"opencode-go/first\"\n{STEPS}");
+    let setting: crate::config::Config =
+        toml::from_str("[check]\nreview_models = [\"kimi-coding/k3\", \"zai/glm\"]").unwrap();
+    for (variable, expected) in [
+        (None, vec!["kimi-coding/k3", "zai/glm"]),
+        (Some(" , "), vec!["kimi-coding/k3", "zai/glm"]),
+        (Some("zai/other"), vec!["zai/other"]),
+    ] {
+        // Every model fails, so a fallback to the repository's would show up here.
+        let answers = vec![Err("overloaded"); expected.len()];
+        let mut setup = Setup::new(&config, &answers);
+        setup.review_models = setting.check.review_models.clone();
+        for name in ["ZAI_API_KEY", "KIMI_API_KEY"] {
+            setup.env.insert(name.to_string(), "key".to_string());
+        }
+        if let Some(models) = variable {
+            setup
+                .env
+                .insert(MODELS_NAME.to_string(), models.to_string());
+        }
+        assert_eq!(setup.run().unwrap().0, KEEP_WORKING);
+        let asked: Vec<String> = setup
+            .reviewed()
+            .iter()
+            .map(|call| match &call.env {
+                Env::Only(seen) => seen["REVIEW_MODEL"].clone(),
+                Env::Inherit(_) => panic!("the reviewer inherits nothing"),
+            })
+            .collect();
+        assert_eq!(asked, expected);
+    }
+}
+
+#[test]
 fn keys_are_read_under_the_names_pi_uses() {
     for (model, name) in [
         ("opencode-go/m", "OPENCODE_API_KEY"),
@@ -550,6 +588,7 @@ fn a_step_over_its_time_says_so() {
         cache: PathBuf::new(),
         turns: PathBuf::new(),
         env: &setup.env,
+        review_models: Vec::new(),
         dir: setup.work(),
     };
     let config = config::parse(STEPS).unwrap();

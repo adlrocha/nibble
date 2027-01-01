@@ -33,6 +33,8 @@ Do this before **every** push, also when the pull request is already open and th
 
 The advice in step 4 on findings that keep coming back applies here too.
 
+Local reviews use the user's own subscriptions first, from `review_models` under `[check]` in `~/.nibble/config.toml`, so the shared allowance is left for GitHub. Without that setting they use the repository's models, which usually spend it.
+
 If the review did not run, that is not an LGTM. The report says why. When a model's allowance is used up, name models of the user's other subscriptions and run it again:
 
 ```bash
