@@ -102,6 +102,14 @@ jobs:
           npm test
           npm run test:page
 
+      - name: Pi Roam subscriptions checks and tests
+        working-directory: pi-roam/subscriptions
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
+          npm run test:page
+
   changes:
     runs-on: ubuntu-latest
     outputs:
