@@ -63,11 +63,11 @@ function useUsage(): Usage {
 
 const hasReset = ({ resetsAt }: Limit, now: number) => resetsAt !== null && resetsAt <= now;
 
-/** The button, drawn once there is a subscription to show. */
+/** The button, drawn once there is a subscription to show, or a reason why they can't be read. */
 export function SubscriptionsButton() {
 	const usage = useUsage();
 	const phone = useNarrowViewport();
-	if (usage.all.length === 0) return null;
+	if (usage.all.length === 0 && usage.error === undefined) return null;
 	return phone ? <PhoneButton {...usage} /> : <DesktopButton {...usage} />;
 }
 
@@ -80,6 +80,7 @@ function useTitle({ all, now }: Usage): string {
 function PhoneButton(usage: Usage) {
 	const { t } = useMessages(messages);
 	const sheet = useSheet();
+	const title = useTitle(usage);
 	const open = () => {
 		usage.reload();
 		sheet.open("subscriptions");
@@ -87,7 +88,7 @@ function PhoneButton(usage: Usage) {
 	return (
 		<>
 			<Button data-subscriptions-button="" hierarchy="tertiary" iconStart={<MonitoringIcon />} onClick={open}>
-				<span className={styles.name}>{useTitle(usage)}</span>
+				<span className={styles.name}>{title}</span>
 			</Button>
 			{sheet.isOpen("subscriptions") ? (
 				<SheetFrame onClose={sheet.close} title={t("title")}>
@@ -101,6 +102,7 @@ function PhoneButton(usage: Usage) {
 function DesktopButton(usage: Usage) {
 	const { t } = useMessages(messages);
 	const popup = usePopup();
+	const title = useTitle(usage);
 	return (
 		<Popover.Root popup={popup}>
 			<Popover.Trigger
@@ -108,7 +110,7 @@ function DesktopButton(usage: Usage) {
 				onClick={usage.reload}
 				render={<Button hierarchy="tertiary" iconStart={<MonitoringIcon />} />}
 			>
-				<span className={styles.name}>{useTitle(usage)}</span>
+				<span className={styles.name}>{title}</span>
 			</Popover.Trigger>
 			<Popover.Portal>
 				<Popover.Positioner align="start" side="inline-end" sideOffset={4}>

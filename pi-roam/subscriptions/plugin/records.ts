@@ -7,7 +7,7 @@ import type { EpochMs } from "@earendil-works/pi-roam/v1";
 import type { Limit, Subscription } from "./contract.ts";
 
 /** Where Omarchy writes the records. */
-export const recordsFolder = (): string =>
+const recordsFolder = (): string =>
 	join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "omarchy", "agents", "usage");
 
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -28,7 +28,7 @@ function limitOf(value: unknown): Limit {
 }
 
 /** The subscription a record tells of; `undefined` for an agent that isn't used here or has no plan to show. */
-export function subscriptionOf(id: string, record: unknown): Subscription | undefined {
+function subscriptionOf(id: string, record: unknown): Subscription | undefined {
 	if (!isObject(record)) throw new Error("not a usage record");
 	const limits = Array.isArray(record.limits) ? record.limits.map(limitOf) : [];
 	const problem = [text(record.usageStatusText), text(record.authHelpText)].filter((part) => part !== "").join(". ");

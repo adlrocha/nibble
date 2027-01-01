@@ -1,6 +1,6 @@
 # Subscriptions
 
-The **Subscriptions** button is under Search in Pi Roam's coding rail, and in the drawer on a phone. It lists each coding subscription with how much of every window is used and when it resets. When a plan has nothing left, the button says so: "Subscriptions · 1 used up". Only the owner sees it. It installs with nibble.
+The **Subscriptions** button is under Search in Pi Roam's coding rail, and in the drawer on a phone. It lists each coding subscription with how much of every window is used and when it resets. Only plans with usage windows are listed, not prepaid balances. When a plan has nothing left, the button says so: "Subscriptions · 1 used up". Only the owner sees it. It installs with nibble.
 
 ## Where the numbers come from
 
