@@ -17,23 +17,25 @@ const momentOf = (ms: unknown): EpochMs | null =>
 	typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? (Math.floor(ms) as EpochMs) : null;
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
 
-function limitOf(value: unknown): Limit[] {
-	if (!isObject(value) || typeof value.percent !== "number" || !Number.isFinite(value.percent)) return [];
-	return [
-		{
-			label: text(value.label),
-			used: Math.max(0, value.percent),
-			resetsAt: momentOf(Date.parse(text(value.resetsAt))),
-		},
-	];
+function limitOf(value: unknown): Limit {
+	if (!isObject(value) || typeof value.percent !== "number" || !Number.isFinite(value.percent))
+		throw new Error("not a limit");
+	return {
+		label: text(value.label),
+		used: Math.max(0, value.percent),
+		resetsAt: momentOf(Date.parse(text(value.resetsAt))),
+	};
 }
 
 /** The subscription a record tells of; `undefined` for an agent that isn't used here or has no plan to show. */
 export function subscriptionOf(id: string, record: unknown): Subscription | undefined {
 	if (!isObject(record)) throw new Error("not a usage record");
-	const limits = Array.isArray(record.limits) ? record.limits.flatMap(limitOf) : [];
+	const limits = Array.isArray(record.limits) ? record.limits.map(limitOf) : [];
 	const problem = [text(record.usageStatusText), text(record.authHelpText)].filter((part) => part !== "").join(". ");
-	if (record.ready !== true || (limits.length === 0 && problem === "")) return undefined;
+	if (record.ready !== true) return undefined;
+	// Without a limit, only a plan that has a problem is worth a row; a prepaid account has no limits to miss.
+	const prepaid = isObject(record.balance) || isObject(record.spend);
+	if (limits.length === 0 && (problem === "" || prepaid)) return undefined;
 	return {
 		id,
 		name: text(record.name) || id,

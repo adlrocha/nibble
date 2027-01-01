@@ -49,23 +49,29 @@ it("lists the agents with a plan by name, and no account name", async () => {
 	assert.deepEqual([grok.problem, grok.checkedAt], ["Sign-in expired. Start Grok to refresh it.", null]);
 });
 
-it("names a broken record and keeps the others", async () => {
+it("names a broken record, or one with a limit it can't read, and keeps the others", async () => {
 	await write({
 		"kimi.json": "{",
-		"zai.json": {
-			ready: true,
-			name: "Z.ai",
-			limits: [{ label: "Weekly", percent: 0.1, resetsAt: null }, { percent: "?" }],
-		},
+		"claude.json": { ready: true, name: "Claude", limits: [{ label: "Weekly", percent: "?" }] },
+		"zai.json": { ready: true, name: "Z.ai", limits: [{ label: "Weekly", percent: 0.1, resetsAt: "" }] },
 	});
-	const all = await read();
 	assert.deepEqual(
-		all.map(({ name, problem, limits }) => [name, problem, limits.length]),
+		(await read()).map(({ name, problem, limits }) => [name, problem, limits.length]),
 		[
+			["claude", "Couldn't read claude.json", 0],
 			["kimi", "Couldn't read kimi.json", 0],
 			["Z.ai", "", 1],
 		],
 	);
+});
+
+it("leaves out prepaid accounts, also when their check failed", async () => {
+	const prepaid = { ready: true, limits: [], usageStatusText: "Balance check failed" };
+	await write({
+		"openrouter.json": { ...prepaid, balance: { remaining: 5 } },
+		"fireworks.json": { ...prepaid, spend: { amount: 1 } },
+	});
+	assert.deepEqual(await read(), []);
 });
 
 it("answers with nothing where Omarchy keeps no records", async () => {
