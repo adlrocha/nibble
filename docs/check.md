@@ -2,7 +2,7 @@
 
 `nibble check` runs a repository's own checks and nibble-review on your committed branch, before you push. Fix what it reports, commit, and run it again until it passes. Then push once. Do the same before every later push to the pull request.
 
-Each push starts a review on GitHub, and those reviews share one allowance across repositories. The last line this command prints says whether to push.
+Each push to a pull request that is ready for review starts a review on GitHub, and those reviews share one allowance across repositories. The last line of a completed run says whether to push.
 
 GitHub still runs CI and nibble-review on the pull request, and `nibble land` only trusts those. A local pass makes that run likely to be the only one. It doesn't replace it.
 

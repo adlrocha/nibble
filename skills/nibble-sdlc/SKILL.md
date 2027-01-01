@@ -29,7 +29,7 @@ Write the planned pull request body to a file outside the repository and pass it
 
 Read the report and resolve everything in it. Fix a finding, or, when it is wrong, say why in the description file, which later becomes the pull request body. Commit and run it again until it exits 0. After the first run, the review covers only what changed since the last one, so later rounds are quick.
 
-Do this before **every** push, also when the pull request is already open and the fix is small. Each push starts a review on GitHub, which uses an allowance all repositories share. When it runs out, no pull request gets its review.
+Do this before **every** push, also when the pull request is already open and the fix is small. Each push to a pull request that is ready for review starts a review on GitHub, which uses an allowance all repositories share. When it runs out, no pull request gets its review.
 
 The advice in step 4 on findings that keep coming back applies here too.
 
