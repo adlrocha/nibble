@@ -172,7 +172,7 @@ impl Check<'_> {
         } else {
             ("FAILED", KEEP_WORKING)
         };
-        writeln!(out, "{word}: read {}", path.display())?;
+        writeln!(out, "{word}: read {}\n{}", path.display(), report.next())?;
         Ok(code)
     }
 

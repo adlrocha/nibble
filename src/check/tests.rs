@@ -190,6 +190,10 @@ fn passing_steps_and_an_lgtm_pass_and_leave_the_checkout_clean() {
         "{out}"
     );
     assert!(out.contains("PASSED: read ") && out.contains("report.md"));
+    assert!(
+        out.ends_with("also when the pull request is open.\n"),
+        "{out}"
+    );
     assert!(report.starts_with("# nibble check: passed\n"), "{report}");
     assert!(report.contains("| nibble-review | LGTM | 61s |"));
     assert!(report.contains("The review text."));
@@ -292,6 +296,7 @@ fn requested_changes_fail_the_check() {
         let (code, out, _) = Setup::new(STEPS, &[Ok(verdict)]).run().unwrap();
         assert_eq!(code, KEEP_WORKING);
         assert!(out.contains(label), "{out}");
+        assert!(out.contains("\nDon't push yet: every push"), "{out}");
     }
 }
 
@@ -495,6 +500,11 @@ fn a_review_that_cannot_run_fails_the_check_and_says_why() {
         let (code, out, report) = setup.run().unwrap();
         assert_eq!(code, KEEP_WORKING);
         assert!(out.contains("nibble-review: no review"), "{out}");
+        assert!(
+            out.contains("\nDon't push yet: the review did not run"),
+            "{out}"
+        );
+        assert!(out.contains(MODELS_NAME), "{out}");
         assert!(report.contains(message), "{report}");
     }
 }

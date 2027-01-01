@@ -1,6 +1,8 @@
 # nibble check
 
-`nibble check` runs a repository's own checks and nibble-review on your committed branch, before you push. Fix what it reports, commit, and run it again until it passes. Then push once.
+`nibble check` runs a repository's own checks and nibble-review on your committed branch, before you push. Fix what it reports, commit, and run it again until it passes. Then push once. Do the same before every later push to the pull request.
+
+Each push starts a review on GitHub, and those reviews share one allowance across repositories. The last line this command prints says whether to push.
 
 GitHub still runs CI and nibble-review on the pull request, and `nibble land` only trusts those. A local pass makes that run likely to be the only one. It doesn't replace it.
 
@@ -73,6 +75,8 @@ The first review of a branch covers all of it. After that, one reviewer reads on
 The whole branch is reviewed again when you pass `--full`, when the base is another one, when git can't compare the two commits, or when the change since is over 80,000 characters. A pinned nibble-review older than v1.4.0 can't follow up, so it always reviews everything; `nibble sdlc install` moves the pin. The full review on GitHub is still the last gate.
 
 ### Models on your machine
+
+A review that did not run is not an LGTM, and the check fails. The usual reason is a model whose allowance is used up.
 
 Set `NIBBLE_REVIEW_MODELS` to review with other models than the repository's, such as those of another subscription. They are tried in order until one gives a review:
 

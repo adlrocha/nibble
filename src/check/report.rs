@@ -88,6 +88,18 @@ impl Report {
             && matches!(&self.review, Ok(review) if review.verdict == Verdict::Lgtm)
     }
 
+    /// What to do now. Printed by every run, so it also reaches an agent that loaded the
+    /// skill long ago.
+    pub(super) fn next(&self) -> &'static str {
+        if self.passed() {
+            "You can push this commit. Run this again before every later push, also when the pull request is open."
+        } else if self.review.is_err() {
+            "Don't push yet: the review did not run, and that is not an LGTM. If a model's allowance is used up, name models of your other subscriptions in NIBBLE_REVIEW_MODELS and run this again."
+        } else {
+            "Don't push yet: every push to a pull request starts a review on GitHub. Fix what the report says, commit, and run this again until it passes."
+        }
+    }
+
     pub(super) fn markdown(&self) -> String {
         let verdict = if self.passed() { "passed" } else { "failed" };
         let mut text = format!(
