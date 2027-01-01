@@ -26,7 +26,7 @@ import {
 
 it("keeps the source-language summary rule neutral and applies it to the whole response", () => {
 	assert.match(DEFAULT_PROMPT, /entire summary, including headings and labels, in the content's primary language/);
-	assert.doesNotMatch(DEFAULT_PROMPT, /Spanish content: summarize in Spanish/);
+	assert.doesNotMatch(DEFAULT_PROMPT, /summarize in \w/i);
 });
 
 it("caps completion text at the destination field's limit", () => {
