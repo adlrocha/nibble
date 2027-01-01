@@ -6,9 +6,18 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/pi-roam/v1";
 import { builtInPlugin, type KindServer, kindServer, pluginFacet, within } from "@earendil-works/pi-roam/v1/testing";
-import { Inbox, type InboxSettingsId, InboxV1, LINKS_MAX, type LinkId, LinkKind } from "../plugin/contract.ts";
+import {
+	DEFAULT_PROMPT,
+	Inbox,
+	type InboxSettingsId,
+	InboxV1,
+	LINKS_MAX,
+	type LinkId,
+	LinkKind,
+	type LinkRow,
+} from "../plugin/contract.ts";
 import { linkInboxPlugin } from "../plugin/plugin.ts";
-import server from "../plugin/server.ts";
+import server, { pipelineSummaryId } from "../plugin/server.ts";
 
 const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
 const PROVIDER_FACETS = Promise.all(
@@ -261,6 +270,15 @@ describe("editing", () => {
 			store.setPrompt({ settings, prompt: "Long." }, context),
 		]);
 		assert.equal((await store.readSettings({ settings }, context))?.value.promptVersion, 3);
+	});
+
+	it("a default prompt change gives a refetched link a new summary id", () => {
+		const row = { url: "https://example.com/post", source: "An English post." } as LinkRow;
+		const model = "provider/model";
+		const implicit = pipelineSummaryId(row, { prompt: "", promptVersion: 1 }, model);
+		const explicit = pipelineSummaryId(row, { prompt: DEFAULT_PROMPT, promptVersion: 1 }, model);
+		assert.equal(implicit, explicit);
+		assert.notEqual(implicit, pipelineSummaryId(row, { prompt: "A custom prompt.", promptVersion: 2 }, model));
 	});
 
 	it("a retried pipeline run does not write its summary twice", async () => {
