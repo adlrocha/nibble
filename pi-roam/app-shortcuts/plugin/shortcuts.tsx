@@ -6,7 +6,10 @@ import { Apps, homePath, useLinkHref, useMessages, useMessageText, useRegistry }
 import { useId } from "react";
 import { messages } from "./messages.ts";
 
-/** The listed apps, Coding first and marked as the current one. Home is left out: the Pi mark below the rail opens it. */
+/**
+ * The listed apps, Coding first. None is marked as current, which the open chat's row is. Home is left out: the Pi mark
+ * below the rail opens it.
+ */
 export function AppShortcuts() {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
@@ -22,12 +25,7 @@ export function AppShortcuts() {
 				<SideNavigation.List>
 					{apps.map(({ id, title, icon: Icon }) => (
 						<SideNavigation.Item key={id}>
-							<SideNavigation.Link
-								active={id === CodingApp}
-								data-nibble-shortcut={id}
-								href={href(homePath([], id))}
-								iconStart={<Icon />}
-							>
+							<SideNavigation.Link data-nibble-shortcut={id} href={href(homePath([], id))} iconStart={<Icon />}>
 								{text(title)}
 							</SideNavigation.Link>
 						</SideNavigation.Item>

@@ -35,8 +35,8 @@ it("links the listed apps from the top of the rail, Coding first, and opens the 
 	const names = `[...document.querySelectorAll("[data-nibble-shortcut]")].map((link) => link.textContent)`;
 	// Neither Home, nor the apps that say they are not listed (the fixture's, Plugins, the tour).
 	assert.deepEqual(await browser.evaluate(names), ["Coding", "Listed app"]);
-	const current = `[...document.querySelectorAll('${SECTION} [aria-current="page"]')].map((link) => link.textContent)`;
-	assert.deepEqual(await browser.evaluate(current), ["Coding"]);
+	const current = `document.querySelector('${SECTION} [aria-current]') === null`;
+	assert.equal(await browser.evaluate(current), true, "the open chat's row is the current one");
 	const first = `document.querySelector("[data-coding-section]").querySelector("${SECTION}") !== null`;
 	assert.equal(await browser.evaluate(first), true);
 	await browser.click(shortcut(ListedApp));
