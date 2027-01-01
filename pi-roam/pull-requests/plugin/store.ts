@@ -18,16 +18,13 @@ import {
 	union,
 	WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
-import { COMMENTS_MAX, Comment, Explanation } from "./contract.ts";
+import { COMMENTS_MAX, Comment, Explanation, ReviewNow, Viewed } from "./contract.ts";
 import { pullsPlugin } from "./plugin.ts";
 
-const Viewed = obj({ path: str(), digest: str() });
-/** A pull request's row; `pull` is `owner/name#number`. */
-const Kept = obj({ comments: arr(Comment), viewed: arr(Viewed), session: union([WorkspaceId, nul()]) });
-type Kept = Static<typeof Kept>;
 const Pin = obj({ repository: str(), folder: str() });
-const NOTHING: Kept = { comments: [], viewed: [], session: null };
+const NOTHING: ReviewNow = { comments: [], viewed: [], session: null };
 
+/** `pull` is `owner/name#number`. */
 const Reviews = pullsPlugin.table("reviews", {
 	version: 1,
 	columns: {
@@ -53,7 +50,7 @@ export const PullsStore = pullsPlugin.local("store", {
 	version: 1,
 	params: {},
 	members: {
-		review: method(obj({ pull: str() }), Kept),
+		review: method(obj({ pull: str() }), ReviewNow),
 		/** Adds a draft; false when the pull request has as many comments as it keeps. */
 		add: method(obj({ pull: str(), comment: Comment }), bool()),
 		/** Changes a draft's words; a sent comment stays as it was sent. */
@@ -77,14 +74,22 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 		const reviews = self.table(Reviews);
 		const explanations = self.table(Explanations);
 		const pins = self.table(Pins);
-		const read = async (tx: Tx, pull: string): Promise<Kept> => {
+		const read = async (tx: Tx, pull: string): Promise<ReviewNow> => {
 			const row = await tx.get(reviews, { pull });
 			return row === undefined
 				? NOTHING
 				: { comments: row.comments, viewed: row.viewed, session: row.session ?? null };
 		};
-		const write = (tx: Tx, pull: string, { comments, viewed, session }: Kept) =>
+		const write = (tx: Tx, pull: string, { comments, viewed, session }: ReviewNow) =>
 			tx.put(reviews, { pull, comments, viewed, ...(session === null ? {} : { session }) });
+		/** Removes `repository`'s pin, however its name was written: GitHub's names ignore case. */
+		const dropPin = async (tx: Tx, repository: string) => {
+			const name = repository.toLowerCase();
+			const same: string[] = [];
+			for await (const row of tx.rows(pins, query(Pins)))
+				if (row.repository.toLowerCase() === name) same.push(row.repository);
+			for (const one of same) tx.delete(pins, { repository: one });
+		};
 		return {
 			review: ({ pull }, ctx) => self.tx((tx) => read(tx, pull), ctx),
 			add: ({ pull, comment }, ctx) =>
@@ -148,12 +153,13 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				}, ctx),
 			pin: (row, ctx) =>
 				self.tx(async (tx) => {
+					await dropPin(tx, row.repository);
 					tx.put(pins, row);
 					return null;
 				}, ctx),
-			unpin: (row, ctx) =>
+			unpin: ({ repository }, ctx) =>
 				self.tx(async (tx) => {
-					tx.delete(pins, row);
+					await dropPin(tx, repository);
 					return null;
 				}, ctx),
 		};

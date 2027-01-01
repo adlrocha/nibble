@@ -144,7 +144,8 @@ in is refused rather than reset.
 **To uninstall,** run `uninstall.sh` from the source checkout:
 `bash ~/.local/share/nibble/src/uninstall.sh` by default (the directory from
 the table above if you changed it), or `./uninstall.sh` in a clone. It also
-deletes the checkout the one-command install created.
+deletes the checkout the one-command install created. vert stays, because it is
+a tool of its own: delete `~/.local/bin/vert` if you don't want it.
 
 **From a clone,** for development: `./install.sh` (same flags, except
 `--ref`) builds and installs that checkout as it is. Don't mix the two on one

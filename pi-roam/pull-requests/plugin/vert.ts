@@ -33,7 +33,7 @@ export function vertFailure(error: unknown): VertError {
 	if (failed.code === "ENOENT") return new VertError("vert isn't installed; run nibble's installer");
 	const said = typeof failed.stderr === "string" ? failed.stderr.trim() : "";
 	// Before these commands existed, vert took them for a folder and refused the flag.
-	if (said.includes("unexpected argument '--json'"))
+	if (said.includes("unexpected argument '--json'") || said.includes("unrecognized subcommand"))
 		return new VertError(`this vert can't print pull requests; ${UPDATE}`);
 	if (failed.killed === true) return new VertError("vert took too long; try again");
 	const why = said.replace(/^vert: /, "");
@@ -142,10 +142,13 @@ function hunkOf(from: Json): Hunk {
 	};
 }
 
-/** Stands for a file's diff. Line numbers stay out, so a rebase that only moved the lines keeps it. */
-function digestOf(file: Omit<PullFile, "digest">, hunks: readonly Hunk[]): string {
+/**
+ * Stands for a file's diff. Line numbers stay out, so a rebase that only moved the lines keeps it. vert doesn't say
+ * what is in a binary file, so each commit gives one another digest.
+ */
+function digestOf(file: Omit<PullFile, "digest">, hunks: readonly Hunk[], headSha: string): string {
 	const lines = hunks.map((hunk) => hunk.lines.map((line) => [line.kind, line.text]));
-	const parts = [file.path, file.oldPath, file.status, file.added, file.removed, lines];
+	const parts = [file.path, file.oldPath, file.status, file.added, file.removed, file.binary ? headSha : lines];
 	return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
 }
 
@@ -199,6 +202,7 @@ export function parsePulls(json: string): OpenPulls {
 export function parsePull(json: string): WholePull {
 	const answer = output(json);
 	const pull = object(answer.pull, "pull");
+	const headSha = text(pull, "head_sha");
 	const hunks = new Map<string, Hunk[]>();
 	const files = list(answer.files, "files", (from): PullFile => {
 		const file = {
@@ -211,7 +215,7 @@ export function parsePull(json: string): WholePull {
 		};
 		const own = list(from.hunks, "hunks", hunkOf);
 		hunks.set(file.path, own);
-		return { ...file, digest: digestOf(file, own) };
+		return { ...file, digest: digestOf(file, own, headSha) };
 	});
 	return { pull: pullOf(pull), body: text(pull, "body"), state: stateOf(pull, "state"), files, hunks };
 }

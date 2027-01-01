@@ -23,6 +23,8 @@ export const PullsApp = pullsPlugin.app("pulls");
 /** The most characters a comment says, and lines it is on. */
 export const COMMENT_MAX = 8_000;
 export const QUOTE_LINES_MAX = 50;
+/** The most characters of each of those lines a comment keeps, enough to find them again. */
+export const QUOTE_TEXT_MAX = 4_000;
 /** The most comments one pull request keeps. */
 export const COMMENTS_MAX = 200;
 /** A pull request nobody touched for this long is folded in the list and not counted on Home. */
@@ -128,7 +130,7 @@ const ANCHOR = {
 	side: Side,
 	line: int({ min: 1 }),
 	endLine: int({ min: 1 }),
-	quote: arr(str({ max: 4_000 }), { min: 1, max: QUOTE_LINES_MAX }),
+	quote: arr(str({ max: QUOTE_TEXT_MAX }), { min: 1, max: QUOTE_LINES_MAX }),
 	headSha: str({ min: 1, max: 64 }),
 };
 export const CommentBody = str({ min: 1, max: COMMENT_MAX });
@@ -137,10 +139,13 @@ export const CommentBody = str({ min: 1, max: COMMENT_MAX });
 export const Comment = obj({ ...ANCHOR, id: str(), body: str(), at: EpochMs, sentAt: union([EpochMs, nul()]) });
 export type Comment = Static<typeof Comment>;
 
+/** A file the owner has seen, at the diff `digest` stands for. */
+export const Viewed = obj({ path: str(), digest: str() });
+
 /** What the owner did with a pull request here; `session`: the chat its comments go to, while there is one. */
 export const ReviewNow = obj({
 	comments: arr(Comment),
-	viewed: arr(obj({ path: str(), digest: str() })),
+	viewed: arr(Viewed),
 	session: union([WorkspaceId, nul()]),
 });
 export type ReviewNow = Static<typeof ReviewNow>;

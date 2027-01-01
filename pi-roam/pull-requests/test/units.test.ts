@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { EpochMs } from "@earendil-works/pi-roam/v1";
-import type { Comment } from "../plugin/contract.ts";
+import { type Comment, QUOTE_TEXT_MAX } from "../plugin/contract.ts";
 import { placeOf, quoteOf, rowsOf, stretched } from "../plugin/places.ts";
 import { Reads, Turns } from "../plugin/reads.ts";
 import { foldersOf, githubName, Repositories, worktreeOn } from "../plugin/repositories.ts";
@@ -54,6 +54,13 @@ describe("vert's answers", () => {
 		assert.notEqual(digest([...LINES.slice(0, 3), ["added", null, 3, "const three = 4;"]]), digest(LINES));
 	});
 
+	it("changes a binary file's digest with every commit, since its content isn't known", () => {
+		const image = { ...file("logo.png", []), binary: true, hunks: [] };
+		const digest = (head_sha: string) => parsed([image], { head_sha }).files[0]?.digest;
+		assert.equal(digest("a"), digest("a"));
+		assert.notEqual(digest("a"), digest("b"));
+	});
+
 	it("reads an explanation, with only the rules the change strains", () => {
 		const read = parseExplanation(JSON.stringify({ ...whole(7, []), explanation: EXPLANATION }));
 		assert.equal(read.headSha, "a".repeat(40));
@@ -79,6 +86,7 @@ describe("vert's answers", () => {
 		});
 		await assert.rejects(missing.pulls("/x"), /isn't installed/);
 		assert.match(vertFailure({ stderr: "error: unexpected argument '--json' found" }).message, /installer again/);
+		assert.match(vertFailure({ stderr: "error: unrecognized subcommand 'prs'" }).message, /installer again/);
 		assert.equal(vertFailure({ stderr: "vert: not signed in\n" }).message, "not signed in");
 	});
 });
@@ -122,6 +130,28 @@ describe("repositories", () => {
 		assert.equal((await repositories.at(tree))?.folder, stubs.repository);
 	});
 
+	it("looks at a few folders at once, and says so when git can't run", async () => {
+		const sessions = Array.from({ length: 60 }, (_, at) => ({
+			host_workspace: join(stubs.home, String(at)),
+			updated_at: new Date().toISOString(),
+		}));
+		let running = 0;
+		let most = 0;
+		const busy = new Repositories(async (_program, args) => {
+			if (args[0] === "session") return JSON.stringify(sessions);
+			most = Math.max(most, ++running);
+			await new Promise(setImmediate);
+			running--;
+			return args.includes("remote") ? "git@github.com:acme/app.git" : "/srv/app/.git";
+		});
+		assert.equal((await busy.used(0)).length, 1);
+		assert.equal(most, 8);
+		const broken = new Repositories(async () => {
+			throw Object.assign(new Error("spawn git EMFILE"), { code: "EMFILE" });
+		});
+		await assert.rejects(broken.at(stubs.home), /EMFILE/);
+	});
+
 	it("leaves out sessions before the span", () => {
 		const json = JSON.stringify([
 			{ host_workspace: "/a", updated_at: "2026-01-01T00:00:00Z" },
@@ -147,6 +177,14 @@ describe("comments on a diff", () => {
 		];
 		const after = rowsOf(parsed([file("src/a.ts", pushed)]).hunks.get("src/a.ts") ?? []);
 		assert.equal(placeOf(after, comment({ line: 38 })), 3);
+	});
+
+	it("stand on a line longer than a comment keeps", () => {
+		const long: Line[] = [["added", null, 1, "x".repeat(QUOTE_TEXT_MAX + 1)]];
+		const wide = rowsOf(parsed([file("a.min.js", long)]).hunks.get("a.min.js") ?? []);
+		const quote = quoteOf(wide, { side: "new", from: 1, to: 1 });
+		assert.equal(quote[0]?.length, QUOTE_TEXT_MAX);
+		assert.equal(placeOf(wide, comment({ quote, line: 1 })), 1);
 	});
 
 	it("are outdated once their text is gone", () => {

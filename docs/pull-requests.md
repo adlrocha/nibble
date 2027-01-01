@@ -10,16 +10,16 @@ The **Pull requests** app shows the open pull requests of the repositories you w
 
 ## Reviewing one
 
-- Press a line number to comment on that line, and hold Shift to take the lines up to another one. Comments are saved as drafts.
+- Press a line number to comment on that line, and hold Shift to take the lines up to another one, at most 50 within one block of the diff. Past that, only the line you pressed last is taken. Comments are saved as drafts.
 - After a push, a comment stays beside its lines if their text is still there. Otherwise it shows above the file with the lines it was about.
-- **Viewed** closes a file. A push opens it again only if it changed that file's diff.
+- **Viewed** closes a file. A push opens it again only if it changed that file's diff. Every push opens a binary file again, because vert can't tell whether it changed.
 - **Explain** has an agent read the change with `vert pr --explain`. It uses your model, so it only runs when you press it. It takes a few minutes, and you can leave the page meanwhile.
 
 ## Sending comments
 
 **Send** puts every draft in one message to the pull request's review chat. The first send starts that chat, in the folder where the branch is checked out or else in the repository's main folder, and later sends go to the same one. If you archive or delete the chat, the next send starts another.
 
-The agent is told to work on the pull request's branch, to answer questions in the chat, and not to post on GitHub. The app itself writes nothing to GitHub.
+The agent is told to work on the pull request's branch, to answer questions in the chat, and not to post your comments on GitHub. It follows the repository's own rules, so it may commit and push its changes to the branch. The app itself writes nothing to GitHub.
 
 ## When something is missing
 

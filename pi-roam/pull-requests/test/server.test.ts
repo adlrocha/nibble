@@ -113,7 +113,7 @@ it("keeps an added repository whatever the sessions say, until it is taken out",
 		await assert.rejects(pulls.pin({ folder: stubs.home }, ctx), /origin is on GitHub/);
 		await pulls.pin({ folder: stubs.repository }, ctx);
 		assert.deepEqual(await list(), [{ repository: "acme/app", folder: stubs.repository, pinned: true }]);
-		await pulls.unpin({ repository: "acme/app" }, ctx);
+		await pulls.unpin({ repository: "Acme/App" }, ctx);
 		assert.deepEqual(await list(), []);
 	});
 });

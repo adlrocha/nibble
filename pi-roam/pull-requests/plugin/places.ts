@@ -1,6 +1,6 @@
 // Where comments stand on a diff: the lines they were written on are found again by their text, so a push that moves
 // them keeps the comment beside them.
-import type { Comment, Hunk, Side } from "./contract.ts";
+import { type Comment, type Hunk, QUOTE_TEXT_MAX, type Side } from "./contract.ts";
 
 /** A line as the page draws it: a hunk's head, or a line of it; `hunk` from 0. */
 export type Row =
@@ -24,16 +24,16 @@ export function rowsOf(hunks: readonly Hunk[]): Row[] {
 	]);
 }
 
-/** The rows that show `side`, in order, with the row's index. */
+/** The rows that show `side`, in order, with the row's index and as much of its text as a comment keeps. */
 function sideRows(rows: readonly Row[], side: Side) {
 	return rows.flatMap((row, index) => {
 		if (row.kind === "head") return [];
 		const number = row[side];
-		return number === null ? [] : [{ index, number, text: row.text, hunk: row.hunk }];
+		return number === null ? [] : [{ index, number, text: row.text.slice(0, QUOTE_TEXT_MAX), hunk: row.hunk }];
 	});
 }
 
-/** The text of `lines`, as far as the diff shows them. */
+/** The text of `lines`, as far as the diff shows them and a comment keeps it. */
 export function quoteOf(rows: readonly Row[], lines: Lines): string[] {
 	return sideRows(rows, lines.side)
 		.filter(({ number }) => number >= lines.from && number <= lines.to)

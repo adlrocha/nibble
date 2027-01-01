@@ -41,7 +41,8 @@ export const messages = pullsPlugin.messages({
 		binary: "A binary file: no lines to show.",
 		noLines: "No changed lines.",
 		commentOn: (line: number) => `Comment on line ${line}`,
-		lineHint: "Press a line number to comment on it; hold Shift and press another to take the lines between.",
+		lineHint:
+			"Press a line number to comment on it; hold Shift and press another in the same block to take up to 50 lines.",
 		lines: (from: number, to: number) => (from === to ? `Line ${from}` : `Lines ${from}–${to}`),
 		beforeChange: "before the change",
 		comment: "Comment",

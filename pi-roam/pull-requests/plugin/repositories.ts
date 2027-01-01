@@ -4,10 +4,13 @@ import { execFile } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute } from "node:path";
 import { promisify } from "node:util";
+import { Turns } from "./reads.ts";
 
 const execFileAsync = promisify(execFile);
 /** More sessions than 90 days hold. */
 const SESSIONS = 5_000;
+/** Folders looked at together; each runs git twice. */
+const AT_ONCE = 8;
 
 /** Runs a program and answers what it printed. */
 export type Runner = (program: string, args: readonly string[]) => Promise<string>;
@@ -79,6 +82,7 @@ async function standing(folder: string): Promise<string | undefined> {
 /** Finds repositories through nibble and git. */
 export class Repositories {
 	readonly #run: Runner;
+	readonly #turns = new Turns(AT_ONCE);
 
 	constructor(run: Runner = runProgram) {
 		this.#run = run;
@@ -96,8 +100,10 @@ export class Repositories {
 			const repository = githubName(await this.#run("git", ["-C", from, "remote", "get-url", "origin"]));
 			if (repository === undefined) return undefined;
 			return { repository, folder: basename(common) === ".git" ? dirname(common) : common };
-		} catch {
-			// Not in a repository, or one without an origin: git says so by failing.
+		} catch (error) {
+			// Not in a repository, or one without an origin: git says so by exiting with a number.
+			if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string")
+				throw error;
 			return undefined;
 		}
 	}
@@ -107,7 +113,10 @@ export class Repositories {
 		const nibble = process.env.NIBBLE_BIN ?? "nibble";
 		const json = await this.#run(nibble, ["session", "search", "--json", "--limit", String(SESSIONS)]);
 		const found = await Promise.all(
-			[...foldersOf(json, since)].map(async ([folder, at]) => ({ at, found: await this.at(folder) })),
+			[...foldersOf(json, since)].map(async ([folder, at]) => ({
+				at,
+				found: await this.#turns.run(() => this.at(folder)),
+			})),
 		);
 		const names = new Map<string, Used>();
 		for (const { at, found: one } of found.sort((a, b) => b.at - a.at)) {
