@@ -168,10 +168,11 @@ What `install.sh` does:
 3. Installs `nibble` to `~/.local/bin/`
 4. Copies wrappers to `~/.agent-tasks/wrappers/`
 5. Installs Claude Code hooks to `~/.claude/settings.json`
-6. Installs Pi Roam when needed and installs the `nibble-sessions` plugin, then starts or updates the server
-7. Installs the Claude Code status line script (see [Status Line](#status-line))
-8. Builds the sandbox image (`nibble-sandbox:latest`)
-9. Enables `nibble-resume.service` (systemd user service, resumes agents on reboot)
+6. Installs or updates [vert](https://github.com/adlrocha/vert), unless told not to (`--no-vert`); if that fails it warns and goes on
+7. Installs Pi Roam when needed and installs the `nibble-sessions` plugin, then starts or updates the server
+8. Installs the Claude Code status line script (see [Status Line](#status-line))
+9. Builds the sandbox image (`nibble-sandbox:latest`)
+10. Enables `nibble-resume.service` (systemd user service, resumes agents on reboot)
 
 ---
 

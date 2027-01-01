@@ -10,7 +10,7 @@ import { PullsAppView } from "../plugin/app.tsx";
 import { type PullKey, Pulls } from "../plugin/contract.ts";
 import { PullsTile } from "../plugin/home-tile.tsx";
 import web from "../plugin/web.tsx";
-import { failWith, push, script } from "./app.node.ts";
+import { failWith, hold, push, script } from "./app.node.ts";
 
 const PAGE = [{ name: "pulls", facet: web }];
 
@@ -92,6 +92,24 @@ it("comments on lines, keeps the comment beside them after a push, and sends it 
 	await page.screen.findByRole("button", { name: "Open review chat" });
 	await shows("src/a.ts", "Line 2 · Sent");
 	assert.equal(page.screen.queryByRole("button", { name: /^Send/ }), null);
+});
+
+it("keeps a comment saved while a slow refresh was under way", async () => {
+	const page = await openPull();
+	await shows("src/a.ts", "const two = 2;");
+	await hold(true);
+	const refresh = await page.screen.findByRole("button", { name: "Refresh" });
+	await page.user.click(refresh);
+	const [line] = await fileOf("src/a.ts").findAllByRole("button", { name: "Comment on line 1" });
+	await page.user.click(line!);
+	await page.user.type(await fileOf("src/a.ts").findByRole("textbox", { name: "Your comment" }), "Keep me");
+	await page.user.click(await fileOf("src/a.ts").findByRole("button", { name: "Save comment" }));
+	await shows("src/a.ts", "Keep me");
+	assert.ok((refresh as HTMLButtonElement).disabled, "the refresh still runs");
+	await hold(false);
+	await waitFor(() => assert.ok(!(refresh as HTMLButtonElement).disabled));
+	await shows("src/a.ts", "Keep me");
+	await page.screen.findByRole("button", { name: "Send 1 comment to the agent" });
 });
 
 it("closes a viewed file, and shows it again only once a push changed it", async () => {

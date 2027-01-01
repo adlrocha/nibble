@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { EpochMs } from "@earendil-works/pi-roam/v1";
 import { type Comment, QUOTE_TEXT_MAX } from "../plugin/contract.ts";
-import { placeOf, quoteOf, rowsOf, stretched } from "../plugin/places.ts";
+import { commentsOf, placeOf, quoteOf, rowsOf, stretched } from "../plugin/places.ts";
 import { Reads, Turns } from "../plugin/reads.ts";
 import { foldersOf, githubName, Repositories, worktreeOn } from "../plugin/repositories.ts";
 import { requestIdOf, reviewMessage } from "../plugin/review.ts";
@@ -185,6 +185,17 @@ describe("comments on a diff", () => {
 		const quote = quoteOf(wide, { side: "new", from: 1, to: 1 });
 		assert.equal(quote[0]?.length, QUOTE_TEXT_MAX);
 		assert.equal(placeOf(wide, comment({ quote, line: 1 })), 1);
+	});
+
+	it("follow a renamed file, unless another file took its name, and say when theirs is gone", () => {
+		const renamed = { path: "src/new.ts", oldPath: "src/a.ts" };
+		const one = comment();
+		const other = comment({ path: "src/left.ts" });
+		const { byFile, gone } = commentsOf([renamed], [one, other]);
+		assert.deepEqual(byFile.get("src/new.ts"), [one]);
+		assert.deepEqual(gone, [other]);
+		const taken = commentsOf([{ path: "src/a.ts", oldPath: null }, renamed], [one]);
+		assert.deepEqual(taken.byFile.get("src/a.ts"), [one]);
 	});
 
 	it("are outdated once their text is gone", () => {

@@ -99,6 +99,7 @@ export class Stubs {
 		process.env.VERT_BIN = this.#program(
 			"vert",
 			`if [ -e "${this.home}/fail" ]; then cat "${this.home}/fail" >&2; exit 2; fi
+while [ -e "${this.home}/hold" ]; do sleep 0.05; done
 case "$*" in *--explain*) cat "${this.home}/explain.json";; prs*) cat "${this.home}/prs.json";; *) cat "${this.home}/pr.json";; esac`,
 		);
 	}
@@ -115,6 +116,12 @@ case "$*" in *--explain*) cat "${this.home}/explain.json";; prs*) cat "${this.ho
 	/** Makes vert fail, saying `words`. */
 	fail(words: string): void {
 		writeFileSync(join(this.home, "fail"), words);
+	}
+
+	/** Makes vert wait before it answers, until let go. */
+	hold(isHeld: boolean): void {
+		if (isHeld) writeFileSync(join(this.home, "hold"), "");
+		else rmSync(join(this.home, "hold"), { force: true });
 	}
 
 	#program(name: string, script: string): string {

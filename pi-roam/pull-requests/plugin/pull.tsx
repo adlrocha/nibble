@@ -14,17 +14,19 @@ import {
 	useWarmCodeColors,
 } from "@earendil-works/pi-roam/v1/web";
 import { TimeAgo } from "@earendil-works/pi-roam/v1/web/sessions";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import styles from "./app.module.css";
 import { CommentCard } from "./comments.tsx";
-import type { CodeRef, PullDetail, PullFile, PullKey, ReviewNow } from "./contract.ts";
+import type { CodeRef, Comment, PullDetail, PullFile, PullKey, ReviewNow } from "./contract.ts";
 import { Explain } from "./explain.tsx";
 import { FileSection } from "./file.tsx";
 import { messages } from "./messages.ts";
 import { PullChips, type PullsHeld, Size } from "./parts.tsx";
+import { commentsOf } from "./places.ts";
 
 /** A file with more changed lines starts closed. */
 const LARGE = 2_000;
+const NO_COMMENTS: readonly Comment[] = [];
 
 type PullProps = {
 	readonly held: PullsHeld;
@@ -43,23 +45,31 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 	const mark = marking.overlap;
 	const [detail, setDetail] = useState<PullDetail>();
 	const [review, setReview] = useState<ReviewNow>();
+	/** How often the owner changed the review here. A read that began before the last change is older than it. */
+	const changes = useRef(0);
+	const onReview = useCallback((changed: ReviewNow) => {
+		changes.current += 1;
+		setReview(changed);
+	}, []);
 	/** Files opened or closed by hand; the others follow their mark and size. */
 	const [opened, setOpened] = useState<Readonly<Record<string, boolean>>>({});
 	const [target, setTarget] = useState<CodeRef>();
 	const load = useCallback(
 		async (fresh: boolean) => {
+			const before = changes.current;
 			const answer = await overlap((ctx) =>
 				Promise.all([plain.detail({ repository, number, fresh }, ctx), plain.review({ repository, number }, ctx)]),
 			);
 			if (answer.kind !== "done") return;
 			setDetail(answer.value[0]);
-			setReview(answer.value[1]);
+			if (changes.current === before) setReview(answer.value[1]);
 		},
 		[number, overlap, plain, repository],
 	);
 	useEffect(() => void load(false), [load]);
 
-	const comments = useMemo(() => Map.groupBy(review?.comments ?? [], ({ path }) => path), [review]);
+	const files = useMemo(() => detail?.files ?? [], [detail]);
+	const { byFile, gone } = useMemo(() => commentsOf(files, review?.comments ?? []), [files, review]);
 	const isViewed = ({ path, digest }: PullFile) =>
 		review?.viewed.some((one) => one.path === path && one.digest === digest) === true;
 	const isOpen = (file: PullFile) => opened[file.path] ?? (!isViewed(file) && file.added + file.removed <= LARGE);
@@ -74,13 +84,10 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 	const setViewed = async ({ path, digest }: PullFile, viewed: boolean) => {
 		const answer = await mark((ctx) => plain.setViewed({ repository, number, path, digest, viewed }, ctx));
 		if (answer.kind !== "done") return;
-		setReview(answer.value);
+		onReview(answer.value);
 		// The mark decides again, so that a push that changes the file shows it.
 		setOpened(({ [path]: _byHand, ...others }) => others);
 	};
-	const files = detail?.files ?? [];
-	const paths = new Set(files.map(({ path }) => path));
-	const gone = (review?.comments ?? []).filter(({ path }) => !paths.has(path));
 	const pull = detail?.pull;
 	return (
 		<div className={styles.app}>
@@ -129,7 +136,7 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 					</>
 				)}
 				<ErrorLine text={reading.error} />
-				{review !== undefined && <Send held={held} onReview={setReview} pullKey={pullKey} review={review} />}
+				{review !== undefined && <Send held={held} onReview={onReview} pullKey={pullKey} review={review} />}
 			</header>
 			{detail === undefined || pull === undefined ? (
 				reading.pending && <Text className={styles.meta}>{t("loading")}</Text>
@@ -171,7 +178,7 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 											comment={comment}
 											held={held}
 											isOutdated
-											onReview={setReview}
+											onReview={onReview}
 											pullKey={pullKey}
 										/>
 									</div>
@@ -182,7 +189,7 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 						<ErrorLine text={marking.error} />
 						{files.map((file) => (
 							<FileSection
-								comments={comments.get(file.path) ?? []}
+								comments={byFile.get(file.path) ?? NO_COMMENTS}
 								file={file}
 								headSha={pull.headSha}
 								held={held}
@@ -191,7 +198,7 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 								// A new diff is read anew; the same one stays as it is, its comment being written too.
 								key={`${file.path}:${file.digest}:${pull.headSha}`}
 								onOpen={onOpen}
-								onReview={setReview}
+								onReview={onReview}
 								onViewed={(one, viewed) => void setViewed(one, viewed)}
 								pullKey={pullKey}
 								target={target?.path === file.path ? target : undefined}

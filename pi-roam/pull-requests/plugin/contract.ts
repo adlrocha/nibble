@@ -136,7 +136,7 @@ const ANCHOR = {
 export const CommentBody = str({ min: 1, max: COMMENT_MAX });
 
 /** A review comment: the owner's draft until `sentAt`. */
-export const Comment = obj({ ...ANCHOR, id: str(), body: str(), at: EpochMs, sentAt: union([EpochMs, nul()]) });
+export const Comment = obj({ ...ANCHOR, id: str(), body: CommentBody, at: EpochMs, sentAt: union([EpochMs, nul()]) });
 export type Comment = Static<typeof Comment>;
 
 /** A file the owner has seen, at the diff `digest` stands for. */

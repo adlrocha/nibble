@@ -1,6 +1,6 @@
 // Where comments stand on a diff: the lines they were written on are found again by their text, so a push that moves
 // them keeps the comment beside them.
-import { type Comment, type Hunk, QUOTE_TEXT_MAX, type Side } from "./contract.ts";
+import { type Comment, type Hunk, type PullFile, QUOTE_TEXT_MAX, type Side } from "./contract.ts";
 
 /** A line as the page draws it: a hunk's head, or a line of it; `hunk` from 0. */
 export type Row =
@@ -15,6 +15,21 @@ export type Row =
 
 /** Lines `from` to `to` of `side`, both included. */
 export type Lines = { readonly side: Side; readonly from: number; readonly to: number };
+
+/** Each file's comments by its path, also those written before it was renamed, and the ones on files no longer there. */
+export function commentsOf(
+	files: readonly Pick<PullFile, "path" | "oldPath">[],
+	comments: readonly Comment[],
+): { readonly byFile: ReadonlyMap<string, readonly Comment[]>; readonly gone: readonly Comment[] } {
+	const now = new Map(files.flatMap(({ path, oldPath }) => (oldPath === null ? [] : [[oldPath, path] as const])));
+	// Last, as another file may have taken a renamed one's name.
+	for (const { path } of files) now.set(path, path);
+	const byFile = Map.groupBy(
+		comments.filter(({ path }) => now.has(path)),
+		({ path }) => now.get(path) ?? path,
+	);
+	return { byFile, gone: comments.filter(({ path }) => !now.has(path)) };
+}
 
 /** The rows of a file's hunks. */
 export function rowsOf(hunks: readonly Hunk[]): Row[] {

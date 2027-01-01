@@ -26,3 +26,8 @@ export async function push(): Promise<void> {
 export async function failWith(words: string): Promise<void> {
 	stubs?.fail(words);
 }
+
+/** Makes vert slow to answer, until let go. */
+export async function hold(isHeld: boolean): Promise<void> {
+	stubs?.hold(isHeld);
+}
