@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "nibble.fixture",
+	"version": "0.1.0",
+	"title": "Fixture",
+	"description": "One listed app and one that is not, for the tests.",
+	"icon": "apps",
+	"requires": []
+}
