@@ -63,7 +63,7 @@
       "skillPath": "skills/nibble-sdlc/SKILL.md",
       "version": "unpinned",
       "license": "proprietary",
-      "computedHash": "8f0532e9022dc4198278ebe9ca02294abd483944eaee4e0d141423a95f854228"
+      "computedHash": "001ccb2ef79ad0b5ece5273bf29b28a56ebfd0c67fdb7a9de06bd3c85ebb82cb"
     },
     "omarchy-migration": {
       "source": "vendored:local",

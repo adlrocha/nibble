@@ -28,6 +28,7 @@ import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { admitOwner, makeThing, OneThing, Things, thingAs, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { ModelDefinitions } from "@earendil-works/pi-roam/v1/server/providers";
 import {
+	DEFAULT_PROMPT,
 	Inbox,
 	type InboxSettingsId,
 	InboxSettingsKind,
@@ -439,7 +440,7 @@ const EMPTY_SETTINGS = { model: null, prompt: "", promptVersion: 1 } as const;
  * The pipeline summary's deterministic id: the same link content, model, prompt and prompt version give the same id,
  * so a persisted run retried after a crash skips the summary it already wrote (no duplicate, no second model call).
  */
-function pipelineSummaryId(
+export function pipelineSummaryId(
 	row: LinkRow,
 	settings: { prompt: string; promptVersion: number },
 	modelLabel: string,
@@ -450,7 +451,8 @@ function pipelineSummaryId(
 	hash.update(row.source ?? "");
 	hash.update("\n");
 	hash.update(modelLabel);
-	hash.update(settings.prompt);
+	const prompt = settings.prompt.trim().length === 0 ? DEFAULT_PROMPT : settings.prompt;
+	hash.update(prompt);
 	hash.update(String(settings.promptVersion));
 	return hash.digest("hex").slice(0, 40);
 }

@@ -191,7 +191,7 @@ export const InboxSettingsId = str<InboxSettingsId>();
 
 /** The default summary instructions, used while the settings' prompt is empty. */
 export const DEFAULT_PROMPT = `Summarize the saved link's content for its owner, who saved it to read later.
-Write in the content's language (Spanish content: summarize in Spanish).
+Write the entire summary, including headings and labels, in the content's primary language. Never switch to another language unless the owner explicitly asks.
 Use short Markdown: 3-5 bullets with the key points, one line with the main claim or argument, and one line on why it is interesting, useful or controversial.
 If the content is an X/Twitter post, name the author and include what any quoted post or community note says.
 Be faithful to the source; never invent facts it doesn't contain. If the content looks incomplete or blocked, say so in one line instead of guessing.`;

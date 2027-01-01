@@ -27,6 +27,18 @@ pub struct Config {
 
     #[serde(default)]
     pub rc: RcConfig,
+
+    #[serde(default)]
+    pub check: CheckConfig,
+}
+
+/// How `nibble check` reviews on this machine, whatever the repository.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CheckConfig {
+    /// Models for local reviews as `provider/model`, first to last, instead of the
+    /// repository's. Empty uses the repository's. See `docs/check.md`.
+    #[serde(default)]
+    pub review_models: Vec<String>,
 }
 
 /// Slack remote control (`nibble rc`) configuration.
