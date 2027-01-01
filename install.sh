@@ -178,6 +178,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --browser)    RUN_BROWSER=true; shift ;;
         --no-pi-roam) NIBBLE_SKIP_PI_ROAM=1; shift ;;
+        --no-vert)    NIBBLE_SKIP_VERT=1; shift ;;
         --ref)        die "--ref only applies to the one-command install; in a checkout, check out the ref and re-run" ;;
         --rebuild)    REBUILD_IMAGE=true; shift ;;
         --recover)
@@ -199,6 +200,7 @@ echo ""
 echo "  Flags: --browser        set up Chromium CDP integration for agents"
 echo "         --rebuild        force rebuild the sandbox container image"
 echo "         --no-pi-roam     skip installing Pi Roam and its plugins"
+echo "         --no-vert        skip installing or updating vert"
 echo "         --recover        restore from a backup zip after install"
 echo "         --ref REF        branch or tag to install (one-command install only)"
 echo ""
@@ -491,6 +493,29 @@ if [ ! -d "$HOME/.pi" ]; then
     warn "$HOME/.pi/ not found — extensions staged in $HOME/.nibble/extensions/ only"
     warn "  (will be installed automatically when you spawn a Pi sandbox)"
 fi
+
+# ── 4b-vert. vert ─────────────────────────────────────────────────────────────
+# Reads changes and pull requests: Alt v opens it, and the Pull requests app in
+# Pi Roam gets its data from it. vert's own installer builds or updates it, and
+# leaves the working binary alone when it can't.
+install_vert() {
+    [ "${NIBBLE_SKIP_VERT:-0}" != 1 ] || {
+        warn "Skipping vert (NIBBLE_SKIP_VERT=1)"
+        return 0
+    }
+    local url="https://raw.githubusercontent.com/adlrocha/vert/main/install.sh" script
+    # Downloaded whole before it runs: half a script must not.
+    if ! script="$(curl -fsSL --retry 2 "$url")"; then
+        warn "Could not download vert's installer; later, run: curl -fsSL $url | bash"
+        return 0
+    fi
+    if VERT_BIN_DIR="$BIN_DIR" bash -c "$script" vert-install </dev/null; then
+        ok "vert → $BIN_DIR/vert"
+    else
+        warn "Could not install vert; later, run: curl -fsSL $url | bash"
+    fi
+}
+install_vert
 
 # ── 4b-roam. Pi Roam plugin ───────────────────────────────────────────────────
 # Copies every Pi Roam conversation to ~/.nibble/sessions/roam, where nibble

@@ -1,0 +1,367 @@
+.app {
+	container: pulls / inline-size;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	box-sizing: border-box;
+	block-size: 100%;
+	min-block-size: 0;
+	padding: var(--semantic-dimension-space-padding-medium);
+}
+
+.header {
+	display: flex;
+	flex: none;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.bar,
+.choices,
+.pullMeta,
+.repositoryHead,
+.actions,
+.refs {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.bar > input {
+	flex: 1 1 14rem;
+}
+
+.choices {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+.choices legend {
+	float: inline-start;
+	padding: 0;
+}
+
+.meta,
+.pullMeta {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	overflow-wrap: anywhere;
+}
+
+.scroll {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-large);
+	min-inline-size: 0;
+	min-block-size: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+.scroll > * {
+	flex: none;
+}
+
+.repository {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+}
+
+.pull {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	inline-size: 100%;
+	padding: var(--semantic-dimension-space-padding-small);
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+
+.pull:hover,
+.treeFile:hover {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
+.pullTitle {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.branch,
+.size {
+	font: var(--semantic-typography-code-secondary);
+}
+
+.branch {
+	overflow-wrap: anywhere;
+}
+
+.size {
+	white-space: nowrap;
+}
+
+.plus {
+	color: var(--semantic-color-text-positive);
+}
+
+.minus {
+	color: var(--semantic-color-text-negative);
+}
+
+.quiet > summary,
+.body > summary {
+	padding: var(--semantic-dimension-space-padding-small);
+	color: var(--semantic-color-text-secondary);
+	cursor: pointer;
+}
+
+.browser {
+	display: grid;
+	flex: 1;
+	grid-template-columns: minmax(12rem, 18rem) minmax(0, 1fr);
+	grid-template-rows: minmax(0, 1fr);
+	gap: var(--semantic-dimension-space-gap-large);
+	min-block-size: 0;
+}
+
+.tree {
+	display: flex;
+	flex-direction: column;
+	min-inline-size: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+.treeFile {
+	display: flex;
+	flex: none;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-x-small);
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: transparent;
+	color: inherit;
+	font: var(--semantic-typography-code-secondary);
+	text-align: start;
+	cursor: pointer;
+}
+
+/* A long path loses its start: the file's name is what tells it apart. */
+.treeName {
+	min-inline-size: 0;
+	overflow: hidden;
+	direction: rtl;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* On a narrow page the files follow one another under the head, without the list. */
+@container pulls (width < 48rem) {
+	.browser {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.tree {
+		display: none;
+	}
+}
+
+.explain,
+.explained,
+.points,
+.comment {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.points ol {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-medium);
+	margin: 0;
+	padding-inline-start: 1.5em;
+}
+
+.ref {
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: var(--semantic-color-text-information);
+	font: var(--semantic-typography-code-secondary);
+	text-align: start;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+
+.ref:hover {
+	text-decoration: underline;
+}
+
+.file {
+	container-type: inline-size;
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+}
+
+.fileHead {
+	position: sticky;
+	z-index: 1;
+	inset-block-start: 0;
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	border-radius: inherit;
+	background: var(--semantic-color-background-canvas);
+}
+
+.fileName {
+	display: flex;
+	flex: 1;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+	padding: 0;
+	border: 0;
+	background: transparent;
+	color: inherit;
+	font: var(--semantic-typography-code-secondary);
+	text-align: start;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+
+.fileBody {
+	scroll-margin-block-start: 3rem;
+	padding-block-end: var(--semantic-dimension-space-padding-small);
+}
+
+/* Room for the lines to come, so that files below don't all count as near. */
+.fileBody:not([data-read]) {
+	min-block-size: 16rem;
+}
+
+.fileBody > :not(.diff) {
+	margin-inline: var(--semantic-dimension-space-padding-small);
+}
+
+.diff {
+	overflow-x: auto;
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-code-secondary);
+	tab-size: 2;
+	-webkit-user-select: text;
+	user-select: text;
+}
+
+.diff > span {
+	display: block;
+	inline-size: max-content;
+	min-inline-size: 100%;
+}
+
+.diff [data-code-block] {
+	display: block;
+}
+
+.row {
+	display: grid;
+	grid-template-columns: 5ch 5ch 2ch auto;
+	min-block-size: 1lh;
+	white-space: pre;
+}
+
+.row[data-change="added"] {
+	background: var(--semantic-color-background-fill-secondary-positive);
+}
+
+.row[data-change="removed"] {
+	background: var(--semantic-color-background-fill-secondary-negative);
+}
+
+.row[data-taken] {
+	background: var(--semantic-color-background-fill-secondary-warning);
+}
+
+.number {
+	padding: 0 var(--semantic-dimension-space-padding-x-small);
+	border: 0;
+	background: transparent;
+	color: var(--semantic-color-text-secondary);
+	font: inherit;
+	text-align: end;
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+button.number {
+	cursor: pointer;
+}
+
+button.number:hover {
+	color: var(--semantic-color-text-primary);
+	text-decoration: underline;
+}
+
+.sign {
+	color: var(--semantic-color-text-secondary);
+	text-align: center;
+	-webkit-user-select: none;
+	user-select: none;
+}
+
+.code {
+	padding-inline-end: var(--semantic-dimension-space-padding-large);
+}
+
+.hunk {
+	scroll-margin-block-start: 3rem;
+	padding: 2px var(--semantic-dimension-space-padding-small);
+	background: var(--semantic-color-background-fill-secondary-information);
+	color: var(--semantic-color-text-on-secondary-fill-information);
+	white-space: pre;
+}
+
+/* In the prose typeface, and not scrolled sideways with the code. */
+.under {
+	position: sticky;
+	inset-inline-start: 0;
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	box-sizing: border-box;
+	inline-size: min(100cqi, 48rem);
+	padding: var(--semantic-dimension-space-padding-small);
+	font: var(--semantic-typography-ui-primary);
+	white-space: normal;
+}
+
+.comment {
+	padding: var(--semantic-dimension-space-padding-small);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-canvas);
+}
+
+.words {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.quote {
+	margin: 0;
+	overflow-x: auto;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-code-secondary);
+}

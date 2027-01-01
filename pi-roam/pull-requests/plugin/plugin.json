@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "nibble.pulls",
+	"version": "0.1.0",
+	"title": "Pull requests",
+	"description": "The open pull requests of the repositories you work in: read their diffs, have vert explain them, and send review comments to an agent.",
+	"icon": "call_split",
+	"requires": ["pi.environments", "pi.sessions"]
+}

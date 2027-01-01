@@ -212,7 +212,7 @@ remove_roam_plugin() {
     staged="$config_dir/plugins/.nibble-sessions.install"
     previous="$config_dir/plugins/.nibble-sessions.previous"
     found=0
-    for plugin in "$config_dir/plugins/nibble-sessions" "$config_dir/plugins/chat-unread" "$config_dir/plugins/link-inbox" "$config_dir/plugins/quick-archive" "$staged" "$previous" "$config_dir/plugins/.nibble-sessions.replaced."*; do
+    for plugin in "$config_dir/plugins/nibble-sessions" "$config_dir/plugins/chat-unread" "$config_dir/plugins/link-inbox" "$config_dir/plugins/quick-archive" "$config_dir/plugins/pull-requests" "$staged" "$previous" "$config_dir/plugins/.nibble-sessions.replaced."*; do
         artifact="$plugin"
         [ -e "$artifact" ] || continue
         found=1
