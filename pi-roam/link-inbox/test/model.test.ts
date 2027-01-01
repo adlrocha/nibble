@@ -13,6 +13,7 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import type { ModelId, ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import { DEFAULT_PROMPT } from "../plugin/contract.ts";
 import {
 	authorize,
 	fileProviders,
@@ -22,6 +23,11 @@ import {
 	textOf,
 	withoutSecrets,
 } from "../plugin/model.ts";
+
+it("keeps the source-language summary rule neutral and applies it to the whole response", () => {
+	assert.match(DEFAULT_PROMPT, /entire summary, including headings and labels, in the content's primary language/);
+	assert.doesNotMatch(DEFAULT_PROMPT, /Spanish content: summarize in Spanish/);
+});
 
 it("caps completion text at the destination field's limit", () => {
 	const message = { content: [{ type: "text", text: "  abcdef  " }] };
