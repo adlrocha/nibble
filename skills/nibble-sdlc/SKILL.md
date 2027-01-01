@@ -27,15 +27,27 @@ Commit, then run `nibble check`. It runs the repository's checks and nibble-revi
 
 Write the planned pull request body to a file outside the repository and pass it with `--description`, so the review judges the change against the spec. On a stacked branch, pass `--base`.
 
-Read the report and resolve everything in it. Fix a finding, or, when it is wrong, say why in the description file, which later becomes the pull request body. Commit and run it again until it exits 0. After the first run, the review covers only what changed since the last one, so later rounds are quick. Each round here saves a push and a CI round.
+Read the report and resolve everything in it. Fix a finding, or, when it is wrong, say why in the description file, which later becomes the pull request body. Commit and run it again until it exits 0. After the first run, the review covers only what changed since the last one, so later rounds are quick.
 
-The advice in step 4 on findings that keep coming back applies here too. If the review itself can't run, ask a sub-agent with no knowledge of this session to review the diff against the spec, and say so in the pull request.
+Do this before **every** push, also when the pull request is already open and the fix is small. Each push to a pull request that is ready for review starts a review on GitHub, which uses an allowance all repositories share. When it runs out, no pull request gets its review.
+
+The advice in step 4 on findings that keep coming back applies here too.
+
+Local reviews use the user's own subscriptions first, from `review_models` under `[check]` in `~/.nibble/config.toml`, so the shared allowance is left for GitHub. Without that setting they use the repository's models, which usually spend it.
+
+If the review did not run, that is not an LGTM. The report says why. When a model's allowance is used up, name models of the user's other subscriptions and run it again:
+
+```bash
+NIBBLE_REVIEW_MODELS=zai/glm-5.4,kimi-coding/k3.1-pro nibble check
+```
+
+Each needs its provider's key in the environment, such as `ZAI_API_KEY` or `KIMI_API_KEY`. Only when none of them gives a review, ask a sub-agent with no knowledge of this session to review the diff against the spec, and say so in the pull request.
 
 ## 4. Open the PR and loop
 
 Open the PR ready for review, because drafts skip the review. Then repeat until nibble-review LGTMs the current head and required checks are green:
 
-- Read every finding and resolve each one, by fixing it or by replying with evidence that it doesn't apply. The reviewer can be wrong, so a well-supported reply is a valid answer.
+- Read every finding and resolve each one, by fixing it (back through step 3 before the push) or by replying with evidence that it doesn't apply. The reviewer can be wrong, so a well-supported reply is a valid answer.
 - Resolve each thread on GitHub once it is settled. Land doesn't merge over an open thread.
 - A push triggers a re-review. A reply alone doesn't, so after a reply-only resolution post `@nibble-review re-review` and wait for the result.
 

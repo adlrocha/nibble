@@ -36,7 +36,7 @@ const KEEP_WORKING: i32 = 11;
 const CONFIG_PATH: &str = ".nibble/sdlc.toml";
 /// The key of the reviewer's own default model.
 const OPENCODE_KEY_NAME: &str = "OPENCODE_API_KEY";
-/// Models for every review on this machine, first to last, instead of the repository's.
+/// Models for this run, first to last, instead of the user's setting and the repository's.
 const MODELS_NAME: &str = "NIBBLE_REVIEW_MODELS";
 /// The version of nibble-review's local report this nibble reads.
 const REVIEW_VERSION: u32 = 1;
@@ -63,6 +63,7 @@ pub(crate) fn cmd_check(args: &CheckArgs) -> Result<i32> {
         cache: crate::land::reviewers_dir()?,
         turns: crate::land::turns_dir()?,
         env: &env,
+        review_models: crate::config::load()?.check.review_models,
         dir: std::env::current_dir().context("no current directory")?,
     };
     check.run(args, &mut std::io::stdout())
@@ -80,6 +81,8 @@ struct Check<'a> {
     /// One lock per review that may run at once on this machine.
     turns: PathBuf,
     env: &'a BTreeMap<String, String>,
+    /// The user's own review models, from `~/.nibble/config.toml`.
+    review_models: Vec<String>,
     dir: PathBuf,
 }
 
@@ -172,7 +175,7 @@ impl Check<'_> {
         } else {
             ("FAILED", KEEP_WORKING)
         };
-        writeln!(out, "{word}: read {}", path.display())?;
+        writeln!(out, "{word}: read {}\n{}", path.display(), report.next())?;
         Ok(code)
     }
 
@@ -382,17 +385,21 @@ impl Check<'_> {
 
     /// The models to try, in order. `None` is the reviewer's own default.
     fn models(&self, config: &Config) -> Vec<Option<String>> {
-        let own: Vec<Option<String>> = self
-            .env
-            .get(MODELS_NAME)
-            .into_iter()
-            .flat_map(|models| models.split(','))
-            .map(str::trim)
-            .filter(|model| !model.is_empty())
-            .map(|model| Some(model.to_string()))
-            .collect();
-        if !own.is_empty() {
-            return own;
+        let named = self.env.get(MODELS_NAME).map(String::as_str).unwrap_or("");
+        let configured = self.review_models.iter().map(String::as_str);
+        for own in [
+            named.split(',').collect::<Vec<_>>(),
+            configured.collect::<Vec<_>>(),
+        ] {
+            let own: Vec<Option<String>> = own
+                .into_iter()
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(|model| Some(model.to_string()))
+                .collect();
+            if !own.is_empty() {
+                return own;
+            }
         }
         std::iter::once(config.review_model.clone())
             .chain(config.review_fallback_model.clone().map(Some))
