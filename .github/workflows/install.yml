@@ -102,6 +102,13 @@ jobs:
           npm test
           npm run test:page
 
+      - name: Pi Roam app shortcuts checks and tests
+        working-directory: pi-roam/app-shortcuts
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
+
   changes:
     runs-on: ubuntu-latest
     outputs:

@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "nibble.shortcuts",
+	"version": "0.1.0",
+	"title": "App shortcuts",
+	"description": "Links to your apps at the top of the coding rail.",
+	"icon": "apps",
+	"requires": ["pi.coding"]
+}
