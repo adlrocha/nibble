@@ -238,6 +238,41 @@ printf 'reference\n' >"$WORK/skill-source/example/references/guide.md"
 )
 pass "install refreshes complete skill directories"
 
+# vert comes from its own installer, here a stub that curl "downloads". A failure is reported and never ends the install.
+awk '/^install_vert\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$INSTALLER" >"$WORK/vert.sh"
+mkdir -p "$WORK/vert-bin"
+cat >"$WORK/vert-bin/curl" <<'STUB'
+#!/bin/sh
+echo curl >>"$VERT_LOG"
+[ "${VERT_CURL:-}" != fail ] || exit 22
+cat <<'SCRIPT'
+if [ "${VERT_BUILD:-}" = fail ]; then exit 1; fi
+mkdir -p "$VERT_BIN_DIR" && echo built >"$VERT_BIN_DIR/vert"
+SCRIPT
+STUB
+chmod +x "$WORK/vert-bin/curl"
+vert() {
+    : >"$WORK/vert.log"
+    # shellcheck disable=SC2016
+    VERT_LOG="$WORK/vert.log" BIN_DIR="$1" PATH="$WORK/vert-bin:$PATH" bash -c 'set -euo pipefail
+ok() { echo "ok: $1"; }
+warn() { echo "warn: $1"; }
+source "$1"; install_vert; echo finished' _ "$WORK/vert.sh" 2>&1
+}
+out=$(vert "$WORK/vert-home") || fail "vert install: $out"
+[ "$(cat "$WORK/vert-home/vert")" = built ] || fail "vert was not installed beside nibble: $out"
+echo working >"$WORK/vert-home/vert"
+for broken in VERT_CURL VERT_BUILD; do
+    out=$(export "$broken=fail" && vert "$WORK/vert-home") || fail "$broken aborted the install: $out"
+    { grep -q '^warn: .*adlrocha/vert' <<<"$out" && grep -q '^finished$' <<<"$out"; } || fail "$broken was not reported: $out"
+    [ "$(cat "$WORK/vert-home/vert")" = working ] || fail "$broken replaced the working vert"
+done
+out=$(NIBBLE_SKIP_VERT=1 vert "$WORK/vert-skip") || fail "skipping vert: $out"
+[ ! -s "$WORK/vert.log" ] || fail "the opt-out still fetched vert"
+flag=$(sed -n 's/^ *--no-vert) *\(.*\); shift ;;$/\1/p' "$INSTALLER")
+[ "$flag" = NIBBLE_SKIP_VERT=1 ] || fail "--no-vert does not skip vert: $flag"
+pass "vert is installed beside nibble, can be skipped, and never ends the install"
+
 # The Pi Roam steps of both scripts, with a stub pi-roam whose server is up.
 # ROAM_APPLY=fail: the server refuses the plugin. UNAME=Darwin: on macOS.
 awk '/^install_roam_plugin\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$INSTALLER" >"$WORK/roam.sh"
