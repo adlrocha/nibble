@@ -38,7 +38,9 @@ function useUsage(): Usage {
 	const me = useMe();
 	const hold = useHeld(Subscriptions, me?.kind === "person" && me.owner ? {} : undefined, []);
 	const source = hold.kind === "ready" ? hold.held.plain : undefined;
-	const { overlap, error } = useAction();
+	const { overlap } = useAction();
+	// Kept until a read succeeds: the action forgets its own error as soon as the next read starts.
+	const [error, setError] = useState<string>();
 	const [read, setRead] = useState<{ readonly all: readonly Subscription[]; readonly now: number }>({
 		all: [],
 		now: 0,
@@ -47,6 +49,7 @@ function useUsage(): Usage {
 		if (source === undefined || document.hidden) return;
 		void overlap((ctx) => source.read({}, ctx)).then((answer) => {
 			if (answer.kind === "done") setRead({ all: answer.value, now: Date.now() });
+			setError(answer.kind === "done" ? undefined : answer.error);
 		});
 	}, [source, overlap]);
 	useEffect(() => {

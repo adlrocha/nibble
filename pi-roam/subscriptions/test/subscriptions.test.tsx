@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { within } from "@testing-library/dom";
+import { waitFor, within } from "@testing-library/dom";
 import { SubscriptionsButton } from "../plugin/subscriptions.tsx";
 import web from "../plugin/web.tsx";
-import { writeNothing, writeUsual } from "./records.node.ts";
+import { writeNothing, writeUnreadable, writeUsual } from "./records.node.ts";
 
 const FACETS = [{ name: "subscriptions", facet: web }];
 const rowOf = (id: string) => within(document.querySelector<HTMLElement>(`[data-subscription="${id}"]`)!);
@@ -44,4 +44,23 @@ it("draws nothing where Omarchy keeps no records", async () => {
 	page.render(<SubscriptionsButton />);
 	await page.loaded();
 	assert.equal(page.screen.queryByRole("button"), null);
+});
+
+it("says why the records can't be read, keeps saying it through the next read, and forgets it once one works", async () => {
+	await writeUnreadable();
+	const page = await componentPage({ as: "owner", facets: FACETS });
+	page.render(<SubscriptionsButton />);
+	const button = await page.screen.findByRole("button", { name: "Subscriptions" });
+	// The press reads again, and fails again.
+	await page.user.click(button);
+	const popup = within(await page.screen.findByRole("dialog"));
+	const words = (await popup.findByRole("alert")).textContent;
+	assert.ok(words);
+	await page.loaded();
+	assert.ok(button.isConnected, "the same button, through the failed read");
+
+	await writeUsual();
+	document.dispatchEvent(new Event("visibilitychange"));
+	await popup.findByRole("heading", { name: "Z.ai Pro" });
+	await waitFor(() => assert.equal(popup.queryByRole("alert"), null));
 });

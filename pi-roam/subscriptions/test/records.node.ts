@@ -67,3 +67,10 @@ export async function writeNothing(): Promise<void> {
 	await write({});
 	rmSync(join(state!, "omarchy"), { recursive: true });
 }
+
+/** A file where the records' folder should be, so that every read fails. */
+export async function writeUnreadable(): Promise<void> {
+	await writeNothing();
+	mkdirSync(join(state!, "omarchy", "agents"), { recursive: true });
+	writeFileSync(join(state!, "omarchy", "agents", "usage"), "");
+}
