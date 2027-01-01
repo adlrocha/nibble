@@ -6,7 +6,7 @@ import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor, within } from "@testing-library/dom";
 import { SubscriptionsButton } from "../plugin/subscriptions.tsx";
 import web from "../plugin/web.tsx";
-import { writeNothing, writeUnreadable, writeUsual } from "./records.node.ts";
+import { releaseRead, waitForHeldRead, writeHeld, writeNothing, writeUnreadable, writeUsual } from "./records.node.ts";
 
 const FACETS = [{ name: "subscriptions", facet: web }];
 const rowOf = (id: string) => within(document.querySelector<HTMLElement>(`[data-subscription="${id}"]`)!);
@@ -63,4 +63,20 @@ it("says why the records can't be read, keeps saying it through the next read, a
 	document.dispatchEvent(new Event("visibilitychange"));
 	await popup.findByRole("heading", { name: "Z.ai Pro" });
 	await waitFor(() => assert.equal(popup.queryByRole("alert"), null));
+});
+
+it("keeps the newer answer when an older read ends after it", async () => {
+	await writeHeld();
+	const page = await componentPage({ as: "owner", facets: FACETS });
+	page.render(<SubscriptionsButton />);
+	await waitForHeldRead();
+	await writeUsual();
+	document.dispatchEvent(new Event("visibilitychange"));
+	// Opened first: a press reads again, which would hide what the older answer did.
+	await page.user.click(await page.screen.findByRole("button", { name: "Subscriptions · 1 used up" }));
+	await page.screen.findByRole("heading", { name: "Z.ai Pro" });
+	await releaseRead();
+	await page.loaded();
+	assert.equal(page.screen.queryByRole("heading", { name: "Old answer" }), null);
+	page.screen.getByRole("heading", { name: "Z.ai Pro" });
 });

@@ -1,7 +1,9 @@
 // Usage records as Omarchy writes them, in a state folder of the test's own.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { closeSync, constants, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 let state: string | undefined;
 process.on("exit", () => state && rmSync(state, { recursive: true, force: true }));
@@ -73,4 +75,35 @@ export async function writeUnreadable(): Promise<void> {
 	await writeNothing();
 	mkdirSync(join(state!, "omarchy", "agents"), { recursive: true });
 	writeFileSync(join(state!, "omarchy", "agents", "usage"), "");
+}
+
+let held: { readonly folder: string; readonly pipe: number } | undefined;
+
+/** Records whose read hangs, as one of them is a pipe nobody writes to; `waitForHeldRead` and `releaseRead` go on. */
+export async function writeHeld(): Promise<void> {
+	await write({});
+	execFileSync("mkfifo", [join(state!, "omarchy", "agents", "usage", "old.json")]);
+}
+
+/** Waits until the server reads the pipe, then lets the next `write` make a folder of its own. */
+export async function waitForHeldRead(): Promise<void> {
+	const pipe = join(state!, "omarchy", "agents", "usage", "old.json");
+	while (held === undefined)
+		try {
+			// Without a reader this fails at once.
+			held = { folder: state!, pipe: openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK) };
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENXIO") throw error;
+			await sleep(10);
+		}
+	state = undefined;
+}
+
+/** Ends the held read with an old record. */
+export async function releaseRead(): Promise<void> {
+	const { folder, pipe } = held!;
+	held = undefined;
+	writeSync(pipe, JSON.stringify(record("old", "Old answer", { limits: [limit("Weekly", 1, HOUR)] })));
+	closeSync(pipe);
+	rmSync(folder, { recursive: true, force: true });
 }

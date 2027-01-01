@@ -15,7 +15,7 @@ import {
 	usePopup,
 	useSheet,
 } from "@earendil-works/pi-roam/v1/web";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type Limit, type Subscription, Subscriptions } from "./contract.ts";
 import { messages } from "./messages.ts";
 import styles from "./subscriptions.module.css";
@@ -45,9 +45,14 @@ function useUsage(): Usage {
 		all: [],
 		now: 0,
 	});
+	// Reads may overlap (the minute's, a press, a return to the tab), and only the one asked last counts.
+	const latest = useRef(0);
 	const reload = useCallback(() => {
 		if (source === undefined || document.hidden) return;
+		latest.current += 1;
+		const turn = latest.current;
 		void overlap((ctx) => source.read({}, ctx)).then((answer) => {
+			if (turn !== latest.current) return;
 			if (answer.kind === "done") setRead({ all: answer.value, now: Date.now() });
 			setError(answer.kind === "done" ? undefined : answer.error);
 		});
