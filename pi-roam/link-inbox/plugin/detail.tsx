@@ -14,7 +14,7 @@ import {
 	useHeld,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { ModelPicker, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
+import { ModelPicker, type SessionModelsHold, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useState } from "react";
 import styles from "./app.module.css";
 import { type LinkId, LinkKind, type LinkRow, type Summary, type Turn } from "./contract.ts";
@@ -96,15 +96,7 @@ export function DetailBody({ held, onBack }: { readonly held: HeldOfLink; readon
 				</Stack>
 				<FetchPanel row={row} write={write} action={action} onEditSource={() => setEditingSource(true)} />
 				<ErrorLine text={action.error} />
-				<div className={styles.modelRow}>
-					<ModelPicker
-						models={models.kind === "ready" ? models.rows : undefined}
-						value={override}
-						onChange={(choice) => setOverride(choice)}
-						onNone={() => setOverride(null)}
-						variant="field"
-					/>
-				</div>
+				<ModelOverride models={models} value={override} onChange={setOverride} onNone={() => setOverride(null)} />
 				{editingSource ? (
 					<SourceEditor row={row} write={write} action={action} onClose={() => setEditingSource(false)} />
 				) : (
@@ -113,6 +105,33 @@ export function DetailBody({ held, onBack }: { readonly held: HeldOfLink; readon
 				<Summaries row={row} write={write} action={action} override={override} />
 				<Thread row={row} write={write} action={action} override={override} />
 			</Stack>
+		</div>
+	);
+}
+
+/** The optional model override, with a list failure shown instead of an indefinitely loading picker. */
+export function ModelOverride({
+	models,
+	value,
+	onChange,
+	onNone,
+}: {
+	readonly models: SessionModelsHold;
+	readonly value: ModelChoice | null;
+	readonly onChange: (choice: ModelChoice) => void;
+	readonly onNone: () => void;
+}) {
+	if (models.kind === "failed" || models.kind === "unavailable")
+		return <ErrorLine text={models.kind === "failed" ? models.error : models.why} />;
+	return (
+		<div className={styles.modelRow}>
+			<ModelPicker
+				models={models.kind === "ready" ? models.rows : undefined}
+				value={value}
+				onChange={onChange}
+				onNone={onNone}
+				variant="field"
+			/>
 		</div>
 	);
 }
