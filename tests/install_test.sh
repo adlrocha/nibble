@@ -275,8 +275,14 @@ pass "vert is installed beside nibble, can be skipped, and never ends the instal
 
 # The Pi Roam steps of both scripts, with a stub pi-roam whose server is up.
 # ROAM_APPLY=fail: the server refuses the plugin. UNAME=Darwin: on macOS.
-awk '/^install_roam_plugin\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$INSTALLER" >"$WORK/roam.sh"
-awk '/^remove_roam_plugin\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$ROOT/uninstall.sh" >>"$WORK/roam.sh"
+# ROAM_SYSTEMD=unavailable: no user manager. ROAM_SERVICE=fail and
+# ROAM_LINGER=fail: boot setup is refused without aborting the install.
+{
+    awk '/^install_roam_boot_service\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$INSTALLER"
+    awk '/^install_roam_plugin\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$INSTALLER"
+    awk '/^remove_roam_boot_service\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$ROOT/uninstall.sh"
+    awk '/^remove_roam_plugin\(\) \{/ { copying=1 } copying { print } copying && /^}/ { exit }' "$ROOT/uninstall.sh"
+} >"$WORK/roam.sh"
 mkdir -p "$WORK/roam-bin"
 cat >"$WORK/roam-bin/pi-roam" <<'STUB'
 #!/bin/sh
@@ -295,12 +301,26 @@ cat >"$WORK/roam-bin/npm" <<'STUB'
 printf '%s\n' "$*" >>"$ROAM_NPM_LOG"
 [ "${ROAM_NPM:-}" != fail ]
 STUB
-chmod +x "$WORK/roam-bin/pi-roam" "$WORK/roam-bin/uname" "$WORK/roam-bin/npm"
+cat >"$WORK/roam-bin/systemctl" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$ROAM_SYSTEMCTL_LOG"
+if [ "$*" = '--user show-environment' ] && [ "${ROAM_SYSTEMD:-}" = unavailable ]; then exit 1; fi
+if [ "$*" = '--user enable --now pi-roam.service' ] && [ "${ROAM_SERVICE:-}" = fail ]; then exit 1; fi
+exit 0
+STUB
+cat >"$WORK/roam-bin/loginctl" <<'STUB'
+#!/bin/sh
+printf '%s\n' "$*" >>"$ROAM_LOGINCTL_LOG"
+[ "${ROAM_LINGER:-}" != fail ]
+STUB
+chmod +x "$WORK/roam-bin/pi-roam" "$WORK/roam-bin/uname" "$WORK/roam-bin/npm" \
+    "$WORK/roam-bin/systemctl" "$WORK/roam-bin/loginctl"
 # Runs function $1 with $2 as HOME, under the scripts' own shell options.
 roam() {
     mkdir -p "$2"
     # shellcheck disable=SC2016
-    ROAM_LOG="$WORK/roam.log" ROAM_NPM_LOG="$WORK/npm.log" REPO_DIR="$ROOT" HOME="$2" NIBBLE_SKILLS_DIR="$2/.nibble/skills" \
+    ROAM_LOG="$WORK/roam.log" ROAM_NPM_LOG="$WORK/npm.log" ROAM_SYSTEMCTL_LOG="$WORK/roam-systemctl.log" \
+        ROAM_LOGINCTL_LOG="$WORK/roam-loginctl.log" REPO_DIR="$ROOT" HOME="$2" NIBBLE_SKILLS_DIR="$2/.nibble/skills" \
         PATH="${ROAM_PATH:-$WORK/roam-bin:$PATH}" bash -c 'set -euo pipefail
 ok() { echo "ok: $1"; }
 warn() { echo "warn: $1"; }
@@ -318,6 +338,12 @@ out=$(roam install_roam_plugin "$RHOME") || fail "roam install: $out"
 [ ! -e "$RHOME/.config/pi/plugins/chat-unread/node_modules" ] || fail "the unread plugin's development dependencies were installed"
 [ "$(readlink "$RHOME/.config/pi/skills")" = "$RHOME/.nibble/skills" ] || fail "Pi Roam's skills link: $out"
 grep -q '^apply$' "$WORK/roam.log" || fail "the running Pi Roam was not told"
+unit="$RHOME/.config/systemd/user/pi-roam.service"
+[ -f "$unit" ] || fail "Pi Roam has no boot service: $out"
+grep -qFx "ExecStart=\"$WORK/roam-bin/pi-roam\" start" "$unit" || fail "the boot service does not start Pi Roam"
+grep -qFx 'WantedBy=default.target' "$unit" || fail "the boot service is not wanted by the user session"
+grep -qFx -- '--user enable --now pi-roam.service' "$WORK/roam-systemctl.log" || fail "the boot service was not enabled: $out"
+grep -qFx "enable-linger ${USER:-$(id -un)}" "$WORK/roam-loginctl.log" || fail "Pi Roam still needs a login after boot: $out"
 for plugin_src in "$ROOT"/pi-roam/*/plugin; do
     plugin_name="$(basename "$(dirname "$plugin_src")")"
     [ -f "$RHOME/.config/pi/plugins/$plugin_name/plugin.json" ] || fail "the Pi Roam plugin $plugin_name was not installed: $out"
@@ -337,7 +363,10 @@ for plugin_src in "$ROOT"/pi-roam/*/plugin; do
 done
 [ -d "$RHOME/.config/pi/plugins/someone-elses" ] || fail "uninstall removed an unrelated Pi Roam plugin"
 [ ! -L "$RHOME/.config/pi/skills" ] || fail "uninstall left Pi Roam's skills link"
-pass "the Pi Roam plugins and skills link are installed, refreshed, applied and removed"
+out=$(roam remove_roam_boot_service "$RHOME") || fail "Pi Roam boot service uninstall: $out"
+[ ! -e "$unit" ] || fail "uninstall left the nibble-managed Pi Roam boot service"
+grep -qFx -- '--user disable --now pi-roam.service' "$WORK/roam-systemctl.log" || fail "uninstall did not stop and disable the Pi Roam service"
+pass "the Pi Roam plugins, skills link and managed boot service are installed, refreshed, applied and removed"
 
 # A rollback left only a recovery copy: uninstall removes it and reloads the running server.
 RHOME="$WORK/roam-uninstall-recovery"
@@ -352,12 +381,23 @@ pass "uninstall removes rollback recovery copies and applies their removal"
 mkdir -p "$WORK/roam-own/.config/pi/skills/mine"
 out=$(roam install_roam_plugin "$WORK/roam-own" && roam remove_roam_plugin "$WORK/roam-own") || fail "own skills: $out"
 [ -d "$WORK/roam-own/.config/pi/skills/mine" ] || fail "the user's own Pi Roam skills were touched"
-out=$(XDG_CONFIG_HOME="$WORK/xdg" roam install_roam_plugin "$WORK/roam-xdg") || fail "roam with XDG: $out"
+out=$(XDG_CONFIG_HOME="$WORK/xdg" XDG_DATA_HOME="$WORK/xdg-data\"quote\\slash%spec" XDG_STATE_HOME="$WORK/xdg-state" XDG_CACHE_HOME="$WORK/xdg-cache" \
+    roam install_roam_plugin "$WORK/roam-xdg") || fail "roam with XDG: $out"
 [ -d "$WORK/xdg/pi/plugins/nibble-sessions" ] || fail "XDG_CONFIG_HOME was ignored: $out"
 [ -f "$WORK/xdg/pi/plugins/chat-unread/plugin.json" ] || fail "XDG_CONFIG_HOME was ignored for unread: $out"
+for xdg_pair in "XDG_CONFIG_HOME:$WORK/xdg" "XDG_DATA_HOME:$WORK/xdg-data\"quote\\slash%spec" "XDG_STATE_HOME:$WORK/xdg-state" "XDG_CACHE_HOME:$WORK/xdg-cache"; do
+    xdg_dir="${xdg_pair%%:*}"
+    xdg_value="${xdg_pair#*:}"
+    xdg_value="${xdg_value//\\/\\\\}"
+    xdg_value="${xdg_value//\"/\\\"}"
+    xdg_value="${xdg_value//%/%%}"
+    grep -qFx "Environment=\"$xdg_dir=$xdg_value\"" "$WORK/xdg/systemd/user/pi-roam.service" \
+        || fail "the boot service lost or misquoted $xdg_dir"
+done
 out=$(UNAME=Darwin XDG_CONFIG_HOME="$WORK/xdg-mac" roam install_roam_plugin "$WORK/roam-mac") || fail "roam on macOS: $out"
 [ -d "$WORK/roam-mac/.config/pi/plugins/nibble-sessions" ] || fail "macOS must not use XDG_CONFIG_HOME: $out"
 [ -f "$WORK/roam-mac/.config/pi/plugins/chat-unread/plugin.json" ] || fail "macOS ignored the unread plugin: $out"
+[ ! -e "$WORK/roam-mac/.config/systemd/user/pi-roam.service" ] || fail "macOS got a systemd service"
 pass "Pi Roam's config folder follows its platform rules, and the user's own skills stay"
 
 # A file where the folder should be fails like a read-only one, for root too.
@@ -399,6 +439,55 @@ flag=$(sed -n 's/^ *--no-pi-roam) \(.*\); shift ;;$/\1/p' "$INSTALLER")
 [ "$flag" = NIBBLE_SKIP_PI_ROAM=1 ] || fail "--no-pi-roam does not skip Pi Roam: $flag"
 pass "Pi Roam starts when stopped and can be skipped"
 
+# Boot setup refreshes only nibble's unit, preserves device configuration and is best-effort.
+RHOME="$WORK/roam-service-preserved"
+mkdir -p "$RHOME/.config/systemd/user"
+cat >"$RHOME/.config/systemd/user/pi-roam.service" <<'UNIT'
+[Service]
+ExecStart=/custom/pi-roam start --public-host device.example:8799
+UNIT
+cp "$RHOME/.config/systemd/user/pi-roam.service" "$WORK/roam-service-before"
+out=$(roam install_roam_plugin "$RHOME") || fail "an existing Pi Roam service aborted the install: $out"
+cmp -s "$WORK/roam-service-before" "$RHOME/.config/systemd/user/pi-roam.service" \
+    || fail "the install replaced device-specific Pi Roam service configuration"
+: >"$WORK/roam-systemctl.log"
+out=$(roam remove_roam_boot_service "$RHOME") || fail "a device-owned service aborted uninstall: $out"
+cmp -s "$WORK/roam-service-before" "$RHOME/.config/systemd/user/pi-roam.service" || fail "uninstall removed a device-owned service"
+! grep -q 'disable --now pi-roam.service' "$WORK/roam-systemctl.log" || fail "uninstall disabled a device-owned service"
+
+RHOME="$WORK/roam-service-refresh"
+out=$(roam install_roam_plugin "$RHOME") || fail "preparing a managed Pi Roam service: $out"
+unit="$RHOME/.config/systemd/user/pi-roam.service"
+mkdir -p "$RHOME/.config/systemd/user/pi-roam.service.d"
+echo 'Environment=DEVICE_SETTING=kept' >"$RHOME/.config/systemd/user/pi-roam.service.d/device.conf"
+sed -i 's|^ExecStart=.*|ExecStart="/old/pi-roam" start|' "$unit"
+out=$(roam install_roam_plugin "$RHOME") || fail "refreshing a managed Pi Roam service: $out"
+grep -qFx "ExecStart=\"$WORK/roam-bin/pi-roam\" start" "$unit" || fail "a stale nibble-managed service was not refreshed"
+! grep -q '/old/pi-roam' "$unit" || fail "the old Pi Roam path survived a managed reinstall"
+grep -qFx 'Environment=DEVICE_SETTING=kept' "$RHOME/.config/systemd/user/pi-roam.service.d/device.conf" || fail "a device drop-in was replaced"
+out=$(ROAM_SYSTEMD=unavailable roam remove_roam_boot_service "$RHOME") || fail "uninstall without a user manager aborted: $out"
+grep -q 'systemctl --user disable --now pi-roam.service' <<<"$out" || fail "uninstall without a user manager gave no manual fix: $out"
+[ ! -e "$unit" ] || fail "uninstall without a user manager left the managed unit"
+grep -qFx 'Environment=DEVICE_SETTING=kept' "$RHOME/.config/systemd/user/pi-roam.service.d/device.conf" || fail "uninstall removed a device drop-in"
+
+out=$(ROAM_SYSTEMD=unavailable roam install_roam_plugin "$WORK/roam-no-systemd") || fail "no user systemd aborted the install: $out"
+[ ! -e "$WORK/roam-no-systemd/.config/systemd/user/pi-roam.service" ] || fail "a service was written without a user manager"
+grep -q 'user systemd' <<<"$out" || fail "missing user systemd was silent: $out"
+: >"$WORK/roam-systemctl.log"
+out=$(ROAM_LINGER=fail roam install_roam_plugin "$WORK/roam-linger-fail") || fail "a lingering failure aborted the install: $out"
+grep -q 'loginctl enable-linger' <<<"$out" || fail "a lingering failure did not name its manual fix: $out"
+grep -qFx -- '--user enable --now pi-roam.service' "$WORK/roam-systemctl.log" || fail "a lingering failure disabled the service"
+out=$(ROAM_SERVICE=fail roam install_roam_plugin "$WORK/roam-service-fail") || fail "a service failure aborted the install: $out"
+grep -q 'systemctl --user enable --now pi-roam.service' <<<"$out" || fail "a service failure did not name its manual fix: $out"
+! grep -q 'starts at boot without waiting' <<<"$out" || fail "a disabled service claimed to start at boot"
+
+mkdir -p "$WORK/roam space"
+ln -s "$WORK/roam-bin/pi-roam" "$WORK/roam space/pi-roam"
+out=$(ROAM_PATH="$WORK/roam space:$WORK/roam-bin:$PATH" roam install_roam_plugin "$WORK/roam-space") || fail "a spaced Pi Roam path aborted the install: $out"
+grep -qFx "ExecStart=\"$WORK/roam space/pi-roam\" start" "$WORK/roam-space/.config/systemd/user/pi-roam.service" \
+    || fail "the Pi Roam executable path was not quoted for systemd"
+pass "Pi Roam boot setup refreshes managed units, preserves device configuration and degrades cleanly"
+
 # A machine without the CLI gets the plugin's tested Pi Roam version in ~/.local.
 mkdir -p "$WORK/roam-npm-bin"
 REAL_NODE="$(command -v node)"
@@ -423,6 +512,8 @@ cp "$ROAM_STUB" "$prefix/bin/pi-roam"
 chmod +x "$prefix/bin/pi-roam"
 STUB
 chmod +x "$WORK/roam-npm-bin/node" "$WORK/roam-npm-bin/npm"
+ln -s "$WORK/roam-bin/systemctl" "$WORK/roam-npm-bin/systemctl"
+ln -s "$WORK/roam-bin/loginctl" "$WORK/roam-npm-bin/loginctl"
 : >"$WORK/npm.log"
 out=$(ROAM_PATH="$WORK/roam-npm-bin:/usr/bin:/bin" REAL_NODE="$REAL_NODE" ROAM_NPM_LOG="$WORK/npm.log" ROAM_STUB="$WORK/roam-bin/pi-roam" \
     roam install_roam_plugin "$WORK/roam-fresh") || fail "fresh Pi Roam install: $out"
@@ -453,6 +544,8 @@ pass "failed or missing npm leaves the previous Pi Roam plugin working"
 mkdir -p "$WORK/roam-fail-bin"
 for tool in bash cp mv node uname npm; do ln -s "$(command -v "$tool")" "$WORK/roam-fail-bin/$tool"; done
 ln -s "$WORK/roam-bin/pi-roam" "$WORK/roam-fail-bin/pi-roam"
+ln -s "$WORK/roam-bin/systemctl" "$WORK/roam-fail-bin/systemctl"
+ln -s "$WORK/roam-bin/loginctl" "$WORK/roam-fail-bin/loginctl"
 cat >"$WORK/roam-fail-bin/rm" <<'STUB'
 #!/bin/sh
 count=0
@@ -463,9 +556,17 @@ if [ "${ROAM_RM_FAIL:-}" = initial ]; then exit 1; fi
 if [ "${ROAM_RM_FAIL:-}" = post ] && [ "$count" -gt 1 ]; then
     for path in "$@"; do case "$path" in *.previous) exit 1;; esac; done
 fi
+if [ "${ROAM_RM_FAIL:-}" = unit ]; then
+    for path in "$@"; do case "$path" in *.service.nibble-install) exit 1;; esac; done
+fi
 exec /bin/rm "$@"
 STUB
-chmod +x "$WORK/roam-fail-bin/rm"
+cat >"$WORK/roam-fail-bin/cat" <<'STUB'
+#!/bin/sh
+if [ "${ROAM_CAT_FAIL:-}" = unit ]; then exit 1; fi
+exec /bin/cat "$@"
+STUB
+chmod +x "$WORK/roam-fail-bin/rm" "$WORK/roam-fail-bin/cat"
 out=$(ROAM_PATH="$WORK/roam-fail-bin:/usr/bin:/bin" ROAM_RM_COUNT="$WORK/rm-count" ROAM_RM_FAIL=initial \
     roam install_roam_plugin "$RHOME") || fail "initial rm failure aborted the install: $out"
 [ "$(cat "$RHOME/.config/pi/plugins/nibble-sessions/keep-me")" = working ] || fail "initial rm failure moved the old plugin"
@@ -497,6 +598,15 @@ if [ ! -f "$RHOME/.config/pi/plugins/nibble-sessions/keep-me" ]; then
     fail "recovery rerun lost the working plugin"
 fi
 pass "cleanup and rollback failures are best-effort and preserve recovery paths"
+
+rm -f "$WORK/roam-fail-bin/mv"
+RHOME="$WORK/roam-unit-write-fail"
+out=$(ROAM_PATH="$WORK/roam-fail-bin:/usr/bin:/bin" ROAM_RM_COUNT="$WORK/rm-count" ROAM_CAT_FAIL=unit ROAM_RM_FAIL=unit \
+    roam install_roam_plugin "$RHOME") || fail "a unit cleanup failure aborted the install: $out"
+grep -q "Could not install Pi Roam's boot service" <<<"$out" || fail "a unit write failure was not reported: $out"
+grep -q 'Could not remove temporary Pi Roam unit' <<<"$out" || fail "a temporary unit cleanup failure was not reported: $out"
+grep -q '^finished$' <<<"$out" || fail "a unit cleanup failure stopped the install: $out"
+pass "Pi Roam unit write and cleanup failures are non-fatal and reported"
 
 # Retiring the nibble agents panel (what installs before the retirement left
 # on a machine) stops and removes its timers and binaries, removes the panel

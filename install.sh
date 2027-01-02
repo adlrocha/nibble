@@ -518,6 +518,86 @@ install_vert() {
 install_vert
 
 # ── 4b-roam. Pi Roam plugin ───────────────────────────────────────────────────
+# Starts the supervised server at boot on Linux without owning device-specific
+# networking. Only nibble-marked units are refreshed; device settings belong in
+# drop-ins, and a pre-existing unmarked unit is never rewritten.
+install_roam_boot_service() {
+    local roam="$1" unit_dir unit unit_tmp write roam_exec service_enabled=0
+    local marker='# Managed by nibble; put device-specific settings in pi-roam.service.d/*.conf.'
+    local env_name env_value env_line service_env=""
+    [ "$(uname -s)" = Linux ] || return 0
+    if ! command -v systemctl &>/dev/null || ! systemctl --user show-environment &>/dev/null; then
+        warn "Pi Roam will not start automatically after a reboot: no Linux user systemd manager is available"
+        return 0
+    fi
+
+    unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    unit="$unit_dir/pi-roam.service"
+    write=0
+    if [ ! -e "$unit" ] && [ ! -L "$unit" ]; then
+        write=1
+    elif [ -f "$unit" ] && [ ! -L "$unit" ] && grep -qF "$marker" "$unit"; then
+        write=1
+    fi
+    if [ "$write" = 1 ]; then
+        # systemd parses ExecStart itself: quote the executable and escape its
+        # substitutions, rather than using the shell's quoting rules.
+        roam_exec="${roam//\\/\\\\}"
+        roam_exec="${roam_exec//\"/\\\"}"
+        roam_exec="${roam_exec//\$/\$\$}"
+        roam_exec="${roam_exec//%/%%}"
+        # Environment= has no $ expansion, but does unquote backslashes and
+        # expand specifiers. Keep the service on the same paths as this install.
+        for env_name in PATH XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME; do
+            if [ "$env_name" = PATH ]; then env_value="$PATH"; else env_value="${!env_name:-}"; fi
+            [ -n "$env_value" ] || continue
+            env_value="${env_value//\\/\\\\}"
+            env_value="${env_value//\"/\\\"}"
+            env_value="${env_value//%/%%}"
+            printf -v env_line 'Environment="%s=%s"\n' "$env_name" "$env_value"
+            service_env+="$env_line"
+        done
+        unit_tmp="$unit.nibble-install"
+        if mkdir -p "$unit_dir" && cat >"$unit_tmp" <<EOF && mv "$unit_tmp" "$unit"
+$marker
+[Unit]
+Description=Pi Roam personal server
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+$service_env# Pi Roam's own supervisor restarts the server after a crash.
+ExecStart="$roam_exec" start
+ExecStop="$roam_exec" stop
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target
+EOF
+        then
+            ok "pi roam: boot service installed at $unit"
+        else
+            rm -f "$unit_tmp" || warn "Could not remove temporary Pi Roam unit at $unit_tmp"
+            warn "Could not install Pi Roam's boot service; it will only run until this device restarts"
+            return 0
+        fi
+    fi
+
+    if systemctl --user daemon-reload &>/dev/null \
+        && systemctl --user enable --now pi-roam.service &>/dev/null; then
+        service_enabled=1
+        ok "pi roam: boot service enabled"
+    else
+        warn "Could not enable Pi Roam's boot service; run: systemctl --user enable --now pi-roam.service"
+    fi
+    if command -v loginctl &>/dev/null \
+        && loginctl enable-linger "${USER:-$(id -un)}" &>/dev/null; then
+        [ "$service_enabled" = 0 ] || ok "pi roam: starts at boot without waiting for a login"
+    else
+        warn "Could not start Pi Roam before login; run: loginctl enable-linger ${USER:-$(id -un)}"
+    fi
+}
+
 # Copies every Pi Roam conversation to ~/.nibble/sessions/roam, where nibble
 # searches and backs up sessions. Every Pi of this machine loads the plugins in
 # this folder. Pi Roam's agents get nibble's skills too, so they can search
@@ -652,6 +732,7 @@ install_roam_plugin() {
             warn "Could not link nibble's skills to ~/.config/pi/skills"
         fi
     fi
+    install_roam_boot_service "$roam"
     if "$roam" status &>/dev/null; then
         if "$roam" apply >/dev/null; then
             ok "pi roam: plugins applied to the running server"
