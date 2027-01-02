@@ -71,4 +71,21 @@ Merging is the only thing the app writes to GitHub. `nibble land` doesn't take p
 | gh's own words under **Merge** | GitHub refused the merge. Follow what it says, then refresh |
 | No session worked in the repository | Add it by its folder |
 
+### A store it can't open
+
+If the app says that `nibble.pulls.reviews` is "recorded with another definition" with the latest nibble, it was first installed from a commit of 2 January 2027 that stored its data wrongly. Only installs that had no earlier version of the app can be in this state. Take out the two tables. That forgets every comment, viewed mark, explanation and link to a review chat kept in the app; the chats themselves stay. Points you had asked to fix stay under the settled ones until you open them again.
+
+You need `sqlite3`. Use the `data` folder that `pi-roam paths` prints, here the one on Linux. On macOS it is under `~/Library/Application Support/Pi/pis`.
+
+```sh
+pi-roam stop
+DATA=~/.local/share/pi/pis/default
+sqlite3 "$DATA/server/store.sqlite" <<'SQL'
+DROP TABLE "nibble.pulls.store:nibble.pulls.reviews";
+DROP TABLE "nibble.pulls.store:nibble.pulls.explanations";
+DELETE FROM chord_tables WHERE name IN ('nibble.pulls.store:nibble.pulls.reviews', 'nibble.pulls.store:nibble.pulls.explanations');
+SQL
+pi-roam start
+```
+
 `VERT_BIN`, `NIBBLE_BIN` and `GH_BIN` name other binaries for the plugin to run.
