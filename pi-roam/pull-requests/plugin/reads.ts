@@ -10,6 +10,11 @@ export class Reads<T> {
 		this.#max = max;
 	}
 
+	/** Forgets every answer: what they were read from changed. */
+	clear(): void {
+		this.#kept.clear();
+	}
+
 	/** The answer for `key`, asked again with `read` when the kept one is older than `age` milliseconds. */
 	get(key: string, age: number, read: () => Promise<T>, now = Date.now()): Promise<T> {
 		const kept = this.#kept.get(key);

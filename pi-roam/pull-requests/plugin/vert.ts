@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import type { EpochMs } from "@earendil-works/pi-roam/v1";
-import type { CodeRef, Explanation, Hunk, OpenPulls, Pull, PullDetail, PullFile } from "./contract.ts";
+import type { Check, CodeRef, Diagram, Explanation, Hunk, OpenPulls, Pull, PullDetail, PullFile } from "./contract.ts";
 
 const execFileAsync = promisify(execFile);
 /** GitHub stops at 20,000 changed lines; their JSON is far below this. */
@@ -111,7 +111,21 @@ function output(json: string): Json {
 	return answer;
 }
 
+/** A page to link to: whoever reports a check names it, so only the web's own addresses count. */
+function pageOf(from: Json, field: string): string | null {
+	const url = orNull(from, field, text);
+	return url !== null && /^https?:\/\//i.test(url) ? url : null;
+}
+
+const checkOf = (from: Json): Check => ({
+	name: text(from, "name"),
+	failed: flag(from, "failed"),
+	url: pageOf(from, "url"),
+});
+
 function pullOf(from: Json): Pull {
+	// Left out by a vert from before it was read: not the same as null, which is an answer.
+	if (from.open_checks === undefined) throw wrong("open_checks");
 	return {
 		number: whole(from, "number"),
 		title: text(from, "title"),
@@ -126,6 +140,9 @@ function pullOf(from: Json): Pull {
 		added: whole(from, "added"),
 		removed: whole(from, "removed"),
 		checks: orNull(from, "checks", checksOf),
+		openChecks: from.open_checks === null ? null : list(from.open_checks, "open_checks", checkOf),
+		conflicts: orNull(from, "conflicts", flag),
+		bot: flag(from, "bot"),
 		review: orNull(from, "review", reviewOf),
 	};
 }
@@ -157,15 +174,37 @@ function refOf(from: Json): CodeRef {
 }
 const refsOf = (from: Json) => list(from.refs, "refs", refOf);
 
+const changeOf = among("added", "changed", "removed", "same");
+
+function diagramOf(from: Json): Diagram | undefined {
+	if (from.diagram === null || from.diagram === undefined) return undefined;
+	const diagram = object(from.diagram, "diagram");
+	const nodes = list(diagram.nodes, "nodes", (node) => ({
+		label: text(node, "label"),
+		change: changeOf(node, "change"),
+		refs: refsOf(node),
+	}));
+	const edges = list(diagram.edges, "edges", (edge) => ({
+		from: whole(edge, "from"),
+		to: whole(edge, "to"),
+		label: text(edge, "label"),
+		change: changeOf(edge, "change"),
+	}));
+	if (edges.some(({ from: start, to }) => start >= nodes.length || to >= nodes.length)) throw wrong("edges");
+	return { title: text(diagram, "title"), nodes, edges };
+}
+
 function explanationOf(from: Json, headSha: string): Explanation {
 	const tests = (value: unknown) => {
 		if (!Array.isArray(value) || !value.every((one) => typeof one === "string")) throw wrong("tests");
 		return value;
 	};
+	const diagram = diagramOf(from);
 	return {
 		agent: orNull(from, "agent", text),
 		headSha,
 		intent: text(from, "intent"),
+		...(diagram === undefined ? {} : { diagram }),
 		steps: list(from.steps, "steps", (step) => ({
 			title: text(step, "title"),
 			detail: text(step, "detail"),

@@ -1,6 +1,6 @@
 // Where comments stand on a diff: the lines they were written on are found again by their text, so a push that moves
 // them keeps the comment beside them.
-import { type Comment, type Hunk, type PullFile, QUOTE_TEXT_MAX, type Side } from "./contract.ts";
+import { type CodeRef, type Comment, type Hunk, type PullFile, QUOTE_TEXT_MAX, type Side } from "./contract.ts";
 
 /** A line as the page draws it: a hunk's head, or a line of it; `hunk` from 0. */
 export type Row =
@@ -15,6 +15,22 @@ export type Row =
 
 /** Lines `from` to `to` of `side`, both included. */
 export type Lines = { readonly side: Side; readonly from: number; readonly to: number };
+
+/** Whether a comment is on the whole pull request. */
+export const isWhole = ({ path }: Pick<Comment, "path">): boolean => path === "";
+
+/** Words for the code a point is about: its file, and for a hunk its first new line and what it is in. */
+export function placeWords({ path, label }: CodeRef): string {
+	const hunk = /^@@ -\S+ \+(\d+)\S* @@ ?(.*)$/.exec(label);
+	if (hunk === null) return label === "" ? path : label;
+	const [, line, within] = hunk;
+	return `${path}:${line} ${within}`.trim();
+}
+
+/** Where a comment on the whole pull request stands: nowhere in its files. */
+export function wholePull(headSha: string): Pick<Comment, "path" | "side" | "line" | "endLine" | "quote" | "headSha"> {
+	return { path: "", side: "new", line: 1, endLine: 1, quote: [], headSha };
+}
 
 /** Each file's comments by its path, also those written before it was renamed, and the ones on files no longer there. */
 export function commentsOf(
