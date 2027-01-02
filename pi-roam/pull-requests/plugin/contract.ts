@@ -171,11 +171,14 @@ export type Side = Static<typeof Side>;
  * How the owner settled a point of `needs.ts`: as fine, or by asking for a fix. `headSha`: the commit the point was about,
  * since a fix asked for holds only there: a point that a later commit still has is open again.
  */
-const PointId = str({ min: 1, max: 500 });
+/** Longest id of a point. */
+export const POINT_ID_MAX = 500;
+const PointId = str({ min: 1, max: POINT_ID_MAX });
 export const Settled = oneOf("fine", "asked");
 const POINT = { id: PointId, headSha: str({ min: 1, max: 64 }) };
 /** A point as calls name it. */
 export const PointOf = obj(POINT);
+export type PointOf = Static<typeof PointOf>;
 export const PointState = obj({ ...POINT, state: Settled });
 export type PointState = Static<typeof PointState>;
 
@@ -193,8 +196,15 @@ const ANCHOR = {
 };
 export const CommentBody = str({ min: 1, max: COMMENT_MAX });
 
-/** A review comment: the owner's draft until `sentAt`. */
-export const Comment = obj({ ...ANCHOR, id: str(), body: CommentBody, at: EpochMs, sentAt: union([EpochMs, nul()]) });
+/** A review comment: the owner's draft until `sentAt`; `point`: the one it asks to fix. */
+export const Comment = obj({
+	...ANCHOR,
+	id: str(),
+	body: CommentBody,
+	at: EpochMs,
+	sentAt: union([EpochMs, nul()]),
+	point: opt(PointOf),
+});
 export type Comment = Static<typeof Comment>;
 
 /** A file the owner has seen, at the diff `digest` stands for. */
@@ -249,10 +259,10 @@ export const Pulls = pullsPlugin.remote("pulls", {
 		explain: method(obj({ ...ONE, fresh: bool() }), ExplanationNow),
 		review: method(PullKey, ReviewNow),
 		setViewed: method(obj({ ...ONE, path: str(), digest: str(), viewed: bool() }), ReviewNow),
-		/** Keeps a draft; `point`: the one it asks to fix, which is settled with it. */
+		/** Keeps a draft; `point`: the one it asks to fix, which is settled until the draft is removed. */
 		comment: method(obj({ ...ONE, ...ANCHOR, body: CommentBody, point: opt(PointOf) }), ReviewNow),
-		/** Settles a point as fine, or opens it again. */
-		settle: method(obj({ ...ONE, point: PointOf, fine: bool() }), ReviewNow),
+		/** Puts a point away as fine, or opens it again. */
+		settle: method(obj({ ...ONE, point: PointOf, settled: bool() }), ReviewNow),
 		/** Stops counting a check in this repository, or counts it again. */
 		ignore: method(obj({ ...ONE, check: CheckName, ignored: bool() }), ReviewNow),
 		/** Changes a draft. */

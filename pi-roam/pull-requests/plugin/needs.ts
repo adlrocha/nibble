@@ -1,6 +1,20 @@
 // What a pull request needs from its owner: where it stands in the list, and the points to settle before it merges.
 // Plain rules over what GitHub, vert, the agent's explanation and the owner's own marks say.
-import type { Check, CodeRef, Explanation, Mark, PointState, Pull } from "./contract.ts";
+import {
+	type Check,
+	type CodeRef,
+	type Explanation,
+	type Mark,
+	POINT_ID_MAX,
+	type PointState,
+	type Pull,
+	QUIET_AFTER,
+} from "./contract.ts";
+
+/** Whether nobody touched it for long: it folds in the list and isn't counted, unless the owner sent comments on it. */
+export function isQuiet(pull: Pull, mark: Mark | undefined): boolean {
+	return pull.updated < Date.now() - QUIET_AFTER && (mark?.sentTo ?? null) === null;
+}
 
 /** What holds a pull request back on GitHub, without the checks the owner told the app not to count. */
 export type Holding = {
@@ -38,7 +52,8 @@ export function stageOf(pull: Pull, mark: Mark | undefined, ignored: readonly st
 	if (pull.bot) return "bots";
 	const isHeld =
 		pull.draft ||
-		pull.conflicts === true ||
+		// Right after a push GitHub doesn't know yet: it may conflict.
+		pull.conflicts !== false ||
 		pull.review === "changes_requested" ||
 		failed.length + running.length > 0 ||
 		unnamed !== null;
@@ -62,45 +77,55 @@ export type Point = {
 	readonly headSha: string;
 };
 
-const ID_MAX = 500;
-const pointOf = (
-	headSha: string,
-	kind: Point["kind"],
-	source: Source,
-	title: string,
-	text = "",
-	refs: readonly CodeRef[] = [],
-	about = `${title}\n${text}`,
-): Point => ({ id: `${kind}\n${about}`.slice(0, ID_MAX), kind, source, title, text, refs, url: null, headSha });
+/** `text` within an id's length; one cut short ends in a hash of all of it, so that it is still told from others. */
+function bounded(text: string): string {
+	if (text.length <= POINT_ID_MAX) return text;
+	let hash = 0n;
+	for (const character of text)
+		hash = BigInt.asUintN(64, (hash ^ BigInt(character.codePointAt(0)!)) * 0x100000001b3n + 1n);
+	const end = `#${hash.toString(16)}`;
+	return text.slice(0, POINT_ID_MAX - end.length) + end;
+}
+
+type Said = Pick<Point, "headSha" | "kind" | "source"> &
+	Partial<Pick<Point, "title" | "text" | "refs" | "url">> & {
+		/** What tells it from others of its kind; its words unless given. */
+		readonly about?: string;
+	};
+function pointOf({ title = "", text = "", refs = [], url = null, about = `${title}\n${text}`, ...said }: Said): Point {
+	return { ...said, id: bounded(`${said.kind}\n${about}`), title, text, refs, url };
+}
 
 /** What GitHub says stands in the way. Each commit has points of its own: a fix that didn't work shows again. */
 export function githubPoints(pull: Pull, ignored: readonly string[]): Point[] {
-	const { headSha } = pull;
-	const checks = holdingOf(pull, ignored).failed.map(({ name, url }) => ({
-		...pointOf(headSha, "check", "github", name, "", [], `${headSha}\n${name}`),
-		url,
-	}));
+	const { headSha, base } = pull;
+	const from = { headSha, source: "github" } as const;
 	return [
-		...(pull.conflicts === true ? [pointOf(headSha, "conflict", "github", pull.base, "", [], headSha)] : []),
-		...checks,
+		...(pull.conflicts === true ? [pointOf({ ...from, kind: "conflict", title: base, about: headSha })] : []),
+		...holdingOf(pull, ignored).failed.map(({ name, url }) =>
+			pointOf({ ...from, kind: "check", title: name, url, about: `${headSha}\n${name}` }),
+		),
 	];
 }
 
 /** What the explanation leaves to check, the gravest first. */
 export function explainedPoints({ headSha, rules, concerns, unexplained, behaviors }: Explanation): Point[] {
+	const from = { headSha, source: "agent" } as const;
 	const broken = (status: "violated" | "tension") =>
 		rules
 			.filter((rule) => rule.status === status)
-			.map(({ rule, detail, refs }) => pointOf(headSha, status, "agent", rule, detail, refs));
+			.map(({ rule, detail, refs }) => pointOf({ ...from, kind: status, title: rule, text: detail, refs }));
 	const left = unexplained.map(({ path, label }) => `${path} ${label}`).join("\n");
 	return [
 		...broken("violated"),
-		...concerns.map(({ text, refs }) => pointOf(headSha, "concern", "agent", "", text, refs)),
+		...concerns.map(({ text, refs }) => pointOf({ ...from, kind: "concern", text, refs })),
 		...broken("tension"),
-		...(unexplained.length > 0 ? [pointOf(headSha, "unexplained", "vert", "", "", unexplained, left)] : []),
+		...(unexplained.length > 0
+			? [pointOf({ headSha, source: "vert", kind: "unexplained", refs: unexplained, about: left })]
+			: []),
 		...behaviors
 			.filter(({ tests }) => tests.length === 0)
-			.map(({ title, after, refs }) => pointOf(headSha, "untested", "agent", title, after, refs)),
+			.map(({ title, after, refs }) => pointOf({ ...from, kind: "untested", title, text: after, refs })),
 	];
 }
 

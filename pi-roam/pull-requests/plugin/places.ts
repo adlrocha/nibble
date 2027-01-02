@@ -16,6 +16,9 @@ export type Row =
 /** Lines `from` to `to` of `side`, both included. */
 export type Lines = { readonly side: Side; readonly from: number; readonly to: number };
 
+/** Whether a comment is on the whole pull request. */
+export const isWhole = ({ path }: Pick<Comment, "path">): boolean => path === "";
+
 /** Words for the code a point is about: its file, and for a hunk its first new line and what it is in. */
 export function placeWords({ path, label }: CodeRef): string {
 	const hunk = /^@@ -\S+ \+(\d+)\S* @@ ?(.*)$/.exec(label);

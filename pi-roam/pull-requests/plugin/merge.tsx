@@ -71,7 +71,7 @@ export function Merge({ held, pullKey, detail, review, openPoints, onMerged }: M
 						const answer = await run((ctx) => held.plain.merge({ ...pullKey, headSha: pull.headSha }, ctx));
 						if (answer.kind !== "done") return;
 						setAsking(false);
-						// GitHub may hold it in a queue, or until its required checks pass.
+						// With a merge queue it waits there.
 						setTaken(answer.value.state === "open");
 						onMerged(answer.value);
 					}}

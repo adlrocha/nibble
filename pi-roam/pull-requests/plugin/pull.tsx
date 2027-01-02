@@ -25,7 +25,7 @@ import { messages } from "./messages.ts";
 import { explainedPoints, openPoints } from "./needs.ts";
 import { Needs } from "./needs.tsx";
 import { PullChips, type PullsHeld, Size } from "./parts.tsx";
-import { commentsOf, wholePull } from "./places.ts";
+import { commentsOf, isWhole, wholePull } from "./places.ts";
 
 /** A file with more changed lines starts closed. */
 const LARGE = 2_000;
@@ -72,9 +72,9 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 	useEffect(() => void load(false), [load]);
 
 	const files = useMemo(() => detail?.files ?? [], [detail]);
-	const general = review?.comments.filter(({ path }) => path === "") ?? [];
+	const general = review?.comments.filter(isWhole) ?? [];
 	const { byFile, gone } = useMemo(
-		() => commentsOf(files, review?.comments.filter(({ path }) => path !== "") ?? []),
+		() => commentsOf(files, review?.comments.filter((comment) => !isWhole(comment)) ?? []),
 		[files, review],
 	);
 	const explaining = useExplanation(held, pullKey, detail?.pull.headSha);

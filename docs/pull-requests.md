@@ -11,10 +11,10 @@ Pull requests of every repository are grouped by what they need:
 | New commits since your comments | You sent comments, a push came after them, and its checks ended |
 | Ready for you | Nothing on GitHub holds it back |
 | With the agent | You sent comments, and no push whose checks ended has come since |
-| Not ready yet | Drafts, conflicts, requested changes, and checks that fail or still run |
+| Not ready yet | Drafts, conflicts, requested changes, and checks that fail or still run. Also, right after a push, while GitHub is checking for conflicts |
 | Opened by bots | Dependency updates and the like, folded |
 
-- The number on Home counts the first two groups.
+- The number on Home counts the first two groups, without the folded ones.
 - **Explain all** has an agent read the pull requests of a group that nobody explained yet, two at a time. Each then says how many points it leaves to settle.
 - Pull requests nobody touched for 30 days are folded, unless you sent comments on them.
 - It covers the GitHub repositories you had a session in during the last 7, 30 or 90 days, with any agent. A session in a worktree counts for its repository. They are listed at the end of the page, with the error of any that can't be read.
@@ -32,15 +32,16 @@ The last two need an explanation. **Explain** has an agent read the change with 
 
 Settle a point in one of these ways:
 
-- **Ask for a fix** writes a comment you can change and keeps it as a draft. The agent gets it when you press **Send**. If a later commit still has the point, it opens again.
+- **Ask for a fix** writes a comment you can change and keeps it as a draft. The agent gets it when you press **Send**. Removing the draft before that opens the point again, and so does a later commit that still has it.
 - **Fine** puts the point away. It comes back if a later explanation words it differently.
 - **Don't count this check** leaves a check out in the whole repository, for one that fails for reasons of its own. You can count it again under the settled points.
 
-**What changed** follows, with a diagram, what behaves differently, and the order to read the code in. The tests it names are the ones the agent says check a behavior. Nothing confirms that they do.
+**What changed** follows, with a diagram if the agent drew one, what behaves differently, and the order to read the code in. The tests it names are the ones the agent says check a behavior. Nothing confirms that they do.
 
 ## Reviewing the code
 
 - Press a line number to comment on that line, and hold Shift to take the lines up to another one, at most 50 within one block of the diff. Past that, only the line you pressed last is taken. Comments are saved as drafts.
+- **Comment on the whole pull request** keeps a draft that isn't about any line. It goes with the others when you send them.
 - After a push, a comment stays beside its lines if their text is still there. Otherwise it shows above the file with the lines it was about.
 - **Viewed** closes a file. A push opens it again only if it changed that file's diff. Every push opens a binary file again, because vert can't tell whether it changed.
 
@@ -56,7 +57,7 @@ The agent is told to work on the pull request's branch, to answer questions in t
 
 - It runs `gh pr merge` with the repository's default method. It doesn't delete the branch or use administrator rights.
 - It merges only the commit the page shows. If somebody pushed since, GitHub refuses and nothing merges. Refresh to see the new commits.
-- GitHub's own rules for the branch still apply. Where they ask for a merge queue or for checks that haven't ended, GitHub merges later, and the page says so.
+- GitHub's own rules for the branch still apply. With a merge queue, GitHub merges later and the page says so. While a required check still runs or fails, GitHub refuses.
 - In a repository that deploys from its main branch, a merge deploys.
 
 Merging is the only thing the app writes to GitHub. `nibble land` doesn't take part, since it is for merging without you.

@@ -37,7 +37,7 @@ export function Needs(props: NeedsProps) {
 	const open = openPoints(points, review.settled);
 	const settled = points.filter((point) => !open.includes(point));
 	const isCurrent = explanation?.headSha === pull.headSha;
-	const change = async (call: Parameters<typeof run<ReviewNow>>[0]) => {
+	const change = async (call: Change) => {
 		const answer = await run(call);
 		if (answer.kind === "done") onReview(answer.value);
 	};
@@ -69,7 +69,17 @@ export function Needs(props: NeedsProps) {
 			{open.length === 0 && isCurrent && <Text>{t("nothingLeft")}</Text>}
 			<ul className={styles.cards}>
 				{open.map((point) => (
-					<PointCard {...props} key={point.id} onChange={change} pending={pending} point={point} />
+					<PointCard
+						held={held}
+						pull={pull}
+						pullKey={pullKey}
+						onReview={onReview}
+						onRef={props.onRef}
+						key={point.id}
+						onChange={change}
+						pending={pending}
+						point={point}
+					/>
 				))}
 			</ul>
 			{(settled.length > 0 || review.ignored.length > 0) && (
@@ -88,7 +98,7 @@ export function Needs(props: NeedsProps) {
 										hierarchy="tertiary"
 										onClick={() =>
 											void change((ctx) =>
-												held.plain.settle({ ...pullKey, point: stateKey(point), fine: false }, ctx),
+												held.plain.settle({ ...pullKey, point: stateKey(point), settled: false }, ctx),
 											)
 										}
 									>
@@ -122,8 +132,9 @@ export function Needs(props: NeedsProps) {
 /** A point as the server names it. */
 const stateKey = ({ id, headSha }: Point) => ({ id, headSha });
 
-const useWords = () => useMessages(messages).t;
-type Words = ReturnType<typeof useWords>;
+/** The translator of this plugin's messages; named only for its type. */
+const translator = () => useMessages(messages).t;
+type Words = ReturnType<typeof translator>;
 
 /** A point in one sentence. */
 function wordsOf({ kind, title, text }: Point, t: Words): string {
@@ -142,10 +153,13 @@ function requestOf(point: Point, t: Words): string {
 	return [`${t("ask", kind)} ${wordsOf(point, t)}`, ...about].join("\n").slice(0, COMMENT_MAX);
 }
 
-type CardProps = NeedsProps & {
+/** A call that changes the review, for `run`. */
+type Change = (ctx: Parameters<Parameters<ReturnType<typeof useAction>["run"]>[0]>[0]) => Promise<ReviewNow>;
+
+type CardProps = Pick<NeedsProps, "held" | "pullKey" | "pull" | "onReview" | "onRef"> & {
 	readonly point: Point;
 	readonly pending: boolean;
-	readonly onChange: (call: (ctx: Parameters<PullsHeld["plain"]["review"]>[1]) => Promise<ReviewNow>) => Promise<void>;
+	readonly onChange: (change: Change) => Promise<void>;
 };
 
 function PointCard({ held, pullKey, pull, onReview, onRef, point, pending, onChange }: CardProps) {
@@ -194,7 +208,7 @@ function PointCard({ held, pullKey, pull, onReview, onRef, point, pending, onCha
 							hierarchy="tertiary"
 							onClick={() =>
 								void onChange((ctx) =>
-									held.plain.settle({ ...pullKey, point: stateKey(point), fine: true }, ctx),
+									held.plain.settle({ ...pullKey, point: stateKey(point), settled: true }, ctx),
 								)
 							}
 						>

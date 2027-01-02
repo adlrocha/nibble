@@ -4,9 +4,9 @@ import { AutoAwesomeIcon, ErrorLine, KeepOffIcon, useAction, useMessages } from 
 import { TimeAgo } from "@earendil-works/pi-roam/v1/web/sessions";
 import { useCallback, useEffect, useState } from "react";
 import styles from "./app.module.css";
-import { type Board, type Mark, type Pull, type PullKey, QUIET_AFTER, type Repository } from "./contract.ts";
+import type { Board, Mark, Pull, PullKey, Repository } from "./contract.ts";
 import { messages } from "./messages.ts";
-import { STAGES, type Stage, stageOf } from "./needs.ts";
+import { isQuiet, STAGES, type Stage, stageOf } from "./needs.ts";
 import { PullChips, type PullsHeld, Size, Tag } from "./parts.tsx";
 
 /** How often the lists are read again while an agent explains. */
@@ -34,6 +34,7 @@ export function useBoards(held: PullsHeld, repositories: readonly Repository[] |
 	useEffect(() => {
 		for (const { repository } of repositories ?? []) void read(repository, round > 0);
 	}, [read, repositories, round]);
+	// Their names in one string, so that the effect below compares them by value.
 	const busy = (repositories ?? [])
 		.map(({ repository }) => repository)
 		.filter((repository) => boards[repository]?.board?.marks.some(({ explaining }) => explaining))
@@ -82,16 +83,14 @@ type StagesProps = {
 	readonly entries: readonly Entry[];
 	readonly filter: string;
 	readonly onOpen: (key: PullKey) => void;
-	readonly onExplained: (repository: string) => void;
+	readonly onExplainStarted: (repository: string) => void;
 };
 
 /** The pull requests by what they need, the owner's turn first. */
-export function Stages({ held, entries, filter, onOpen, onExplained }: StagesProps) {
+export function Stages({ held, entries, filter, onOpen, onExplainStarted }: StagesProps) {
 	const { t } = useMessages(messages);
 	const shown = entries.filter((entry) => matches(entry, filter));
-	const since = Date.now() - QUIET_AFTER;
-	const isQuiet = ({ pull, mark }: Entry) => pull.updated < since && (mark?.sentTo ?? null) === null;
-	const quiet = shown.filter(isQuiet);
+	const quiet = shown.filter(({ pull, mark }) => isQuiet(pull, mark));
 	const rows = (of: readonly Entry[]) =>
 		of.map((entry) => (
 			<PullRow
@@ -106,7 +105,7 @@ export function Stages({ held, entries, filter, onOpen, onExplained }: StagesPro
 		<>
 			{entries.length > 0 && shown.length === 0 && <Text className={styles.meta}>{t("noMatch")}</Text>}
 			{STAGES.map((stage) => {
-				const here = shown.filter((entry) => entry.stage === stage && !isQuiet(entry));
+				const here = shown.filter((entry) => entry.stage === stage && !quiet.includes(entry));
 				if (here.length === 0) return null;
 				if (stage === "bots")
 					return (
@@ -121,7 +120,7 @@ export function Stages({ held, entries, filter, onOpen, onExplained }: StagesPro
 							<Heading level={2}>{t("stage", stage)}</Heading>
 							<span className={styles.meta}>{here.length}</span>
 							{(stage === "again" || stage === "ready") && (
-								<ExplainAll entries={here} held={held} onExplained={onExplained} />
+								<ExplainAll entries={here} held={held} onExplainStarted={onExplainStarted} />
 							)}
 						</div>
 						<Text className={styles.meta}>{t("stageNote", stage)}</Text>
@@ -139,10 +138,10 @@ export function Stages({ held, entries, filter, onOpen, onExplained }: StagesPro
 	);
 }
 
-type ExplainAllProps = Pick<StagesProps, "held" | "entries" | "onExplained">;
+type ExplainAllProps = Pick<StagesProps, "held" | "entries" | "onExplainStarted">;
 
 /** Has the group's pull requests explained ahead of reading them, the ones that aren't yet. */
-function ExplainAll({ held, entries, onExplained }: ExplainAllProps) {
+function ExplainAll({ held, entries, onExplainStarted }: ExplainAllProps) {
 	const { t } = useMessages(messages);
 	const { run, pending, error } = useAction(held);
 	const left = entries.filter(({ mark }) => mark !== undefined && mark.openPoints === null && !mark.explaining);
@@ -161,7 +160,7 @@ function ExplainAll({ held, entries, onExplained }: ExplainAllProps) {
 							),
 						),
 					);
-					for (const repository of new Set(left.map((entry) => entry.repository))) onExplained(repository);
+					for (const repository of new Set(left.map((entry) => entry.repository))) onExplainStarted(repository);
 				}}
 				pending={pending}
 			>

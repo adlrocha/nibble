@@ -25,12 +25,11 @@ import {
 	type OpenPulls,
 	type PullKey,
 	Pulls,
-	QUIET_AFTER,
 	type Repository,
 	type ReviewNow,
 } from "./contract.ts";
 import { merge } from "./github.ts";
-import { explainedPoints, openPoints, stageOf } from "./needs.ts";
+import { explainedPoints, isQuiet, openPoints, stageOf } from "./needs.ts";
 import { pullsPlugin } from "./plugin.ts";
 import { Reads, Turns } from "./reads.ts";
 import { Repositories, type Used } from "./repositories.ts";
@@ -159,7 +158,7 @@ export function servePulls(
 				const store = await ctx.get(PullsStore, {});
 				const [kept, ignored] = await Promise.all([
 					store.review({ pull: keyOf(key) }, ctx),
-					store.ignored({ repository: key.repository.toLowerCase() }, ctx),
+					store.ignored({ repository: key.repository }, ctx),
 				]);
 				return { ...kept, ignored, session: await standing(kept.session, ctx) };
 			};
@@ -167,7 +166,7 @@ export function servePulls(
 				const store = await ctx.get(PullsStore, {});
 				const [open, ignored] = await Promise.all([
 					listOf(folder, repository, age),
-					store.ignored({ repository: repository.toLowerCase() }, ctx),
+					store.ignored({ repository }, ctx),
 				]);
 				const marks = await Promise.all(
 					open.pulls.map(async ({ number, headSha }): Promise<Mark> => {
@@ -233,20 +232,23 @@ export function servePulls(
 					await store.setSession({ pull: pullKey, session }, ctx);
 				}
 				const to = sessionOf(session);
+				const request = requestIdOf(pullKey, drafts);
+				// A second try of one that arrived after all is not placed again: the agent had it at the first try's commit.
+				const headSha = await store.sending({ pull: pullKey, request, headSha: pull.headSha }, ctx);
 				await runtime.value.host.root(
 					async (root) =>
 						(await root.get(SessionControl, { session: to })).send(
 							{
 								text: reviewMessage(key.repository, pull, drafts, checkout),
 								author: { kind: "person", person: person.person, name: person.name },
-								requestId: requestIdOf(pullKey, drafts),
+								requestId: request,
 								whenBusy: "followUp",
 							},
 							root,
 						),
 					ctx,
 				);
-				await store.sent({ pull: pullKey, comments: drafts, at: epochNow(), headSha: pull.headSha }, ctx);
+				await store.sent({ pull: pullKey, comments: drafts, at: epochNow(), headSha }, ctx);
 			};
 
 			return {
@@ -267,7 +269,6 @@ export function servePulls(
 				list: async ({ repository, fresh }, ctx) =>
 					boardOf(await folderOf(repository, ctx), repository, fresh ? 0 : FRESH, ctx),
 				count: async (_args, ctx) => {
-					const since = Date.now() - QUIET_AFTER;
 					const counts = await Promise.all(
 						(await all(COUNT_DAYS, COUNT_FRESH, ctx)).map(({ folder, repository }) =>
 							// One repository GitHub won't answer for doesn't hide the others' count.
@@ -276,7 +277,7 @@ export function servePulls(
 									pulls.filter((pull) => {
 										const mark = marks.find(({ number }) => number === pull.number);
 										const stage = stageOf(pull, mark, ignored);
-										return pull.updated >= since && (stage === "again" || stage === "ready");
+										return !isQuiet(pull, mark) && (stage === "again" || stage === "ready");
 									}).length,
 								() => 0,
 							),
@@ -306,22 +307,20 @@ export function servePulls(
 					await (await ctx.get(PullsStore, {})).setViewed({ pull: keyOf(key), ...mark }, ctx);
 					return reviewNow(key, ctx);
 				},
-				comment: async ({ repository, number, point, ...said }, ctx) => {
+				comment: async ({ repository, number, ...said }, ctx) => {
 					const key = { repository, number };
 					const comment = { ...said, id: randomUUID(), at: epochNow(), sentAt: null };
 					if (!(await (await ctx.get(PullsStore, {})).add({ pull: keyOf(key), comment }, ctx)))
 						throw refuse("too-many", `A pull request keeps ${COMMENTS_MAX} comments. Remove some first.`);
-					if (point !== undefined)
-						await (await ctx.get(PullsStore, {})).settle({ pull: keyOf(key), point, state: "asked" }, ctx);
 					return reviewNow(key, ctx);
 				},
-				settle: async ({ point, fine, ...key }, ctx) => {
-					const state = fine ? "fine" : null;
+				settle: async ({ point, settled, ...key }, ctx) => {
+					const state = settled ? "fine" : null;
 					await (await ctx.get(PullsStore, {})).settle({ pull: keyOf(key), point, state }, ctx);
 					return reviewNow(key, ctx);
 				},
 				ignore: async ({ check, ignored, ...key }, ctx) => {
-					const repository = key.repository.toLowerCase();
+					const { repository } = key;
 					await (await ctx.get(PullsStore, {})).ignore({ repository, check, ignored }, ctx);
 					return reviewNow(key, ctx);
 				},

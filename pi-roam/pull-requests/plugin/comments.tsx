@@ -6,6 +6,7 @@ import styles from "./app.module.css";
 import { COMMENT_MAX, type Comment, type PullKey, type ReviewNow } from "./contract.ts";
 import { messages } from "./messages.ts";
 import type { PullsHeld } from "./parts.tsx";
+import { isWhole } from "./places.ts";
 
 type FormProps = {
 	readonly initial: string;
@@ -90,7 +91,7 @@ export function CommentCard({ held, pullKey, comment, isOutdated, onReview }: Ca
 		<article className={styles.comment} data-comment={id}>
 			<Text className={styles.meta}>
 				{[
-					comment.path === "" ? t("wholePull") : t("lines", comment.line, comment.endLine),
+					isWhole(comment) ? t("wholePull") : t("lines", comment.line, comment.endLine),
 					comment.side === "old" ? t("beforeChange") : "",
 					isOutdated ? t("outdated") : "",
 					comment.sentAt === null ? t("draft") : t("sent"),

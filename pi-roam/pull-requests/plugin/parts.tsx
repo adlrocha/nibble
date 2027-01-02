@@ -44,6 +44,7 @@ export function PullChips({ pull, ignored }: { readonly pull: Pull; readonly ign
 		<>
 			{pull.draft && <Tag tone="neutral">{t("draft")}</Tag>}
 			{pull.conflicts === true && <Tag tone="negative">{t("conflicts")}</Tag>}
+			{pull.conflicts === null && <Tag tone="neutral">{t("conflictsUnknown")}</Tag>}
 			{failed.length > 0 && <Tag tone="negative">{t("failed", names.join(", "), failed.length - names.length)}</Tag>}
 			{running.length > 0 && <Tag tone="warning">{t("running", running.length)}</Tag>}
 			{unnamed !== null && <Tag tone={UNNAMED_TONES[unnamed]}>{t("checks", unnamed)}</Tag>}

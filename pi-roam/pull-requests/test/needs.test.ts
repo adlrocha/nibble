@@ -1,9 +1,9 @@
 // What a pull request needs: where it stands in the list, its points, and merging it with gh.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { Mark, Pull } from "../plugin/contract.ts";
+import { type Mark, POINT_ID_MAX, type Pull } from "../plugin/contract.ts";
 import { ghFailure, merge } from "../plugin/github.ts";
-import { explainedPoints, githubPoints, openPoints, stageOf } from "../plugin/needs.ts";
+import { explainedPoints, githubPoints, isQuiet, openPoints, stageOf } from "../plugin/needs.ts";
 import { placeWords } from "../plugin/places.ts";
 import { parseExplanation, parsePulls, VertError } from "../plugin/vert.ts";
 import { EXPLANATION, pull, whole } from "./stubs.ts";
@@ -30,6 +30,7 @@ describe("where a pull request stands", () => {
 		for (const held of [
 			{ draft: true },
 			{ conflicts: true },
+			{ conflicts: null },
 			{ review: "changes_requested" },
 			failing("test"),
 			{ checks: "pending", open_checks: [check("test", false)] },
@@ -54,6 +55,13 @@ describe("where a pull request stands", () => {
 		assert.equal(stageOf(pulled(failing("test")), sent, []), "again");
 		assert.equal(stageOf(pulled({ checks: "pending", open_checks: [check("test", false)] }), sent, []), "agent");
 	});
+});
+
+it("folds what nobody touched for long, unless comments were sent on it", () => {
+	const old = pulled({ updated: 1 });
+	assert.equal(isQuiet(pulled(), undefined), false);
+	assert.equal(isQuiet(old, mark()), true);
+	assert.equal(isQuiet(old, mark({ sentTo: HEAD })), false);
 });
 
 describe("points", () => {
@@ -88,6 +96,14 @@ describe("points", () => {
 		assert.deepEqual(openPoints(points, settled), []);
 		const later = points.map((point) => ({ ...point, headSha: "b".repeat(40) }));
 		assert.equal(openPoints(later, settled).length, points.length);
+	});
+
+	it("are told apart when only their ends differ, past the longest id", () => {
+		const long = "x".repeat(600);
+		const points = explained({ concerns: ["one", "two"].map((end) => ({ text: long + end, refs: [] })) });
+		const ids = points.filter(({ kind }) => kind === "concern").map(({ id }) => id);
+		assert.equal(new Set(ids).size, 2);
+		assert.ok(ids.every((id) => id.length <= POINT_ID_MAX));
 	});
 
 	it("show a check again when it fails on a new commit", () => {

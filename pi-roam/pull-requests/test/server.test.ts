@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
+	type EpochMs,
 	idOf,
 	type PiRoamPrincipal,
 	type Reference,
@@ -29,6 +30,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
 import { Pulls } from "../plugin/contract.ts";
+import { PullsStore } from "../plugin/store.ts";
 import { EXPLANATION, file, LINES, pull, Stubs, whole } from "./stubs.ts";
 
 const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
@@ -170,6 +172,18 @@ it("sends the drafts once to one chat, and later ones to the same chat", async (
 	assert.doesNotMatch(messages[1]!, /Why two\?/);
 });
 
+it("keeps the commit comments were first sent at when the same send is tried again", async () => {
+	await t.host.root(async (ctx) => {
+		const store = await ctx.get(PullsStore, {});
+		const pull = "acme/app#7";
+		assert.equal(await store.sending({ pull, request: "one", headSha: "a" }, ctx), "a");
+		assert.equal(await store.sending({ pull, request: "one", headSha: "b" }, ctx), "a");
+		await store.sent({ pull, comments: [], at: 1 as EpochMs, headSha: "a" }, ctx);
+		assert.equal((await store.review({ pull }, ctx)).sentTo, "a");
+		assert.equal(await store.sending({ pull, request: "two", headSha: "b" }, ctx), "b");
+	}, context);
+});
+
 it("starts another chat once the last one is archived", async () => {
 	const things = await thingsStore(t.host, context);
 	await asOwner(async (pulls, ctx) => {
@@ -226,14 +240,17 @@ it("says how far the owner is with each pull request, and counts the ones that w
 		while ((await mark()).explaining) await new Promise((resolve) => setTimeout(resolve, 20));
 		const points = (await mark()).openPoints!;
 		assert.ok(points > 1);
-		await pulls.settle({ ...KEY, point: WHO, fine: true }, ctx);
+		await pulls.settle({ ...KEY, point: WHO, settled: true }, ctx);
 		assert.equal((await mark()).openPoints, points - 1);
-		await pulls.settle({ ...KEY, point: WHO, fine: false }, ctx);
+		await pulls.settle({ ...KEY, point: WHO, settled: false }, ctx);
 		assert.equal((await mark()).openPoints, points);
 
 		const asked = await pulls.comment({ ...DRAFT, path: "", quote: [], point: WHO }, ctx);
 		assert.deepEqual(asked.settled, [{ ...WHO, state: "asked" }]);
 		assert.equal((await mark()).drafts, 1);
+		const removed = await pulls.remove({ ...KEY, id: asked.comments[0]!.id }, ctx);
+		assert.deepEqual(removed.settled, [], "nobody was asked after all");
+		await pulls.comment({ ...DRAFT, path: "", quote: [], point: WHO }, ctx);
 		await pulls.send(KEY, ctx);
 		assert.equal((await mark()).sentTo, "a".repeat(40));
 		assert.equal(await pulls.count({}, ctx), 0, "it is the agent's turn");

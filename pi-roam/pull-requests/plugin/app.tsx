@@ -157,7 +157,7 @@ function PullList({ held, onOpen }: { readonly held: PullsHeld; readonly onOpen:
 							entries={entries}
 							filter={filter.trim().toLowerCase()}
 							held={held}
-							onExplained={(repository) => void lists.read(repository, false)}
+							onExplainStarted={(repository) => void lists.read(repository, false)}
 							onOpen={onOpen}
 						/>
 						<Repositories
