@@ -71,4 +71,18 @@ Merging is the only thing the app writes to GitHub. `nibble land` doesn't take p
 | gh's own words under **Merge** | GitHub refused the merge. Follow what it says, then refresh |
 | No session worked in the repository | Add it by its folder |
 
+### A store it can't open
+
+If the app says that `nibble.pulls.reviews` is "recorded with another definition" with the latest nibble, it was first installed from a commit of 2 January 2027 that stored its data wrongly. Only installs that had no earlier version of the app can be in this state. Take out the two tables, which forgets the comments and explanations kept in the app:
+
+```sh
+pi-roam stop
+sqlite3 ~/.local/share/pi/pis/default/server/store.sqlite <<'SQL'
+DROP TABLE "nibble.pulls.store:nibble.pulls.reviews";
+DROP TABLE "nibble.pulls.store:nibble.pulls.explanations";
+DELETE FROM chord_tables WHERE name IN ('nibble.pulls.store:nibble.pulls.reviews', 'nibble.pulls.store:nibble.pulls.explanations');
+SQL
+pi-roam start
+```
+
 `VERT_BIN`, `NIBBLE_BIN` and `GH_BIN` name other binaries for the plugin to run.
