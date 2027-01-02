@@ -96,7 +96,7 @@ What it aims for:
 
 ### Prerequisites
 
-- Rust 1.70+ (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
+- Rust 1.91+ (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
 - `jq` (`pacman -S jq` / `apt install jq` / `brew install jq`)
 - Linux (tested on Arch Linux; macOS works for non-sandbox mode)
 - `npm`, for nibble's Pi Roam plugin; also Node 26.15.1+ on a machine that does not have Pi Roam yet
