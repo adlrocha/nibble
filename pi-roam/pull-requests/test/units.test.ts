@@ -223,6 +223,12 @@ describe("the message", () => {
 		assert.match(text, /line 2 of the file before the change/);
 	});
 
+	it("says which comments are on the whole pull request", () => {
+		const text = reviewMessage("acme/app", about, [comment({ path: "", quote: [], body: "Add a test." })], undefined);
+		assert.match(text, /### 1\. The pull request as a whole\n\nAdd a test\./);
+		assert.doesNotMatch(text, /line 2/);
+	});
+
 	it("keeps other checkouts on their branches when this one isn't checked out", () => {
 		assert.match(reviewMessage("acme/app", about, [comment()], undefined), /worktree of its own/);
 	});

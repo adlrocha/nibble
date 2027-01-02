@@ -10,7 +10,7 @@ import { PullsAppView } from "../plugin/app.tsx";
 import { type PullKey, Pulls } from "../plugin/contract.ts";
 import { PullsTile } from "../plugin/home-tile.tsx";
 import web from "../plugin/web.tsx";
-import { failWith, hold, push, script } from "./app.node.ts";
+import { failWith, ghRuns, hold, push, script } from "./app.node.ts";
 
 const PAGE = [{ name: "pulls", facet: web }];
 
@@ -53,23 +53,63 @@ const shows = (path: string, text: string, isShown = true) =>
 		assert.equal(section?.textContent?.includes(text), isShown, `${path}: ${text}`);
 	});
 
-it("lists open pull requests by repository, the quiet ones folded until somebody looks for one", async () => {
+it("sorts pull requests by what they need, the quiet ones folded until somebody looks for one", async () => {
 	const page = await scripted();
 	page.render(<App />);
-	const repository = within(await page.screen.findByRole("region", { name: "acme/app" }));
-	await repository.findByText("The 2 touched last, of 120. The others are on GitHub.");
-	await repository.findByText("1 pull request untouched for 30 days");
-	assert.ok(!(await repository.findByText("Forgotten")).checkVisibility());
+	const ready = within(await page.screen.findByRole("region", { name: "Ready for you" }));
+	await ready.findByText("Change 7");
+	const blocked = within(await page.screen.findByRole("region", { name: "Not ready yet" }));
+	await blocked.findByText("Broken");
+	await blocked.findByText("Fails: lint");
+	await page.screen.findByText("The 3 touched last, of 120. The others are on GitHub.");
+	await page.screen.findByText("1 pull request untouched for 30 days");
+	assert.ok(!(await page.screen.findByText("Forgotten")).checkVisibility());
 	await page.user.type(await page.screen.findByRole("textbox", { name: /Filter/ }), "forg");
-	await waitFor(() => assert.ok(repository.getByText("Forgotten").checkVisibility()));
-	assert.equal(repository.queryByText("Change 7"), null);
+	await waitFor(() => assert.ok(page.screen.getByText("Forgotten").checkVisibility()));
+	assert.equal(page.screen.queryByText("Change 7"), null);
 });
 
-it("shows why a repository has no answer, in its own section", async () => {
+it("explains the ones that are ready from the list, and says how much each leaves to settle", async () => {
+	const page = await scripted();
+	page.render(<App />);
+	const ready = within(await page.screen.findByRole("region", { name: "Ready for you" }));
+	await page.user.click(await ready.findByRole("button", { name: "Explain it" }));
+	await ready.findByText("3 points to settle", {}, { timeout: 10_000 });
+	assert.equal(page.calls.log.filter(({ method }) => method === "explain").length, 1, "the one that is ready");
+});
+
+it("shows why a repository has no answer, beside its name", async () => {
 	const page = await scripted("vert: not signed in to GitHub");
 	page.render(<App />);
 	const repository = within(await page.screen.findByRole("region", { name: "acme/app" }));
 	await repository.findByText(/not signed in to GitHub/);
+});
+
+it("settles points with a request or as fine, and merges after saying what is still open", async () => {
+	const page = await openPull();
+	const needs = within(await page.screen.findByRole("region", { name: "What needs you" }));
+	await page.user.click(await needs.findByRole("button", { name: "Explain" }));
+	const point = (kind: string) => within(document.querySelector<HTMLElement>(`[data-point="${kind}"]`)!);
+	await needs.findByText("To look at");
+	await page.user.click(await point("concern").findByRole("button", { name: "Ask for a fix" }));
+	const words = await point("concern").findByRole("textbox", { name: "Your comment" });
+	assert.match((words as HTMLTextAreaElement).value, /Who reads it\?/);
+	await page.user.click(await point("concern").findByRole("button", { name: "Save comment" }));
+	await waitFor(() => assert.equal(document.querySelector('[data-point="concern"]'), null));
+	await page.screen.findByText("On the whole pull request · Draft");
+	await page.user.click(await point("tension").findByRole("button", { name: "Fine" }));
+	await waitFor(() => assert.equal(document.querySelector('[data-point="tension"]'), null));
+	await needs.findByText("2 settled");
+
+	await page.user.click(await page.screen.findByRole("button", { name: "Merge" }));
+	const asking = within(await page.screen.findByRole("region", { name: "Merge" }));
+	await asking.findByText("1 point to settle");
+	await asking.findByText("1 unsent comment");
+	assert.deepEqual(await ghRuns(), [], "the first press only asks");
+	await page.user.click(await asking.findByRole("button", { name: "Merge anyway" }));
+	await page.screen.findByText("Merged");
+	assert.match((await ghRuns()).at(-1) ?? "", /^pr merge 7 .*--match-head-commit a{40}$/);
+	assert.equal(page.screen.queryByRole("button", { name: "Merge" }), null);
 });
 
 it("comments on lines, keeps the comment beside them after a push, and sends it to a chat", async () => {
@@ -135,11 +175,12 @@ it("explains only when asked, and leads from a point to its code", async () => {
 	await shows("src/a.ts", "const three = 3;", false);
 	await page.user.click(await page.screen.findByRole("button", { name: "Explain" }));
 	await page.screen.findByText("Corrects two.");
-	await page.user.click(await page.screen.findByRole("button", { name: "src/a.ts:2" }));
+	await page.screen.findByText("read by →");
+	await page.user.click(await page.screen.findByRole("button", { name: "two, changed" }));
 	await shows("src/a.ts", "const three = 3;");
 });
 
-it("tells Home how many are open, and opens the app even without the number", async () => {
+it("tells Home how many wait for the owner, and opens the app even without the number", async () => {
 	const page = await scripted();
 	const tiles: HomeTile[] = [];
 	const held = page.calls.hold(Pulls, "count");

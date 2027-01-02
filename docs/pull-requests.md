@@ -1,25 +1,65 @@
 # Pull requests in Pi Roam
 
-The **Pull requests** app shows the open pull requests of the repositories you work in, and lets you review one line by line. It installs with nibble. Its data comes from [vert](https://github.com/adlrocha/vert), which nibble's installer also installs, and vert reads GitHub with your `gh` sign-in. Only the owner of the Pi can open it.
+The **Pull requests** app is where you check, correct and merge the open pull requests of the repositories you work in. It installs with nibble. Its data comes from [vert](https://github.com/adlrocha/vert), which nibble's installer also installs, and vert reads GitHub with your `gh` sign-in. Only the owner of the Pi can open it.
 
 ## The list
 
-- It shows the GitHub repositories you had a session in during the last 7, 30 or 90 days, with any agent. A session in a worktree counts for its repository.
-- A session started in a folder above your repositories, such as `~/workspace`, belongs to none of them. Use **Add repository** to keep one in the list.
-- Pull requests nobody touched for 30 days are folded. The number on Home leaves them out.
+Pull requests of every repository are grouped by what they need:
 
-## Reviewing one
+| Group | What is in it |
+| --- | --- |
+| New commits since your comments | You sent comments, a push came after them, and its checks ended |
+| Ready for you | Nothing on GitHub holds it back |
+| With the agent | You sent comments, and no push whose checks ended has come since |
+| Not ready yet | Drafts, conflicts, requested changes, and checks that fail or still run |
+| Opened by bots | Dependency updates and the like, folded |
+
+- The number on Home counts the first two groups.
+- **Explain all** has an agent read the pull requests of a group that nobody explained yet, two at a time. Each then says how many points it leaves to settle.
+- Pull requests nobody touched for 30 days are folded, unless you sent comments on them.
+- It covers the GitHub repositories you had a session in during the last 7, 30 or 90 days, with any agent. A session in a worktree counts for its repository. They are listed at the end of the page, with the error of any that can't be read.
+- A session started in a folder above your repositories, such as `~/workspace`, belongs to none of them. Use **Add repository** to keep one in the list.
+
+## What needs you
+
+A pull request opens with the points to settle before it merges. Each says where it comes from:
+
+- **From GitHub**: conflicts and failing checks.
+- **Found by vert**: changed code the explanation doesn't account for.
+- **The agent's opinion**: broken or strained rules of the repository, concerns, and behavior it found no test for.
+
+The last two need an explanation. **Explain** has an agent read the change with `vert pr --explain`. It uses your model, so it only runs when you press it. It can take a few minutes, and you can leave the page meanwhile.
+
+Settle a point in one of these ways:
+
+- **Ask for a fix** writes a comment you can change and keeps it as a draft. The agent gets it when you press **Send**. If a later commit still has the point, it opens again.
+- **Fine** puts the point away. It comes back if a later explanation words it differently.
+- **Don't count this check** leaves a check out in the whole repository, for one that fails for reasons of its own. You can count it again under the settled points.
+
+**What changed** follows, with a diagram, what behaves differently, and the order to read the code in. The tests it names are the ones the agent says check a behavior. Nothing confirms that they do.
+
+## Reviewing the code
 
 - Press a line number to comment on that line, and hold Shift to take the lines up to another one, at most 50 within one block of the diff. Past that, only the line you pressed last is taken. Comments are saved as drafts.
 - After a push, a comment stays beside its lines if their text is still there. Otherwise it shows above the file with the lines it was about.
 - **Viewed** closes a file. A push opens it again only if it changed that file's diff. Every push opens a binary file again, because vert can't tell whether it changed.
-- **Explain** has an agent read the change with `vert pr --explain`. It uses your model, so it only runs when you press it. It takes a few minutes, and you can leave the page meanwhile.
 
 ## Sending comments
 
 **Send** puts every draft in one message to the pull request's review chat. The first send starts that chat, in the folder where the branch is checked out or else in the repository's main folder, and later sends go to the same one. If you archive or delete the chat, the next send starts another.
 
-The agent is told to work on the pull request's branch, to answer questions in the chat, and not to post your comments on GitHub. It follows the repository's own rules, so it may commit and push its changes to the branch. The app itself writes nothing to GitHub.
+The agent is told to work on the pull request's branch, to answer questions in the chat, and not to post your comments on GitHub. It follows the repository's own rules, so it may commit and push its changes to the branch.
+
+## Merging
+
+**Merge** first says what is still open: failing checks, points to settle, comments you didn't send. Pressing **Merge now** or **Merge anyway** merges on GitHub as you.
+
+- It runs `gh pr merge` with the repository's default method. It doesn't delete the branch or use administrator rights.
+- It merges only the commit the page shows. If somebody pushed since, GitHub refuses and nothing merges. Refresh to see the new commits.
+- GitHub's own rules for the branch still apply. Where they ask for a merge queue or for checks that haven't ended, GitHub merges later, and the page says so.
+- In a repository that deploys from its main branch, a merge deploys.
+
+Merging is the only thing the app writes to GitHub. `nibble land` doesn't take part, since it is for merging without you.
 
 ## When something is missing
 
@@ -27,6 +67,7 @@ The agent is told to work on the pull request's branch, to answer questions in t
 | --- | --- |
 | vert isn't installed, or can't print pull requests | Run nibble's installer again |
 | A GitHub error under a repository | Check `gh auth status`; the other repositories still show |
+| gh's own words under **Merge** | GitHub refused the merge. Follow what it says, then refresh |
 | No session worked in the repository | Add it by its folder |
 
-`VERT_BIN` and `NIBBLE_BIN` name other binaries for the plugin to run.
+`VERT_BIN`, `NIBBLE_BIN` and `GH_BIN` name other binaries for the plugin to run.

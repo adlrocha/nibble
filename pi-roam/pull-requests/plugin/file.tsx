@@ -87,8 +87,10 @@ function FileLines({ held, pullKey, headSha, file, comments, onReview, target }:
 		if (box.current !== null) observer.observe(box.current);
 		return () => observer.disconnect();
 	}, []);
+	// Asked for, it is read wherever it is: only its lines can be scrolled to.
+	const isWanted = isNear || target !== undefined;
 	useEffect(() => {
-		if (!isNear || binary) return;
+		if (!isWanted || binary) return;
 		let isCurrent = true;
 		void overlap((ctx) => plain.file({ repository, number, headSha, path }, ctx)).then((answer) => {
 			if (isCurrent && answer.kind === "done") setHunks(answer.value);
@@ -96,7 +98,7 @@ function FileLines({ held, pullKey, headSha, file, comments, onReview, target }:
 		return () => {
 			isCurrent = false;
 		};
-	}, [binary, headSha, isNear, number, overlap, path, plain, repository]);
+	}, [binary, headSha, isWanted, number, overlap, path, plain, repository]);
 	useEffect(() => {
 		if (target === undefined || (hunks === undefined && !binary)) return;
 		const head = target.hunk === null ? undefined : box.current?.querySelector(`[data-hunk="${target.hunk}"]`);

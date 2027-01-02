@@ -17,9 +17,11 @@ import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environme
 import { admitOwner, makeWorkspace, OneThing, ServerRuntime, Things } from "@earendil-works/pi-roam/v1/server";
 import { SessionControl, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import {
+	type Board,
 	COMMENTS_MAX,
 	DAYS,
 	type ExplanationNow,
+	type Mark,
 	type OpenPulls,
 	type PullKey,
 	Pulls,
@@ -27,6 +29,8 @@ import {
 	type Repository,
 	type ReviewNow,
 } from "./contract.ts";
+import { merge } from "./github.ts";
+import { explainedPoints, openPoints, stageOf } from "./needs.ts";
 import { pullsPlugin } from "./plugin.ts";
 import { Reads, Turns } from "./reads.ts";
 import { Repositories, type Used } from "./repositories.ts";
@@ -47,6 +51,8 @@ const DAY = 24 * 60 * MINUTE;
 const WHOLE_MAX = 8;
 /** Programs run at once to read lists. */
 const AT_ONCE = 4;
+/** Agents that explain at once; the others wait their turn. */
+const EXPLAIN_AT_ONCE = 2;
 
 type ServerCtx = Ctx<PiRoamPrincipal>;
 
@@ -74,6 +80,7 @@ export function servePulls(
 	const lists = new Reads<OpenPulls>(200);
 	const wholes = new Reads<WholePull>(WHOLE_MAX);
 	const turns = new Turns(AT_ONCE);
+	const explainTurns = new Turns(EXPLAIN_AT_ONCE);
 	/** Explanations under way or failed, by pull request. A restart forgets them, and the page offers to ask again. */
 	const explaining = new Map<string, { readonly running: boolean; readonly error: string | null }>();
 	const sending = new Map<string, Promise<void>>();
@@ -132,7 +139,7 @@ export function servePulls(
 				// It outlives this call and the page that asked, so it acts as the server.
 				const server = runtime.value.host;
 				void (async () => {
-					const explanation = await vert.explain(folder, key.number, fresh);
+					const explanation = await explainTurns.run(() => vert.explain(folder, key.number, fresh));
 					await server.root(
 						async (root) => (await root.get(PullsStore, {})).explained({ pull, explanation }, root),
 						BACKGROUND_CONTEXT,
@@ -149,8 +156,40 @@ export function servePulls(
 				return found === undefined || found.archived ? null : session;
 			};
 			const reviewNow = async (key: PullKey, ctx: ServerCtx): Promise<ReviewNow> => {
-				const kept = await (await ctx.get(PullsStore, {})).review({ pull: keyOf(key) }, ctx);
-				return { ...kept, session: await standing(kept.session, ctx) };
+				const store = await ctx.get(PullsStore, {});
+				const [kept, ignored] = await Promise.all([
+					store.review({ pull: keyOf(key) }, ctx),
+					store.ignored({ repository: key.repository.toLowerCase() }, ctx),
+				]);
+				return { ...kept, ignored, session: await standing(kept.session, ctx) };
+			};
+			const boardOf = async (folder: string, repository: string, age: number, ctx: ServerCtx): Promise<Board> => {
+				const store = await ctx.get(PullsStore, {});
+				const [open, ignored] = await Promise.all([
+					listOf(folder, repository, age),
+					store.ignored({ repository: repository.toLowerCase() }, ctx),
+				]);
+				const marks = await Promise.all(
+					open.pulls.map(async ({ number, headSha }): Promise<Mark> => {
+						const pull = keyOf({ repository, number });
+						const [kept, explanation] = await Promise.all([
+							store.review({ pull }, ctx),
+							store.explanation({ pull }, ctx),
+						]);
+						return {
+							number,
+							drafts: kept.comments.filter(({ sentAt }) => sentAt === null).length,
+							sentTo: kept.sentTo,
+							explaining: explaining.get(pull)?.running === true,
+							explainFailed: (explaining.get(pull)?.error ?? null) !== null,
+							openPoints:
+								explanation?.headSha === headSha
+									? openPoints(explainedPoints(explanation), kept.settled).length
+									: null,
+						};
+					}),
+				);
+				return { ...open, marks, ignored };
 			};
 			const makeChat = async (name: string, folder: string, ctx: ServerCtx): Promise<WorkspaceId> => {
 				const person = ctx.principal;
@@ -207,7 +246,7 @@ export function servePulls(
 						),
 					ctx,
 				);
-				await store.sent({ pull: pullKey, comments: drafts, at: epochNow() }, ctx);
+				await store.sent({ pull: pullKey, comments: drafts, at: epochNow(), headSha: pull.headSha }, ctx);
 			};
 
 			return {
@@ -226,14 +265,19 @@ export function servePulls(
 					return null;
 				},
 				list: async ({ repository, fresh }, ctx) =>
-					listOf(await folderOf(repository, ctx), repository, fresh ? 0 : FRESH),
+					boardOf(await folderOf(repository, ctx), repository, fresh ? 0 : FRESH, ctx),
 				count: async (_args, ctx) => {
 					const since = Date.now() - QUIET_AFTER;
 					const counts = await Promise.all(
 						(await all(COUNT_DAYS, COUNT_FRESH, ctx)).map(({ folder, repository }) =>
 							// One repository GitHub won't answer for doesn't hide the others' count.
-							listOf(folder, repository, COUNT_FRESH).then(
-								({ pulls }) => pulls.filter(({ updated }) => updated >= since).length,
+							boardOf(folder, repository, COUNT_FRESH, ctx).then(
+								({ pulls, marks, ignored }) =>
+									pulls.filter((pull) => {
+										const mark = marks.find(({ number }) => number === pull.number);
+										const stage = stageOf(pull, mark, ignored);
+										return pull.updated >= since && (stage === "again" || stage === "ready");
+									}).length,
 								() => 0,
 							),
 						),
@@ -262,11 +306,23 @@ export function servePulls(
 					await (await ctx.get(PullsStore, {})).setViewed({ pull: keyOf(key), ...mark }, ctx);
 					return reviewNow(key, ctx);
 				},
-				comment: async ({ repository, number, ...said }, ctx) => {
+				comment: async ({ repository, number, point, ...said }, ctx) => {
 					const key = { repository, number };
 					const comment = { ...said, id: randomUUID(), at: epochNow(), sentAt: null };
 					if (!(await (await ctx.get(PullsStore, {})).add({ pull: keyOf(key), comment }, ctx)))
 						throw refuse("too-many", `A pull request keeps ${COMMENTS_MAX} comments. Remove some first.`);
+					if (point !== undefined)
+						await (await ctx.get(PullsStore, {})).settle({ pull: keyOf(key), point, state: "asked" }, ctx);
+					return reviewNow(key, ctx);
+				},
+				settle: async ({ point, fine, ...key }, ctx) => {
+					const state = fine ? "fine" : null;
+					await (await ctx.get(PullsStore, {})).settle({ pull: keyOf(key), point, state }, ctx);
+					return reviewNow(key, ctx);
+				},
+				ignore: async ({ check, ignored, ...key }, ctx) => {
+					const repository = key.repository.toLowerCase();
+					await (await ctx.get(PullsStore, {})).ignore({ repository, check, ignored }, ctx);
 					return reviewNow(key, ctx);
 				},
 				edit: async ({ id, body, ...key }, ctx) => {
@@ -289,6 +345,21 @@ export function servePulls(
 						if (sending.get(pull) === mine) sending.delete(pull);
 					}
 					return reviewNow(key, ctx);
+				},
+				merge: async ({ headSha, ...key }, ctx) => {
+					// Only a repository the owner works in, like everything else here.
+					await folderOf(key.repository, ctx);
+					try {
+						await inWords(merge({ ...key, headSha }));
+					} finally {
+						// Merged or not, GitHub may say something else now.
+						lists.clear();
+						wholes.clear();
+					}
+					const { hunks: _hunks, ...detail } = await wholeOf(key, 0, ctx).catch((error: unknown) => {
+						throw refuse("failed", `GitHub took the merge. How it stands now can't be read: ${said(error)}`);
+					});
+					return detail;
 				},
 			};
 		},

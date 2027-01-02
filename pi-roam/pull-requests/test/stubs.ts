@@ -1,6 +1,6 @@
 // A vert and a nibble that answer from files in a folder of the test's own, and a real git repository between them.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,6 +21,9 @@ export const pull = (number: number, more: object = {}) => ({
 	added: 2,
 	removed: 1,
 	checks: "passing",
+	open_checks: [],
+	conflicts: false,
+	bot: false,
 	review: null,
 	...more,
 });
@@ -68,7 +71,15 @@ export const EXPLANATION = {
 			refs: [{ path: "src/a.ts", hunk: 0, label: "src/a.ts:2" }],
 		},
 	],
-	diagram: null,
+	diagram: {
+		kind: "flow",
+		title: "Who reads two",
+		nodes: [
+			{ label: "two", change: "changed", refs: [{ path: "src/a.ts", hunk: 0, label: "src/a.ts:2" }] },
+			{ label: "reader", change: "same", refs: [] },
+		],
+		edges: [{ from: 0, to: 1, label: "read by", change: "same" }],
+	},
 	concerns: [{ text: "Who reads it?", refs: [] }],
 	unexplained: [],
 	dropped: 0,
@@ -85,7 +96,11 @@ export const EXPLANATION = {
 export class Stubs {
 	readonly home = mkdtempSync(join(tmpdir(), "nibble-pulls-"));
 	readonly repository = join(this.home, "app");
-	readonly #before = { VERT_BIN: process.env.VERT_BIN, NIBBLE_BIN: process.env.NIBBLE_BIN };
+	readonly #before = {
+		VERT_BIN: process.env.VERT_BIN,
+		NIBBLE_BIN: process.env.NIBBLE_BIN,
+		GH_BIN: process.env.GH_BIN,
+	};
 
 	constructor() {
 		mkdirSync(this.repository);
@@ -96,6 +111,12 @@ export class Stubs {
 		this.answer("prs", { version: 1, repository: "acme/app", total: 1, pulls: [pull(7)] });
 		this.answer("pr", whole(7, [file("src/a.ts")]));
 		process.env.NIBBLE_BIN = this.#program("nibble", `cat "${this.home}/sessions.json"`);
+		process.env.GH_BIN = this.#program(
+			"gh",
+			`echo "$*" >> "${this.home}/gh.log"
+if [ -e "${this.home}/gh-fail" ]; then cat "${this.home}/gh-fail" >&2; exit 1; fi
+case "$*" in repo*) echo SQUASH;; *) cp "${this.home}/merged.json" "${this.home}/pr.json";; esac`,
+		);
 		process.env.VERT_BIN = this.#program(
 			"vert",
 			`if [ -e "${this.home}/fail" ]; then cat "${this.home}/fail" >&2; exit 2; fi
@@ -109,8 +130,20 @@ case "$*" in *--explain*) cat "${this.home}/explain.json";; prs*) cat "${this.ho
 	}
 
 	/** What the stubs print next for `what`. */
-	answer(what: "sessions" | "prs" | "pr" | "explain", value: unknown): void {
+	answer(what: "sessions" | "prs" | "pr" | "explain" | "merged", value: unknown): void {
 		writeFileSync(join(this.home, `${what}.json`), JSON.stringify(value));
+	}
+
+	/** What gh was run with, a line each time. */
+	ghRuns(): string[] {
+		return existsSync(join(this.home, "gh.log"))
+			? readFileSync(join(this.home, "gh.log"), "utf8").trim().split("\n")
+			: [];
+	}
+
+	/** Makes gh fail, saying `words`. */
+	failGh(words: string): void {
+		writeFileSync(join(this.home, "gh-fail"), words);
 	}
 
 	/** Makes vert fail, saying `words`. */

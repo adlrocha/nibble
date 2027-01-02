@@ -24,6 +24,7 @@ export function reviewMessage(
 			? `The branch isn't checked out on this machine: check it out in a worktree of its own, and leave the other checkouts on the branches they are on.${pull.fork ? " It lives in a fork." : ""}`
 			: `The branch is checked out at ${checkout}: work there.`;
 	const parts = comments.map((comment, at) => {
+		if (comment.path === "") return `### ${at + 1}. The pull request as a whole\n\n${comment.body}`;
 		const lines =
 			comment.endLine > comment.line ? `lines ${comment.line}-${comment.endLine}` : `line ${comment.line}`;
 		const side = comment.side === "old" ? " of the file before the change" : "";
