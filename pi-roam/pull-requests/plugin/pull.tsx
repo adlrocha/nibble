@@ -1,5 +1,5 @@
-// One pull request to review: what it says, an agent's explanation, its files with the owner's comments, and sending
-// those to the pull request's review chat.
+// One pull request to review: what is left to settle, what changed, its files with the owner's comments, sending those
+// to the pull request's review chat, and merging.
 import { Markdown } from "@earendil-works/elanor-markdown/react";
 import { Button, ButtonLink, Heading, IconButton, Text } from "@earendil-works/elanor-react";
 import {
@@ -16,13 +16,16 @@ import {
 import { TimeAgo } from "@earendil-works/pi-roam/v1/web/sessions";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import styles from "./app.module.css";
-import { CommentCard } from "./comments.tsx";
+import { CommentCard, CommentForm } from "./comments.tsx";
 import type { CodeRef, Comment, PullDetail, PullFile, PullKey, ReviewNow } from "./contract.ts";
-import { Explain } from "./explain.tsx";
+import { Changed, useExplanation } from "./explain.tsx";
 import { FileSection } from "./file.tsx";
+import { Merge } from "./merge.tsx";
 import { messages } from "./messages.ts";
+import { explainedPoints, openPoints } from "./needs.ts";
+import { Needs } from "./needs.tsx";
 import { PullChips, type PullsHeld, Size } from "./parts.tsx";
-import { commentsOf } from "./places.ts";
+import { commentsOf, isWhole, wholePull } from "./places.ts";
 
 /** A file with more changed lines starts closed. */
 const LARGE = 2_000;
@@ -69,7 +72,12 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 	useEffect(() => void load(false), [load]);
 
 	const files = useMemo(() => detail?.files ?? [], [detail]);
-	const { byFile, gone } = useMemo(() => commentsOf(files, review?.comments ?? []), [files, review]);
+	const general = review?.comments.filter(isWhole) ?? [];
+	const { byFile, gone } = useMemo(
+		() => commentsOf(files, review?.comments.filter((comment) => !isWhole(comment)) ?? []),
+		[files, review],
+	);
+	const explaining = useExplanation(held, pullKey, detail?.pull.headSha);
 	const isViewed = ({ path, digest }: PullFile) =>
 		review?.viewed.some((one) => one.path === path && one.digest === digest) === true;
 	const isOpen = (file: PullFile) => opened[file.path] ?? (!isViewed(file) && file.added + file.removed <= LARGE);
@@ -89,6 +97,13 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 		setOpened(({ [path]: _byHand, ...others }) => others);
 	};
 	const pull = detail?.pull;
+	const { explanation } = explaining;
+	const left =
+		explanation === undefined || explanation.headSha !== pull?.headSha
+			? null
+			: openPoints(explainedPoints(explanation), review?.settled ?? []).length;
+	const isMoved =
+		pull !== undefined && review !== undefined && review.sentTo !== null && review.sentTo !== pull.headSha;
 	return (
 		<div className={styles.app}>
 			<header className={styles.header}>
@@ -115,7 +130,7 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 							{detail?.state !== undefined && detail.state !== "open" && (
 								<strong>{t("state", detail.state)}</strong>
 							)}
-							<PullChips pull={pull} />
+							<PullChips ignored={review?.ignored ?? []} pull={pull} />
 							<Size added={pull.added} removed={pull.removed} />
 							<span>{pull.author}</span>
 							<TimeAgo at={pull.updated} />
@@ -136,7 +151,18 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 					</>
 				)}
 				<ErrorLine text={reading.error} />
+				{isMoved && <Text>{t("moved")}</Text>}
 				{review !== undefined && <Send held={held} onReview={onReview} pullKey={pullKey} review={review} />}
+				{detail !== undefined && review !== undefined && (
+					<Merge
+						detail={detail}
+						held={held}
+						onMerged={setDetail}
+						openPoints={left}
+						pullKey={pullKey}
+						review={review}
+					/>
+				)}
 			</header>
 			{detail === undefined || pull === undefined ? (
 				reading.pending && <Text className={styles.meta}>{t("loading")}</Text>
@@ -161,13 +187,33 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 						))}
 					</nav>
 					<div className={styles.scroll}>
+						{review !== undefined && (
+							<>
+								<Needs
+									explaining={explaining}
+									held={held}
+									onRef={goTo}
+									onReview={onReview}
+									pull={pull}
+									pullKey={pullKey}
+									review={review}
+								/>
+								<General
+									comments={general}
+									headSha={pull.headSha}
+									held={held}
+									onReview={onReview}
+									pullKey={pullKey}
+								/>
+							</>
+						)}
+						{explanation !== undefined && <Changed explanation={explanation} onRef={goTo} />}
 						{detail.body.trim() !== "" && (
 							<details className={styles.body}>
 								<summary>{t("description")}</summary>
 								<Markdown text={detail.body} />
 							</details>
 						)}
-						<Explain headSha={pull.headSha} held={held} onRef={goTo} pullKey={pullKey} />
 						{gone.length > 0 && (
 							<section className={styles.points}>
 								<Heading level={3}>{t("gone")}</Heading>
@@ -208,6 +254,57 @@ export function PullView({ held, pullKey, onBack }: PullProps) {
 				</div>
 			)}
 		</div>
+	);
+}
+
+type GeneralProps = {
+	readonly held: PullsHeld;
+	readonly pullKey: PullKey;
+	readonly headSha: string;
+	readonly comments: readonly Comment[];
+	readonly onReview: (review: ReviewNow) => void;
+};
+
+/** Comments on the pull request as a whole, and writing one. */
+function General({ held, pullKey, headSha, comments, onReview }: GeneralProps) {
+	const { t } = useMessages(messages);
+	const { run, pending, error } = useAction(held);
+	const [isWriting, setWriting] = useState(false);
+	return (
+		<section aria-label={t("general")} className={styles.points}>
+			{comments.map((comment) => (
+				<CommentCard
+					comment={comment}
+					held={held}
+					isOutdated={false}
+					key={comment.id}
+					onReview={onReview}
+					pullKey={pullKey}
+				/>
+			))}
+			{isWriting ? (
+				<CommentForm
+					error={error}
+					initial=""
+					onCancel={() => setWriting(false)}
+					onSave={async (body) => {
+						const answer = await run((ctx) =>
+							held.plain.comment({ ...pullKey, ...wholePull(headSha), body }, ctx),
+						);
+						if (answer.kind !== "done") return;
+						onReview(answer.value);
+						setWriting(false);
+					}}
+					pending={pending}
+				/>
+			) : (
+				<div className={styles.actions}>
+					<Button density="compact" hierarchy="tertiary" onClick={() => setWriting(true)}>
+						{t("writeGeneral")}
+					</Button>
+				</div>
+			)}
+		</section>
 	);
 }
 

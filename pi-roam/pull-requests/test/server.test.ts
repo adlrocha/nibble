@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
+	type EpochMs,
 	idOf,
 	type PiRoamPrincipal,
 	type Reference,
@@ -29,6 +30,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import type { ConversationView } from "@earendil-works/pi-roam/v1/web";
 import { Pulls } from "../plugin/contract.ts";
+import { PullsStore } from "../plugin/store.ts";
 import { EXPLANATION, file, LINES, pull, Stubs, whole } from "./stubs.ts";
 
 const ROOT = fileURLToPath(new URL("../plugin/", import.meta.url));
@@ -170,6 +172,18 @@ it("sends the drafts once to one chat, and later ones to the same chat", async (
 	assert.doesNotMatch(messages[1]!, /Why two\?/);
 });
 
+it("keeps the commit comments were first sent at when the same send is tried again", async () => {
+	await t.host.root(async (ctx) => {
+		const store = await ctx.get(PullsStore, {});
+		const pull = "acme/app#7";
+		assert.equal(await store.sending({ pull, request: "one", headSha: "a" }, ctx), "a");
+		assert.equal(await store.sending({ pull, request: "one", headSha: "b" }, ctx), "a");
+		await store.sent({ pull, comments: [], at: 1 as EpochMs, headSha: "a" }, ctx);
+		assert.equal((await store.review({ pull }, ctx)).sentTo, "a");
+		assert.equal(await store.sending({ pull, request: "two", headSha: "b" }, ctx), "b");
+	}, context);
+});
+
 it("starts another chat once the last one is archived", async () => {
 	const things = await thingsStore(t.host, context);
 	await asOwner(async (pulls, ctx) => {
@@ -205,4 +219,64 @@ it("makes an explanation in the background, keeps it, and says why one failed", 
 		assert.equal(failed.error, "the agent gave up");
 		assert.equal(failed.explanation?.intent, "Corrects two.", "the earlier one stays readable");
 	});
+});
+
+/** The concern of the scripted explanation. */
+const WHO = { id: "concern\n\nWho reads it?", headSha: "a".repeat(40) };
+
+it("says how far the owner is with each pull request, and counts the ones that wait for the owner", async () => {
+	const failing = { checks: "failing", open_checks: [{ name: "review", failed: true, url: null }] };
+	stubs.answer("prs", { version: 1, total: 2, pulls: [pull(7, failing), pull(8, { draft: true })] });
+	stubs.answer("explain", { ...whole(7, []), explanation: EXPLANATION });
+	await asOwner(async (pulls, ctx) => {
+		const board = async (fresh = false) => await pulls.list({ repository: "acme/app", fresh }, ctx);
+		const mark = async () => (await board()).marks.find(({ number }) => number === 7)!;
+		assert.equal(await pulls.count({}, ctx), 0);
+		await pulls.ignore({ ...KEY, check: "review", ignored: true }, ctx);
+		assert.deepEqual((await board()).ignored, ["review"]);
+		assert.equal(await pulls.count({}, ctx), 1);
+
+		await pulls.explain({ ...KEY, fresh: false }, ctx);
+		while ((await mark()).explaining) await new Promise((resolve) => setTimeout(resolve, 20));
+		const points = (await mark()).openPoints!;
+		assert.ok(points > 1);
+		await pulls.settle({ ...KEY, point: WHO, settled: true }, ctx);
+		assert.equal((await mark()).openPoints, points - 1);
+		await pulls.settle({ ...KEY, point: WHO, settled: false }, ctx);
+		assert.equal((await mark()).openPoints, points);
+
+		const asked = await pulls.comment({ ...DRAFT, path: "", quote: [], point: WHO }, ctx);
+		assert.deepEqual(asked.settled, [{ ...WHO, state: "asked" }]);
+		assert.equal((await mark()).drafts, 1);
+		const removed = await pulls.remove({ ...KEY, id: asked.comments[0]!.id }, ctx);
+		assert.deepEqual(removed.settled, [], "nobody was asked after all");
+		await pulls.comment({ ...DRAFT, path: "", quote: [], point: WHO }, ctx);
+		await pulls.send(KEY, ctx);
+		assert.equal((await mark()).sentTo, "a".repeat(40));
+		assert.equal(await pulls.count({}, ctx), 0, "it is the agent's turn");
+		stubs.answer("prs", { version: 1, total: 1, pulls: [pull(7, { ...failing, head_sha: "b".repeat(40) })] });
+		await board(true);
+		assert.equal(await pulls.count({}, ctx), 1, "new commits came");
+		assert.equal((await mark()).openPoints, null, "the explanation is of an earlier commit");
+	});
+});
+
+it("merges the commit the owner saw, and says why GitHub refused", async () => {
+	const merged = whole(7, [file("src/a.ts")]);
+	stubs.answer("merged", { ...merged, pull: { ...merged.pull, state: "merged" } });
+	const headSha = "a".repeat(40);
+	await asOwner(async (pulls, ctx) => {
+		await assert.rejects(pulls.merge({ repository: "acme/other", number: 7, headSha }, ctx), /No session worked in/);
+		assert.deepEqual(stubs.ghRuns(), [], "only in a repository the owner works in");
+		assert.equal((await pulls.merge({ ...KEY, headSha }, ctx)).state, "merged");
+		assert.equal(stubs.ghRuns().at(-1), `pr merge 7 --repo acme/app --squash --match-head-commit ${headSha}`);
+		stubs.fail("vert: timed out");
+		await assert.rejects(pulls.merge({ ...KEY, headSha }, ctx), /GitHub took the merge.*timed out/);
+		stubs.failGh("Head branch was modified. Review and try the merge again.");
+		await assert.rejects(pulls.merge({ ...KEY, headSha }, ctx), /Head branch was modified/);
+	});
+	const ann = await person(t, { name: "Ann", in: [pi], role: "admin" }, context);
+	const runs = stubs.ghRuns().length;
+	await assert.rejects(as(ann, (pulls, ctx) => pulls.merge({ ...KEY, headSha }, ctx)));
+	assert.equal(stubs.ghRuns().length, runs, "nobody but the owner");
 });

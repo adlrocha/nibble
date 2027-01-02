@@ -2,7 +2,7 @@
 	"name": "nibble-pull-requests",
 	"version": "0.1.0",
 	"private": true,
-	"description": "The open pull requests of the repositories you work in: read their diffs, have vert explain them, and send review comments to an agent.",
+	"description": "The open pull requests of the repositories you work in, by what they need from you: check them with vert, send comments to an agent, and merge.",
 	"keywords": [
 		"pi-roam-plugin"
 	],

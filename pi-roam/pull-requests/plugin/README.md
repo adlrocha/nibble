@@ -1,9 +1,9 @@
 # Pull requests
 
-The open pull requests of the repositories you work in: read their diffs, have an agent explain them, and send your line comments to one review chat per pull request.
+The open pull requests of the repositories you work in, by what they need from you: check them with vert, send comments to an agent, and merge.
 How to use it, what it reads and who sees it: [docs/pull-requests.md](https://github.com/adlrocha/nibble/blob/main/docs/pull-requests.md).
 
-It needs [vert](https://github.com/adlrocha/vert) and nibble on the server's `PATH`. Nibble's installer installs both.
+It needs [vert](https://github.com/adlrocha/vert), nibble and `gh` on the server's `PATH`. Nibble's installer installs the first two. `gh` has to be signed in, and merges as you.
 
 ## Development
 

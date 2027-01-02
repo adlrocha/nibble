@@ -176,7 +176,6 @@
 	}
 }
 
-.explain,
 .explained,
 .points,
 .comment {
@@ -364,4 +363,88 @@ button.number:hover {
 	overflow-x: auto;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-code-secondary);
+}
+
+.cards,
+.left {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.left {
+	gap: 0;
+	padding-inline-start: 1.5em;
+	list-style: disc;
+}
+
+.card {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	padding: var(--semantic-dimension-space-padding-small);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	overflow-wrap: anywhere;
+}
+
+.card p:first-child {
+	margin-block-start: 0;
+}
+
+.settledWords {
+	flex: 1;
+	min-inline-size: 0;
+	color: var(--semantic-color-text-secondary);
+	overflow-wrap: anywhere;
+}
+
+.picture {
+	margin: 0;
+}
+
+.picture ul {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	margin: var(--semantic-dimension-space-gap-small) 0 0;
+	padding: 0;
+	list-style: none;
+}
+
+.picture li {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.box {
+	padding: var(--semantic-dimension-space-padding-x-small) var(--semantic-dimension-space-padding-small);
+	border: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: transparent;
+	color: inherit;
+	font: var(--semantic-typography-code-secondary);
+	text-align: start;
+	overflow-wrap: anywhere;
+}
+
+button.box {
+	cursor: pointer;
+}
+
+.box[data-change="added"] {
+	background: var(--semantic-color-background-fill-secondary-positive);
+}
+
+.box[data-change="changed"] {
+	background: var(--semantic-color-background-fill-secondary-warning);
+}
+
+.box[data-change="removed"] {
+	background: var(--semantic-color-background-fill-secondary-negative);
 }
