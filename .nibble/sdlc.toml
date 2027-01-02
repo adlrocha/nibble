@@ -61,6 +61,10 @@ name = "pi roam pull requests"
 run = "cd pi-roam/pull-requests && npm ci --ignore-scripts && npm run check && npm test && npm run test:page"
 
 [[check.step]]
+name = "pi roam subscriptions"
+run = "cd pi-roam/subscriptions && npm ci --ignore-scripts && npm run check && npm test && npm run test:page"
+
+[[check.step]]
 name = "pi roam app shortcuts"
 run = "cd pi-roam/app-shortcuts && npm ci --ignore-scripts && npm run check && npm test"
 

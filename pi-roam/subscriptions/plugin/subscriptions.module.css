@@ -1,0 +1,87 @@
+/* The subscriptions list. Elanor's tokens only. */
+
+.name {
+	display: block;
+	min-inline-size: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.popup {
+	inline-size: min(24rem, calc(100vw - 2rem));
+	max-block-size: var(--available-height);
+	overflow-y: auto;
+}
+
+.head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	justify-content: space-between;
+	column-gap: var(--semantic-dimension-space-gap-small);
+}
+
+.popup > .head {
+	align-items: center;
+	margin-block-end: var(--semantic-dimension-space-gap-small);
+}
+
+.list,
+.row,
+.window {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.list {
+	gap: var(--semantic-dimension-space-gap-large);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.window {
+	--level-color: var(--semantic-color-icon-primary);
+	gap: var(--semantic-dimension-space-gap-x-small);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.window[data-level="high"] {
+	--level-color: var(--semantic-color-border-warning);
+}
+
+.window[data-level="full"] {
+	--level-color: var(--semantic-color-border-negative);
+}
+
+.quiet,
+.problem {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.problem {
+	margin: 0;
+}
+
+.track {
+	display: block;
+	overflow: hidden;
+	block-size: var(--semantic-dimension-size-xxx-small);
+	border-radius: var(--semantic-dimension-radius-full);
+	background: var(--semantic-color-background-fill-secondary);
+}
+
+.fill {
+	display: block;
+	block-size: 100%;
+	background: var(--level-color);
+}
+
+@media (forced-colors: active) {
+	.window {
+		--level-color: Highlight;
+	}
+}

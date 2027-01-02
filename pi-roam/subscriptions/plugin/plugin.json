@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "nibble.subscriptions",
+	"version": "0.1.0",
+	"title": "Subscriptions",
+	"description": "How much of your coding subscriptions is used, from the records Omarchy's agents panel keeps.",
+	"icon": "monitoring",
+	"requires": ["pi.coding"]
+}
