@@ -5,6 +5,7 @@ import {
 	bool,
 	EpochMs,
 	eq,
+	evolveTable,
 	type FacetHost,
 	json,
 	method,
@@ -22,6 +23,7 @@ import {
 import { COMMENTS_MAX, Comment, Explanation, PointOf, PointState, Settled, Viewed } from "./contract.ts";
 import { pullsPlugin } from "./plugin.ts";
 import { lastSentTo } from "./review.ts";
+import { ExplanationsV1, ReviewsV1 } from "./store-v1.ts";
 
 const Pin = obj({ repository: str(), folder: str() });
 /** What is kept of a pull request in its own row, and how far the owner is with it. */
@@ -37,24 +39,20 @@ const NOTHING: Kept = { comments: [], viewed: [], session: null };
 /** Points of earlier commits pile up: the ones settled last are kept. */
 const SETTLED_MAX = 500;
 
-/** `pull` is `owner/name#number`. */
-const Reviews = pullsPlugin.table("reviews", {
-	version: 1,
-	columns: {
-		pull: str(),
-		comments: json(arr(Comment), { version: 1 }),
-		viewed: json(arr(Viewed), { version: 1 }),
-		session: opt(WorkspaceId),
-	},
-	key: ["pull"],
-});
-const Explanations = pullsPlugin.table("explanations", {
-	version: 1,
-	columns: { pull: str(), explanation: json(Explanation, { version: 1 }) },
-	key: ["pull"],
-});
+// What a table stores is never edited in place: a store of an earlier version then refuses to open, and with it the
+// whole app. A change is a new version, and the version before stays (`store-v1.ts`). The store's test holds every
+// shape that shipped.
+
+/** `pull` is `owner/name#number`. Version 2: comments on the whole pull request, and the point a comment is about. */
+export const Reviews = evolveTable(ReviewsV1, (t) =>
+	t.json("comments", json(arr(Comment), { version: 2, migrate: (old) => old as Static<typeof Comment>[] })),
+);
+/** Version 2: the diagram. */
+export const Explanations = evolveTable(ExplanationsV1, (t) =>
+	t.json("explanation", json(Explanation, { version: 2, migrate: (old) => old as Static<typeof Explanation> })),
+);
 /** The points the owner settled, and the newest commit when comments were last sent. */
-const Progress = pullsPlugin.table("progress", {
+export const Progress = pullsPlugin.table("progress", {
 	version: 1,
 	columns: {
 		pull: str(),
@@ -65,12 +63,12 @@ const Progress = pullsPlugin.table("progress", {
 	key: ["pull"],
 });
 /** Checks the owner doesn't count, by the repository's name in lower case: GitHub's names ignore case. */
-const Ignored = pullsPlugin.table("ignored-checks", {
+export const Ignored = pullsPlugin.table("ignored-checks", {
 	version: 1,
 	columns: { repository: str(), check: str() },
 	key: ["repository", "check"],
 });
-const Pins = pullsPlugin.table("pins", {
+export const Pins = pullsPlugin.table("pins", {
 	version: 1,
 	columns: { repository: str(), folder: str() },
 	key: ["repository"],
